@@ -23,6 +23,8 @@
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
+include { jvmXmx } from '../jvm_heap'
+
 process FAMILY_IBD_SITES {
     label 'process_low'
 
@@ -85,14 +87,14 @@ process FAMILY_IBD_PHASE {
     task.ext.when == null || task.ext.when
 
     script:
-    // Beagle's heap: the task's memory less 2 GB for the JVM itself.
-    def heap = Math.max(1, (task.memory ? task.memory.toGiga() : 8) - 2)
+    // Beagle's heap: what jvm_heap.nf allows in the task's memory.
+    def xmx = jvmXmx(task.memory)
     """
     mkdir -p phased
     for c in \$(cat ${sites}/chroms.txt); do
-        beagle -Xmx${heap}g gt=${sites}/\$c.in.vcf.gz chrom=\$c ref=${panel}/panel/\$c.vcf.gz map=${panel}/maps/\$c.map \\
+        beagle ${xmx} gt=${sites}/\$c.in.vcf.gz chrom=\$c ref=${panel}/panel/\$c.vcf.gz map=${panel}/maps/\$c.map \\
             out=phased/\$c impute=false seed=1 nthreads=${task.cpus} > phased/\$c.beagle.out 2>&1 \\
-            || { tail -n 20 phased/\$c.beagle.out; exit 1; }
+            || { rc=\$?; tail -n 20 phased/\$c.beagle.out; exit "\$rc"; }
         mv -f phased/\$c.log phased/\$c.beagle.log
     done
 
@@ -128,12 +130,13 @@ process FAMILY_IBD_SEGMENTS {
     task.ext.when == null || task.ext.when
 
     script:
-    def heap = Math.max(1, (task.memory ? task.memory.toGiga() : 4) - 1)
+    // hap-ibd's heap: what jvm_heap.nf allows in the task's memory.
+    def xmx = jvmXmx(task.memory)
     """
     mkdir -p segments
     for c in \$(cat ${sites}/chroms.txt); do
-        hap-ibd -Xmx${heap}g gt=${phased}/\$c.vcf.gz map=${panel}/maps/\$c.map out=segments/\$c nthreads=${task.cpus} \\
-            > segments/\$c.hapibd.out 2>&1 || { tail -n 20 segments/\$c.hapibd.out; exit 1; }
+        hap-ibd ${xmx} gt=${phased}/\$c.vcf.gz map=${panel}/maps/\$c.map out=segments/\$c nthreads=${task.cpus} \\
+            > segments/\$c.hapibd.out 2>&1 || { rc=\$?; tail -n 20 segments/\$c.hapibd.out; exit "\$rc"; }
     done
 
     cat <<-END_VERSIONS > versions.yml

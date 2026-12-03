@@ -75,20 +75,47 @@ process ARCHAIC_IBDMIX {
     task.ext.when == null || task.ext.when
 
     script:
-    // One chromosome after another, the three archaic genomes of each; the
-    // same options and per-genome mask (-r) as scripts/43-archaic.sh.
+    // Up to task.cpus chromosomes at a time, the three archaic genomes of each;
+    // the same options and per-genome mask (-r) as scripts/43-archaic.sh.
     """
     mkdir ibdmix
     cp ${gt}/spans.tsv ibdmix/spans.tsv
-    for f in ${gt}/chr*.gt.gz; do
+    cleanup() {
+        local pids p
+        pids=\$(jobs -p)
+        if [ -n "\$pids" ]; then
+            while IFS= read -r p; do
+                [ -n "\$p" ] && kill "\$p" 2>/dev/null || true
+            done <<< "\$pids"
+            wait 2>/dev/null || true
+        fi
+    }
+    trap cleanup EXIT
+    one() {
+        local f="\$1" c="" a pid=""
+        trap 'if [ -n "\${pid:-}" ]; then kill "\$pid" 2>/dev/null || true; wait "\$pid" 2>/dev/null || true; fi; if [ -n "\${c:-}" ]; then rm -f "\$c.gt" "ibdmix/\$c."*.txt.part; fi; exit 143' TERM
         c=\$(basename "\$f" .gt.gz)
-        gzip -dc "\$f" > "\$c.gt"
+        gzip -dc "\$f" > "\$c.gt" &
+        pid=\$!
+        wait "\$pid"
+        pid=""
         for a in Altai Vindija Denisova; do
-            ibdmix -g "\$c.gt" -s ${gt}/samples.txt -n "\$a" -r "${gt}/\$c.\$a.mask.bed" -o "ibdmix/\$c.\$a.txt" \\
-                -d 4 -m 1 -a 0.01 -e 0.002 -c 2
+            ibdmix -g "\$c.gt" -s ${gt}/samples.txt -n "\$a" -r "${gt}/\$c.\$a.mask.bed" -o "ibdmix/\$c.\$a.txt.part" \\
+                -d 4 -m 1 -a 0.01 -e 0.002 -c 2 &
+            pid=\$!
+            wait "\$pid"
+            pid=""
+            mv "ibdmix/\$c.\$a.txt.part" "ibdmix/\$c.\$a.txt"
         done
         rm -f "\$c.gt"
+    }
+    n=0
+    for f in ${gt}/chr*.gt.gz; do
+        one "\$f" &
+        n=\$((n + 1))
+        if [ "\$n" -ge ${task.cpus} ]; then wait -n; n=\$((n - 1)); fi
     done
+    while [ "\$n" -gt 0 ]; do wait -n; n=\$((n - 1)); done
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

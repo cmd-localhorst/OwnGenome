@@ -254,123 +254,12 @@
    "data": {
     "genes_on_list": 3292,
     "list": "assets/carrier_genes.tsv",
-    "carriers": [
-     {
-      "gene": "MUTYH",
-      "variant": "chr1:45331556 C>T",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 2,
-      "gq": 50,
-      "dp": 30,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "MUTYH-related polyposis"
-     },
-     {
-      "gene": "HFE",
-      "variant": "chr6:26092913 G>A",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 3,
-      "gq": 99,
-      "dp": 40,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "Symptomatic form of HFE-related hemochromatosis"
-     },
-     {
-      "gene": "CFTR",
-      "variant": "chr7:117559590 ATCT>A",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 4,
-      "gq": 15,
-      "dp": 30,
-      "low_confidence": true,
-      "inheritance": "AR",
-      "condition": "Cystic fibrosis"
-     },
-     {
-      "gene": "GJB2",
-      "variant": "chr13:20189473 C>T",
-      "genotype": "one copy, other copy not called ref (1/.)",
-      "zygosity": "het",
-      "significance": "Likely pathogenic",
-      "stars": 1,
-      "gq": 40,
-      "dp": 5,
-      "low_confidence": true,
-      "inheritance": "AR",
-      "condition": "Nonsyndromic hearing loss, recessive (DFNB1A)",
-      "combined_allele": "combined allele of chr13:20189473 C>T + chr13:20189475 G>A"
-     },
-     {
-      "gene": "BRCA1",
-      "variant": "chr17:43057100 C>T",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 3,
-      "gq": 60,
-      "dp": 35,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "Fanconi anemia",
-      "combined_allele": "part of a combined allele: chr17:43057100 C>T, chr17:43057102 A>G; unphased, so the parts may sit on different haplotypes"
-     },
-     {
-      "gene": "HBA1",
-      "variant": "chr16:176700 G>A",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 2,
-      "gq": 45,
-      "dp": 31,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "Alpha-thalassemia"
-     }
-    ],
-    "hom_or_hemizygous": [
-     {
-      "gene": "GLA",
-      "variant": "chrX:101398000 C>T",
-      "genotype": "hemizygous",
-      "zygosity": "hemizygous",
-      "significance": "Pathogenic",
-      "stars": 0,
-      "gq": null,
-      "dp": null,
-      "low_confidence": false,
-      "inheritance": "XL",
-      "condition": "Fabry disease",
-      "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record"
-     },
-     {
-      "gene": "SMN1",
-      "variant": "chr5:70951946 C>T",
-      "genotype": "hom",
-      "zygosity": "hom",
-      "significance": "Pathogenic",
-      "stars": 2,
-      "gq": 45,
-      "dp": 31,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "Spinal muscular atrophy"
-     }
-    ],
+    "carriers": [],
+    "hom_or_hemizygous": [],
     "set_aside": [
      {
       "gene": "BTD",
       "variant": "chr3:15645186 G>C",
-      "genotype": "het",
-      "zygosity": "het",
       "significance": "Pathogenic/Likely pathogenic",
       "stars": 1,
       "gq": null,
@@ -379,23 +268,19 @@
       "inheritance": "AR",
       "condition": "Biotinidase deficiency",
       "kind": "hypomorph",
-      "name": "p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency"
+      "name": "p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
      }
     ],
     "two_hits": {
-     "genes": [
-      {
-       "gene": "CFTR",
-       "verdict": "possibly biallelic (low-confidence call)",
-       "why": "the variant's call is below the call floor (low confidence), so confirm it first; a heterozygous call inside a called deletion: one of the two calls may be wrong; check the reads",
-       "deletion": "CFTR_del deletion, 1 of 2 copies (read depth, step 35)",
-       "variant": "chr7:117559590 ATCT>A",
-       "genotype": "het",
-       "allele": null,
-       "condition": "Cystic fibrosis",
-       "inheritance": "AR"
-      }
-     ],
+     "genes": [],
      "deletions_read": [
       "AnnotSV class 4 and 5 deletions (step 05)",
       "step 35's interval table (read depth)"
@@ -404,7 +289,166 @@
       "step 35's HBA1/HBA2 count: not called",
       "Parascopy's SMN1 count: not resolved"
      ]
-    }
+    },
+    "uncertain": [
+     {
+      "gene": "MUTYH",
+      "variant": "chr1:45331556 C>T",
+      "significance": "Pathogenic",
+      "stars": 2,
+      "gq": 50,
+      "dp": 30,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "MUTYH-related polyposis",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "HFE",
+      "variant": "chr6:26092913 G>A",
+      "significance": "Pathogenic",
+      "stars": 3,
+      "gq": 99,
+      "dp": 40,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "Symptomatic form of HFE-related hemochromatosis",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "CFTR",
+      "variant": "chr7:117559590 ATCT>A",
+      "significance": "Pathogenic",
+      "stars": 4,
+      "gq": 15,
+      "dp": 30,
+      "low_confidence": true,
+      "inheritance": "AR",
+      "condition": "Cystic fibrosis",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "GJB2",
+      "variant": "chr13:20189473 C>T",
+      "significance": "Likely pathogenic",
+      "stars": 1,
+      "gq": 40,
+      "dp": 5,
+      "low_confidence": true,
+      "inheritance": "AR",
+      "condition": "Nonsyndromic hearing loss, recessive (DFNB1A)",
+      "combined_allele": "combined allele of chr13:20189473 C>T + chr13:20189475 G>A",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "BRCA1",
+      "variant": "chr17:43057100 C>T",
+      "significance": "Pathogenic",
+      "stars": 3,
+      "gq": 60,
+      "dp": 35,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "Fanconi anemia",
+      "dominant": "AD",
+      "combined_allele": "part of a combined allele: chr17:43057100 C>T, chr17:43057102 A>G; unphased, so the parts may sit on different haplotypes",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "GLA",
+      "variant": "chrX:101398000 C>T",
+      "significance": "Pathogenic",
+      "stars": 0,
+      "gq": null,
+      "dp": null,
+      "low_confidence": false,
+      "inheritance": "XL",
+      "condition": "Fabry disease",
+      "dominant": "XLD",
+      "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "HBA1",
+      "variant": "chr16:176700 G>A",
+      "significance": "Pathogenic",
+      "stars": 2,
+      "gq": 45,
+      "dp": 31,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "Alpha-thalassemia",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "SMN1",
+      "variant": "chr5:70951946 C>T",
+      "significance": "Pathogenic",
+      "stars": 2,
+      "gq": 45,
+      "dp": 31,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "Spinal muscular atrophy",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     }
+    ]
    }
   },
   "pharmcat": {
@@ -545,26 +589,19 @@
      "rules": "assets/acmg_sf.tsv",
      "clinvar_hits": [
       {
-       "gene": "MUTYH",
-       "variant": "chr1:45331556 C>T",
-       "genotype": "het",
-       "significance": "Pathogenic",
-       "stars": 2,
-       "low_confidence": false,
-       "rule": "P and LP (2 variants)",
-       "rule_note": null,
-       "severity": null,
-       "pair": "biallelic",
-       "phase": "in trans: read-backed phase puts them on different copies (phase set 45331000)"
-      },
-      {
        "gene": "BRCA1",
        "variant": "chr17:43057100 C>T",
-       "genotype": "het",
        "significance": "Pathogenic",
        "stars": 3,
        "low_confidence": false,
        "combined_allele": "part of a combined allele: chr17:43057100 C>T, chr17:43057102 A>G; unphased, so the parts may sit on different haplotypes",
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "rule": "All P and LP",
        "rule_note": null,
        "severity": null
@@ -572,11 +609,17 @@
       {
        "gene": "GLA",
        "variant": "chrX:101398000 C>T",
-       "genotype": "1",
        "significance": "Pathogenic",
        "stars": 0,
        "low_confidence": false,
        "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "rule": "All hemi, het, homozygous P and LP",
        "rule_note": null,
        "severity": null
@@ -587,7 +630,6 @@
       {
        "gene": "MUTYH",
        "variant": "chr1:45332000 G>A",
-       "genotype": "het",
        "consequence": "stop_gained",
        "transcript": "MANE",
        "frequency": "rare",
@@ -597,16 +639,20 @@
        "gq": 40,
        "dp": 30,
        "ad": "15,15",
+       "genotype": "het",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "rule": "P and LP (2 variants)",
        "rule_note": null,
-       "severity": null,
-       "pair": "biallelic",
-       "phase": "in trans: read-backed phase puts them on different copies (phase set 45331000)"
+       "severity": null
       },
       {
        "gene": "MYBPC3",
        "variant": "chr11:47332000 G>A",
-       "genotype": "het",
        "consequence": "splice_donor_variant,intron_variant",
        "transcript": "ANY",
        "frequency": "rare",
@@ -617,6 +663,13 @@
        "gq": null,
        "dp": null,
        "ad": null,
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "rule": "All P and LP",
        "rule_note": null,
        "severity": null
@@ -624,7 +677,6 @@
       {
        "gene": "MSH2",
        "variant": "chr2:47414000 A>AT",
-       "genotype": "het",
        "consequence": "frameshift_variant",
        "transcript": "CANONICAL",
        "frequency": "rare",
@@ -634,6 +686,13 @@
        "gq": 50,
        "dp": 30,
        "ad": "28,2",
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "rule": "All P and LP",
        "rule_note": "A deletion of the 3' end of EPCAM silences MSH2 and counts as an MSH2 finding.",
        "severity": null
@@ -649,25 +708,74 @@
      "structural_note": null,
      "not_reported": [
       {
+       "gene": "MUTYH",
+       "variant": "chr1:45331556 C>T",
+       "significance": "Pathogenic",
+       "stars": 2,
+       "low_confidence": false,
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
+       "source": "ClinVar",
+       "reason": "two variants found, phase not determined; confirm with clinical testing"
+      },
+      {
        "gene": "HFE",
        "variant": "chr6:26092913 G>A",
-       "genotype": "het",
+       "significance": "Pathogenic",
+       "stars": 3,
+       "low_confidence": false,
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "source": "ClinVar",
-       "reason": "HFE is reported only for: HFE p.C282Y homozygotes only"
+       "reason": "two variants found, phase not determined; confirm with clinical testing"
       },
       {
        "gene": "BTD",
        "variant": "chr3:15645186 G>C",
-       "genotype": "het",
+       "significance": "Pathogenic/Likely pathogenic",
+       "stars": 1,
+       "low_confidence": false,
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "source": "ClinVar",
-       "reason": "one heterozygous variant; BTD is reported with P and LP (2 variants)"
+       "reason": "two variants found, phase not determined; confirm with clinical testing"
       },
       {
        "gene": "HFE",
        "variant": "chr6:26093000 C>T",
-       "genotype": "hom",
+       "consequence": "stop_gained",
+       "transcript": "CANONICAL",
+       "frequency": "unknown",
+       "frequency_unknown": true,
+       "weak_call": true,
+       "call_note": "GQ 12 < 20; DP 5 < 8; alt reads 0.57 of the depth on a homozygous call",
+       "gq": 12,
+       "dp": 5,
+       "ad": "3,4",
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "source": "HIGH impact",
-       "reason": "HFE is reported only for: HFE p.C282Y homozygotes only"
+       "reason": "two variants found, phase not determined; confirm with clinical testing"
       }
      ],
      "two_hit_note": null

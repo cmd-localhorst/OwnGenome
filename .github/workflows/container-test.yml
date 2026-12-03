@@ -219,7 +219,7 @@ jobs:
   pinned-images:
     name: pinned-images (${{ matrix.store }} store)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -242,7 +242,7 @@ jobs:
         run: |
           if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           git diff --name-only "${BASE}...${HEAD_SHA}" > "${RUNNER_TEMP}/changed.txt"
-          if grep -qxE 'versions\.env|scripts/setup\.sh|scripts/validate-setup\.sh|scripts/lib/common\.sh|\.github/workflows/container-test\.yml' "${RUNNER_TEMP}/changed.txt"; then
+          if grep -qxE 'versions\.env|assets/data-sources\.tsv|scripts/setup\.sh|scripts/validate-setup\.sh|scripts/lib/common\.sh|rust/crates/og-setup/.*|rust/og/src/main\.rs|\.github/workflows/container-test\.yml' "${RUNNER_TEMP}/changed.txt"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "Nothing the pinned-image check exercises changed: it is skipped."
@@ -271,6 +271,17 @@ jobs:
             echo "::error::asked for the ${STORE} image store, docker info reports the ${got} one"; exit 1
           fi
 
+      # setup.sh --pull-only runs in og (og setup install, rust/crates/og-setup),
+      # so the job builds this checkout's og and names it as OG.
+      - name: Build og, which runs setup.sh --pull-only
+        if: steps.scope.outputs.run != 'false'
+        working-directory: rust
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          cargo build --locked -p og
+          echo "OG=${PWD}/target/debug/og" >> "$GITHUB_ENV"
+
       - name: setup.sh --pull-only leaves no digest-pinned image dangling
         if: steps.scope.outputs.run != 'false'
         env:
@@ -292,12 +303,24 @@ jobs:
             versions.env > "${copy}/versions.env"
           # validate-setup.sh lists an image alone on a line under its
           # warning (dangling: a cleanup would delete it) or under its note
-          # (not dangling, only the pinned tag is missing). It exits 1 here
-          # (no reference data): ignored.
+          # (not dangling, only the pinned tag is missing). The stripped
+          # checkout can exit 1 for missing data even with a complete report.
+          validate_log="${RUNNER_TEMP}/validate.log"
+          validate_images() {
+            local rc=0 count=${#imgs[@]}
+            "${copy}/scripts/validate-setup.sh" > "$validate_log" 2>&1 || rc=$?
+            if [ "$rc" -gt 1 ] || ! grep -qx '=== Docker Images ===' "$validate_log" ||
+               ! grep -qE "^  \[OK\] +(All ${count} Docker images are pulled|[0-9]+/${count} Docker images already pulled)$" "$validate_log" ||
+               ! grep -qx '=== Summary ===' "$validate_log" ||
+               ! grep -qE '^  (All (critical )?checks passed[ .]|[0-9]+ critical issue\(s\) and [0-9]+ warning\(s\) found\.$)' "$validate_log"; then
+              cat "$validate_log"
+              echo "::error::validate-setup.sh did not complete its Docker Images report (exit $rc)"
+              exit 1
+            fi
+          }
           listed() {
-            "${copy}/scripts/validate-setup.sh" > "${RUNNER_TEMP}/validate.log" 2>&1 || true
             awk -v i="$1" -v start="$2" -v stop="$3" '$0 ~ start { w = 1; next } $0 ~ stop { w = 0 }
-              w && NF == 1 && $1 == i { f = 1 } END { exit !f }' "${RUNNER_TEMP}/validate.log"
+              w && NF == 1 && $1 == i { f = 1 } END { exit !f }' "$validate_log"
           }
           warned() { listed "$1" 'digest-pinned image[(]s[)] have no local tag' 'Tag them with'; }
           noted() { listed "$1" 'lack their localhost/pgp-pinned/ tag; Docker does not list them as dangling, so a dangling-image cleanup keeps them:' 'Add it with'; }
@@ -321,13 +344,14 @@ jobs:
           # dangling-image cleanup keeps it.
           docker pull --quiet "${imgs[0]}"
           echo "${STORE} store: ${imgs[0]} pulled by digest alone is listed as: $(docker images --no-trunc --format '{{.Repository}} {{.Tag}} {{.ID}}' | grep -F "$(id_of "${imgs[0]}")" || echo 'not listed')"
+          validate_images
           if [ "$STORE" = classic ]; then
             if ! is_dangling "${imgs[0]}"; then
               echo "::error::control: ${imgs[0]} pulled by digest alone is not dangling; this check could not fail"; exit 1
             fi
             echo "Control: ${imgs[0]} pulled by digest alone is dangling."
             if ! warned "${imgs[0]}"; then
-              cat "${RUNNER_TEMP}/validate.log"
+              cat "$validate_log"
               echo "::error::validate-setup.sh did not warn that ${imgs[0]} has no local tag"; exit 1
             fi
             echo "validate-setup.sh warns that ${imgs[0]} has no local tag."
@@ -337,7 +361,7 @@ jobs:
             fi
             echo "Control: ${imgs[0]} pulled by digest alone is not dangling."
             if warned "${imgs[0]}" || ! noted "${imgs[0]}"; then
-              cat "${RUNNER_TEMP}/validate.log"
+              cat "$validate_log"
               echo "::error::validate-setup.sh should note, not warn, that ${imgs[0]} lacks its pinned tag and is not dangling"; exit 1
             fi
             echo "validate-setup.sh notes that ${imgs[0]} lacks its pinned tag and is not dangling."
@@ -358,6 +382,7 @@ jobs:
             done
           done
           echo "No digest-pinned image is dangling after setup.sh --pull-only."
+          validate_images
           if warned "${imgs[0]}" || noted "${imgs[0]}"; then
             echo "::error::validate-setup.sh still reports ${imgs[0]} after setup.sh --pull-only"; exit 1
           fi
@@ -384,12 +409,14 @@ jobs:
           if [ "${#imgs[@]}" -ge 2 ]; then
             tag0=$(docker image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "${imgs[0]}" | grep '^localhost/pgp-pinned/')
             docker tag "${imgs[1]}" "$tag0"
+            validate_images
             if ! untagged "${imgs[0]}"; then
-              cat "${RUNNER_TEMP}/validate.log"
+              cat "$validate_log"
               echo "::error::validate-setup.sh missed that ${tag0} names another image"; exit 1
             fi
             pull_only 1
             [ "$(id_of "$tag0")" = "$(id_of "${imgs[0]}")" ] || { echo "::error::setup.sh did not move ${tag0} back"; exit 1; }
+            validate_images
             if warned "${imgs[0]}" || noted "${imgs[0]}"; then
               echo "::error::validate-setup.sh still reports ${imgs[0]} after setup.sh moved its tag back"; exit 1
             fi
@@ -402,15 +429,16 @@ jobs:
           tag0=$(docker image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "${imgs[0]}" | grep '^localhost/pgp-pinned/')
           docker tag "${imgs[0]}" example/foreign:keep
           docker rmi "$tag0"
+          validate_images
           if is_dangling "${imgs[0]}"; then
             echo "::error::control: ${imgs[0]} with another tag is dangling; this case tests nothing"; exit 1
           fi
           if warned "${imgs[0]}"; then
-            cat "${RUNNER_TEMP}/validate.log"
+            cat "$validate_log"
             echo "::error::validate-setup.sh claims a cleanup would delete ${imgs[0]}, which another tag keeps"; exit 1
           fi
           if ! noted "${imgs[0]}"; then
-            cat "${RUNNER_TEMP}/validate.log"
+            cat "$validate_log"
             echo "::error::validate-setup.sh did not note that ${imgs[0]} lacks its pinned tag"; exit 1
           fi
           pull_only 1

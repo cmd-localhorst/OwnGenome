@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 pub const RUN: &str = "DEMO-001";
@@ -29,10 +30,12 @@ pub struct Work {
 
 impl Work {
     pub fn new(name: &str) -> Work {
-        let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("og-live-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        fs::create_dir_all(root).unwrap();
+        let d = root.join(format!("og-live-{name}-{}-{sequence}", std::process::id()));
+        fs::create_dir(&d).unwrap();
         Work {
             dir: fs::canonicalize(&d).unwrap(),
         }

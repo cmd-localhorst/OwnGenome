@@ -42,9 +42,12 @@ put $f/paralogs/S_smn1_marker.tsv "metric\tvalue\nmarker\tSMN1 g.27134T>G\nstatu
 put $f/paralogs/S_gba1_copy_number.tsv "chrom\tstart\tend\tagCN_filter\tagCN\tagCN_qual\tpsCN_filter\tpsCN\tpsCN_qual
 chr1\t155231478\t155240000\tPASS\t4\t60\tPASS\t2,2\t30,30
 chr1\t155240000\t155244699\tPASS\t4\t35.25\tPASS\t2,2\t30,30\n"
-put $f/paralogs/S_pms2_copy_number.tsv "chrom\tstart\tend\tagCN_filter\tagCN\tagCN_qual\tpsCN_filter\tpsCN\tpsCN_qual
+put $f/paralogs/S_pms2_pms2cl_copy_number.tsv "chrom\tstart\tend\tagCN_filter\tagCN\tagCN_qual\tpsCN_filter\tpsCN\tpsCN_qual
 chr7\t5970000\t5980000\tPASS\t4\t50\tPASS\t2,2\t30,30
 chr7\t5980000\t5990000\tLowQual\t3\t12\tPASS\t2,1\t30,30\n"
+# The old fixture name remains an uncatalogued table, even with the same contents.
+mkdir -p pms2-legacy/paralogs
+cp -p "$f/paralogs/S_pms2_pms2cl_copy_number.tsv" pms2-legacy/paralogs/S_pms2_copy_number.tsv
 put $f/paralogs/S_mytable_copy_number.tsv "chrom\tstart\tend\tagCN_filter\tagCN\tagCN_qual\tpsCN_filter\tpsCN\tpsCN_qual
 chr9\t1\t100\tnot assessed: no read over the locus\t.\t.\t.\t.\t.\n"
 put $f/paralogs/S_strc_copy_number.tsv "chrom\tstart\tend\tagCN\n"
@@ -226,7 +229,7 @@ DNMT3A\t30.5\t0.1\tcovered\t0.990\t0.600\nTET2\t40\t0.08\tcovered\t1.000\t0.900\
 JAK2\t35\t0.1\tcovered\t0.980\t0.550\nTP53\t25\t0.1\tcovered\t0.950\t0.400\nSRSF2\t28\t\tpartly_covered\t0.700\t0.650\n"
 put $f/mei/S_mei_sites.tsv "gene\telement\tcondition\tinheritance\tstatus\tmean_depth\tcall
 FKTN\tSVA\tFukuyama\tAR\tcallable\t30\tnot seen
-TAF1\tSVA\tXDP\tXL\tnot callable\t2\t\n"
+TAF1\tSVA\tXDP\tXL\tnot assessed\t2\t\n"
 put $f/mei/S_mei.tsv "chrom\tpos\telement\tcopies\nchr1\t1\tALU\t1\nchr2\t2\tL1\t1\nchr3\t3\tALU\t2\n"
 put $f/mosaic/S_mocha_summary.tsv "metric\tvalue\nstatus\tassessed\ndepth\t30\ncalls_reported\t1\nfloor\t0.05\n"
 put $f/mosaic/S_mocha.tsv "chrom\tstart\tend\tlength_mb\tarms\ttype\tcell_fraction\tn_hets\tlod_baf_phase\treported\treason
@@ -355,7 +358,7 @@ for special in nan inf -inf; do
   put "$f/chip/S_chip_depth.tsv" "gene\tmean_depth\tdetection_limit_vaf\tstatus\nA\t30\t.\tcovered\nB\t${special}\t.\tcovered\nC\t40\t.\tcovered\n"
   for spec in \
     'paralogs/S_smn_copy_number.tsv:agCN_qual,psCN_qual' \
-    'paralogs/S_pms2_copy_number.tsv:agCN_qual,psCN_qual' \
+    'paralogs/S_pms2_pms2cl_copy_number.tsv:agCN_qual,psCN_qual' \
     'ancestry_fine/S_ancestry_fine.tsv:fraction,low,high' \
     'telomere/S/S/S_summary.tsv:read_lengths' \
     'mito/S_chrM_deletions.tsv:level_pct' \

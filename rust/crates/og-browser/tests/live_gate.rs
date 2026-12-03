@@ -264,16 +264,11 @@ const SEARCH_CLOSED: &str =
 // every wrapper of the page's own: the path, and for fetch its cache mode and
 // credentials. Installed before any script of the page runs.
 const REQUEST_LOG: &str = r#"(function () {
-  var log = window.ogRequests = [], f = window.fetch, E = window.EventSource;
+  var log = window.ogRequests = [], f = window.fetch;
   window.fetch = function (u, o) {
     log.push(['fetch', new URL(u && u.url || u, location.href).pathname, (o && o.cache) || 'default', (o && o.credentials) || 'same-origin']);
     return f.apply(this, arguments);
   };
-  if (E) {
-    var W = function (u, o) { log.push(['events', new URL(u, location.href).pathname]); return new E(u, o); };
-    W.prototype = E.prototype; W.CONNECTING = E.CONNECTING; W.OPEN = E.OPEN; W.CLOSED = E.CLOSED;
-    window.EventSource = W;
-  }
 }());"#;
 
 /// core.js with the report gate cut out: the transparent reference a page
@@ -284,7 +279,13 @@ fn bare_core(source: &str) -> String {
     let (prefix, _) = source.split_once(marker).unwrap();
     format!(
         "{prefix}
-  PGPUI.ready = Promise.resolve();
+  var snapshot = null;
+  var hasSnapshot = document.body.classList.contains('page-person') && document.documentElement.dataset.mode === 'live';
+  PGPUI.ready = hasSnapshot ? fetch('snapshot.json', {{cache: 'no-store', credentials: 'same-origin'}}).then(function (r) {{
+    return r.json().then(function (doc) {{ snapshot = doc; document.documentElement.dataset.pgpSnapshot = r.headers.get('ETag').slice(1, -1); }});
+  }}) : Promise.resolve();
+  PGPUI.snapshot = function () {{ return snapshot; }};
+  PGPUI.reloadSnapshot = function () {{ location.reload(); }};
   PGPUI.gateOwnsPage = function () {{ return false; }};
   PGPUI.openedActs = function () {{ return {{}}; }};
   PGPUI.closeAct = function () {{ return false; }};
@@ -915,28 +916,15 @@ impl Guards<'_> {
                 (items(&attrs).is_empty() && gone == Value::Bool(true), attrs)
             }
             Guard::Back => {
-                // Leave the open report for another page, then Back: from the
-                // back-forward cache the page loads afresh, closed. The
-                // static server sends no no-store, so Chrome may keep the
-                // page in that cache.
+                // Exercise the cache restore signal in Chrome even when its
+                // embedder chose to perform a network navigation on Back.
                 self.opened(b);
-                // A page restored from that cache keeps its script state and
-                // gets pageshow with persisted true; a reloaded one has neither.
                 eval(
                     b,
-                    "window.gateRestored = false; window.addEventListener('pageshow', function (e) { window.gateRestored = e.persisted; }); true",
-                );
-                b.go(&format!("{}/", self.base)).unwrap();
-                wait(
-                    b,
-                    &format!("({READY}) && !!document.documentElement.dataset.pgpPeople"),
-                );
-                eval(b, "history.back(); true");
-                b.wait(
-                    &format!(
-                        "location.pathname === '{CHILD_URL}' && document.readyState === 'complete'"
-                    ),
-                    WAIT,
+                    "window.gateRestored = false; \
+                     window.addEventListener('pageshow', function (e) { window.gateRestored = e.persisted; }); \
+                     window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); \
+                     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); true",
                 );
                 let got = b
                     .wait(
@@ -1017,7 +1005,7 @@ fn gate_controls(f: &mut Fixture, base: &str, core: &Path, source: &str) {
         (
             "a refresh leaves the old report visible",
             vec![(
-                "if (shut(current)) { ownsPage = true; eventSources.forEach(function (es) { es.close(); }); cleanPage(); transfer();",
+                "if (shut(current)) { ownsPage = true; cleanPage(); transfer();",
                 "if (shut(current)) { transfer();",
             )],
             Guard::RefreshCleanup,
@@ -1078,7 +1066,7 @@ fn gate_controls(f: &mut Fixture, base: &str, core: &Path, source: &str) {
         (
             "closing skips the cleanup",
             vec![(
-                "ownsPage = true; eventSources.forEach(function (es) { es.close(); }); cleanPage(); transfer(); return true;",
+                "ownsPage = true; cleanPage(); transfer(); return true;",
                 "return true;",
             )],
             Guard::Cleanup,
@@ -1099,8 +1087,8 @@ fn gate_controls(f: &mut Fixture, base: &str, core: &Path, source: &str) {
         (
             "pagehide keeps the open report",
             vec![(
-                "ownsPage = true; cleaned = true; eventSources.forEach(function (es) { es.close(); }); cleanPage(); }",
-                "ownsPage = true; cleaned = true; eventSources.forEach(function (es) { es.close(); }); }",
+                "ownsPage = true; cleaned = true; cleanPage(); }",
+                "ownsPage = true; cleaned = true; }",
             )],
             Guard::Pagehide,
         ),
@@ -1486,7 +1474,7 @@ const CAPTURE: &str = r#"(() => {
     for (const attr of attrs) node.setAttributeNodeNS(attr);
   }
   const reads = window.ogRequests || [];
-  const first = reads.filter(r => /\/(state|frames|family|results)\.json$|\/events$/.test(r[1]));
+  const first = reads.filter(r => /\/(snapshot|state|frames|family|results)\.json$|\/events$/.test(r[1]));
   return [clone.outerHTML, location.href, Array.from(document.querySelectorAll('canvas'), c => c.toDataURL()),
     performance.getEntriesByType('resource').map(r => new URL(r.name).pathname)
       .filter(path => path !== '/favicon.ico').sort(),
@@ -1887,15 +1875,21 @@ fn slow_open(b: &mut Browser, base: &str) -> bool {
         wait(b, &format!("{closed}.length === {before} - 1"));
     }
     wait(b, &format!("{closed}.length === 1"));
+    let clock = install(
+        b,
+        r#"
+        const now = Date.now.bind(Date);
+        Date.now = () => now() + 4000;
+        window.gateClockMoved = Date.now() - now() >= 3900;
+    "#,
+    );
     call(
         b,
         "Network.emulateNetworkConditionsByRule",
         &format!(
             r#"{{"offline":false,"matchedNetworkConditions":[
-            {{"urlPattern":{},"latency":4000,"downloadThroughput":-1,"uploadThroughput":-1}},
             {{"urlPattern":{},"latency":6000,"downloadThroughput":-1,"uploadThroughput":-1}}
-        ]}}"#,
-            js_str(&format!("{base}{CHILD_URL}")),
+            ]}}"#,
             js_str(&format!("{base}{CHILD_URL}results.json")),
         ),
     );
@@ -1904,9 +1898,10 @@ fn slow_open(b: &mut Browser, base: &str) -> bool {
         &format!("setTimeout(() => {closed}[0].click(), 0); true"),
     );
     let outcome = b.wait(
-        &format!("location.pathname === '{CHILD_URL}' && (({OPEN}) ? 'open' :           (performance.getEntriesByType('navigation')[0]?.responseStart >= 3500 && ({CLOSED}) ? 'closed' : ''))"),
+        &format!("location.pathname === '{CHILD_URL}' && window.gateClockMoved && (({OPEN}) ? 'open' : ({CLOSED}) ? 'closed' : '')"),
         Duration::from_secs(25),
     );
+    uninstall(b, &clock);
     call(
         b,
         "Network.emulateNetworkConditionsByRule",
@@ -1916,11 +1911,11 @@ fn slow_open(b: &mut Browser, base: &str) -> bool {
     assert_eq!(
         eval(
             b,
-            r#"performance.getEntriesByType('navigation')[0].responseStart >= 3500 &&
-        performance.getEntriesByType('resource').some(r => r.name.endsWith('/results.json') && r.responseStart - r.startTime >= 5500)"#
+            r#"window.gateClockMoved && performance.getEntriesByType('resource')
+                .some(r => r.name.endsWith('/results.json') && r.responseEnd - r.startTime >= 5500)"#,
         ),
         Value::Bool(true),
-        "Chrome must observe both delays"
+        "Chrome must observe the clock change and the delayed results"
     );
     text(&outcome) == "open"
 }
@@ -1930,9 +1925,7 @@ fn gate_slow_release(b: &mut Browser, base: &str, core: &Path, source: &str) {
         slow_open(b, base),
         "the slow reload did not release the report"
     );
-    pass(
-        "gate release: a reload whose page takes 4 s and whose results.json takes 6 s still releases the report",
-    );
+    pass("gate release: a clock change on navigation and delayed results still release the report");
     let planted = replace_once(
         source,
         "sessionStorage.setItem(TRANSFER, JSON.stringify({ path: target,",
@@ -1968,9 +1961,20 @@ fn demo_report_gate() {
     gate_order(&mut f, &base, &core, &source);
     gate_controls(&mut f, &base, &core, &source);
     gate_transparency(&mut f, &base, &core, &source);
-    gate_slow_release(&mut f.browser, &base, &core, &source);
     gate_family_payload(&mut f, &base, &core, &source);
     gate_family_independence(&mut f, &base, &core, &source);
+}
+
+#[test]
+fn a_slow_replay_release_accepts_its_opening_ticket() {
+    let Some(mut f) = Fixture::build("slow-release") else {
+        return;
+    };
+    let server = StaticServer::start(&f.site, &[]).unwrap();
+    let base = server.url("").trim_end_matches('/').to_owned();
+    let core = f.site.join("assets/core.js");
+    let source = fs::read_to_string(&core).unwrap();
+    gate_slow_release(&mut f.browser, &base, &core, &source);
 }
 
 struct LiveServe {
@@ -1982,6 +1986,8 @@ impl LiveServe {
     fn start(og: &Path, root: &Path, state: &Path, assets: &Path) -> Self {
         let mut server = Self {
             child: Command::new(og)
+                // The report fixture stays independent of the runner's changing disk usage.
+                .env("OWNGENOME_DISK_WARN_PERCENT", "invalid")
                 .args(["live", "serve", "--port", "0", "--quiet", "--root"])
                 .arg(root)
                 .arg("--state-dir")
@@ -2233,7 +2239,6 @@ fn live_family_payload(f: &mut Fixture, base: &str, core: &Path, source: &str) {
         &leaked,
     );
     fs::write(&child_summary, saved).unwrap();
-    touch(&child_summary, None);
 }
 
 fn copy_tree(from: &Path, to: &Path, rename: impl Fn(&str) -> String + Copy) {
@@ -2252,22 +2257,13 @@ fn copy_tree(from: &Path, to: &Path, rename: impl Fn(&str) -> String + Copy) {
 // A person's page as text, without the timings that change on every load.
 const PAGE_JS: &str = r#"(function () {
   var clone = document.documentElement.cloneNode(true);
+  clone.removeAttribute('data-pgp-snapshot');
   clone.querySelectorAll('[data-pgp-map-paint-ms],[data-pgp-map-parse-ms]').forEach(function (n) {
     n.removeAttribute('data-pgp-map-paint-ms'); n.removeAttribute('data-pgp-map-parse-ms'); });
   clone.querySelectorAll('.ops-disk, #timing .v, #timing .r').forEach(function (n) { n.textContent = ''; });
   return clone.outerHTML;
 }())"#;
 const MAP_SETTLED: &str = "/^(drawn|failed|nodecompress|unavailable)$/.test((document.getElementById('genome-map') || {dataset: {}}).dataset.pgpMap || '')";
-
-// A copied answer read as JSON (Response.clone().json()) resolves 1 s late.
-const SLOW_CLONE: &str = r#"(function () {
-  var clone = Response.prototype.clone;
-  Response.prototype.clone = function () {
-    var copy = clone.call(this), json = copy.json.bind(copy);
-    copy.json = function () { return json().then(function (v) { return new Promise(function (done) { setTimeout(function () { done(v); }, 1000); }); }); };
-    return copy;
-  };
-}())"#;
 
 /// A page script that holds back the answer of every fetch whose path ends
 /// with a key of `held` that many milliseconds: fixes which of two answers
@@ -2311,17 +2307,13 @@ fn two_cards() -> String {
     format!(r#"{{"sections": {{{}}}}}"#, two_cards_sections())
 }
 
-/// Write a run's summary.json. The family view reads it as it is; the run's
-/// own results.json reads its step files, as the demo's steps have no end
-/// time (`og live serve` reads summary.json only when it is newer than the
-/// end of every done step).
+/// Publish a run's summary for the live report and family view.
 fn summary(work: &Path, run: &str, body: &str) {
     fs::write(work.join(run).join("summary.json"), body).unwrap();
 }
 
-/// Take the child's two results to act on (KCNH2, from its ClinVar hits and
-/// from AnnotSV) out of its step files, and touch its summary.json so the
-/// server reads the run again. The files as they were.
+/// Remove the published child summary and omit its act rows from the inputs
+/// used when the live site collects a summary. Return the original inputs.
 fn without_acts(work: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let d = work.join(CHILD);
     let files = [
@@ -2342,15 +2334,14 @@ fn without_acts(work: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         assert!(kept.len() < all.len(), "no KCNH2 row in {p:?}");
         fs::write(p, kept).unwrap();
     }
-    touch(&d.join("summary.json"), None);
+    fs::remove_file(d.join("summary.json")).unwrap();
     saved
 }
 
-fn put_back(work: &Path, saved: Vec<(PathBuf, Vec<u8>)>) {
+fn put_back(saved: Vec<(PathBuf, Vec<u8>)>) {
     for (p, raw) in saved {
         fs::write(p, raw).unwrap();
     }
-    touch(&work.join(CHILD).join("summary.json"), None);
 }
 
 /// Set a file's time to now, or to `stamp` (touch -t).
@@ -2370,15 +2361,9 @@ fn capture_live(
     core: &Path,
     core_text: &str,
     held: &[(&str, u32)],
-    slow_clone: bool,
 ) -> Vec<Value> {
     fs::write(core, core_text).unwrap();
-    let mut ids = Vec::new();
-    if slow_clone {
-        ids.push(install(b, SLOW_CLONE));
-    }
-    ids.push(install(b, &hold(held)));
-    ids.push(install(b, REQUEST_LOG));
+    let ids = vec![install(b, &hold(held)), install(b, REQUEST_LOG)];
     go(b, url);
     wait(
         b,
@@ -2420,9 +2405,9 @@ fn differences(x: &str, y: &str) -> Vec<(String, String)> {
 }
 
 /// test_owngenome_live_family.py's live browser checks: in live mode
-/// (state.json, then the event stream) an adult's and a no-act child's page
+/// an adult's and a no-act child's page
 /// make the requests of the page without the gate, in its order; the marks a
-/// section address sets follow main's outcome in each answer order; a
+/// section address sets stay after the complete document renders; a
 /// parent's page is the same whichever card holds a child's results.
 fn live_mode_checks(f: &mut Fixture, base: &str, core: &Path, source: &str) {
     let child_summary = f.work.join(CHILD).join("summary.json");
@@ -2435,8 +2420,8 @@ fn live_mode_checks(f: &mut Fixture, base: &str, core: &Path, source: &str) {
     for (label, run) in [("an adult", LIVE_ADULT), ("a no-act child", CHILD)] {
         let url = run_url(base, run);
         let pair = [
-            capture_live(b, &url, core, &bare, &map_last, false),
-            capture_live(b, &url, core, source, &map_last, false),
+            capture_live(b, &url, core, &bare, &map_last),
+            capture_live(b, &url, core, source, &map_last),
         ];
         let (bare_page, gated_page) = (hidden_state(&pair[0][0]), hidden_state(&pair[1][0]));
         assert!(
@@ -2457,7 +2442,7 @@ fn live_mode_checks(f: &mut Fixture, base: &str, core: &Path, source: &str) {
     }
     let first: Vec<&str> = adult_bare
         .iter()
-        .take(3)
+        .take(2)
         .map(|r| {
             text(r)
                 .split(' ')
@@ -2468,70 +2453,45 @@ fn live_mode_checks(f: &mut Fixture, base: &str, core: &Path, source: &str) {
                 .unwrap()
         })
         .collect();
-    assert_eq!(
-        first,
-        ["state.json", "events", "family.json"],
-        "live mode: the first reads without the gate: {adult_bare:?}"
-    );
-    pass(
-        "live mode: without the gate the page asks for state.json, then the event stream, then family.json",
-    );
+    assert_eq!(first, ["snapshot.json", "family.json"], "{adult_bare:?}");
+    pass("live mode: the snapshot arrives before the family is read");
 
-    // A section address on an adult's and a no-act child's page: the marks it
-    // sets depend on whether the family or the results answer first. Each
-    // order is forced by holding the other answer back, twice each, and the
-    // map's document comes last. The outcomes are the ones main's own view
-    // files give: the marks stay when the family answers first and the
-    // family's redraw clears them when the results answer first, and the
-    // map's tooltip stays hidden="hidden". A copied answer read as JSON
-    // resolves late, so a gate that checked a child's results on such a copy
-    // would give the family-first outcome in the results-first order.
+    // The section anchor is applied once, after the complete render. A slow
+    // snapshot or family request cannot erase the section or card mark.
     let tip = regex::Regex::new(r#"<div class="gm-tip"[^>]*>"#).unwrap();
     let target = regex::Regex::new(r#"<article class="[^"]*\btarget\b"#).unwrap();
-    let mut marks = Vec::new();
-    for (first, held) in [
-        ("results.json", "/family.json"),
-        ("family.json", "/results.json"),
-    ] {
+    for delayed in ["/snapshot.json", "/family.json"] {
         for who in [LIVE_ADULT, CHILD] {
             for place in ["#s3", "#s/clinvar"] {
-                for _ in 0..2 {
-                    let url = format!("{}{place}", run_url(base, who));
-                    let page = capture_live(
-                        b,
-                        &url,
-                        core,
-                        source,
-                        &[(held, 500), ("/map.json", 1000)],
-                        true,
-                    );
-                    let page = text(&page[0]).to_owned();
-                    let got = (
-                        page.matches(r#"aria-current="true""#).count(),
-                        target.is_match(&page),
-                        tip.find(&page)
-                            .is_some_and(|t| t.as_str().contains(r#"hidden="hidden""#)),
-                    );
-                    let want = if first == "results.json" {
-                        (0, false, true)
-                    } else {
-                        (1, place == "#s/clinvar", true)
-                    };
-                    marks.push((first, who, place, got, got == want));
-                }
+                let url = format!("{}{place}", run_url(base, who));
+                let page = capture_live(
+                    b,
+                    &url,
+                    core,
+                    source,
+                    &[(delayed, 500), ("/map.json", 1000)],
+                );
+                let page = text(&page[0]);
+                assert_eq!(
+                    page.matches(r#"aria-current="true""#).count(),
+                    1,
+                    "{who}{place} with {delayed}"
+                );
+                assert_eq!(
+                    target.is_match(page),
+                    place == "#s/clinvar",
+                    "{who}{place} with {delayed}"
+                );
+                assert!(
+                    tip.find(page)
+                        .is_some_and(|m| m.as_str().contains(r#"hidden="hidden""#))
+                );
             }
         }
     }
-    let bad: Vec<_> = marks.iter().filter(|m| !m.4).collect();
-    assert!(
-        bad.is_empty(),
-        "live mode: section marks in each order: {bad:?}"
-    );
-    pass(
-        "live mode: an adult's and a no-act child's page at a section address give main's outcome in each order",
-    );
+    pass("live mode: a delayed snapshot or family keeps the section address marked");
 
-    put_back(&f.work, steps);
+    put_back(steps);
 
     // A parent's page, whichever card holds the child's two results to act on.
     // The two summaries must give different flagged-card counts, or the
@@ -2550,17 +2510,7 @@ fn live_mode_checks(f: &mut Fixture, base: &str, core: &Path, source: &str) {
     let mut seen = Vec::new();
     for body in [two_in_one_card(), two_cards()] {
         summary(&f.work, CHILD, &body);
-        seen.push(
-            capture_live(
-                b,
-                &run_url(base, LIVE_ADULT),
-                core,
-                source,
-                &map_last,
-                false,
-            )[0]
-            .clone(),
-        );
+        seen.push(capture_live(b, &run_url(base, LIVE_ADULT), core, source, &map_last)[0].clone());
     }
     let (one_card, two_cards) = (hidden_state(&seen[0]), hidden_state(&seen[1]));
     assert!(

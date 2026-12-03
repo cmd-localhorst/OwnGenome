@@ -625,7 +625,7 @@ need_annotsv() {
   [ -d "${IN}/annotsv/Annotations_Human/Genes/GRCh38" ] && return 0
   rm -rf "${IN}/annotsv.part" && mkdir -p "${IN}/annotsv.part" || return 1
   echo "downloading ${url}"
-  curl -fsSL --retry 5 --retry-delay 30 "$url" | tar -xz -C "${IN}/annotsv.part" || return 1
+  curl -fsSL --retry 5 --retry-delay 30 --connect-timeout 30 "$url" | tar -xz -C "${IN}/annotsv.part" || return 1
   mv "${IN}/annotsv.part" "${IN}/annotsv"
   [ -d "${IN}/annotsv/Annotations_Human/Genes/GRCh38" ]
 }

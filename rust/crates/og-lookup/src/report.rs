@@ -33,6 +33,7 @@ pub struct Ask<'a> {
     pub gvcf: &'a Region,
     pub ann: Option<&'a Region>,
     pub summary: Option<&'a Summary>,
+    pub hide_secondary: bool,
 }
 
 /// Appends the answer to `out`. On an error, `out` holds what was written
@@ -137,8 +138,28 @@ fn filtered(r: &Rec) -> bool {
     !matches!(r.filter.as_str(), "PASS" | "." | "")
 }
 
+/// True when a `GT=0` reference block at `chrom:pos` is biologically haploid:
+/// mitochondrial contigs always, and non-PAR chrX/chrY unless the sample is known
+/// to be female. Autosomes and PAR regions are diploid.
+fn biologically_haploid(chrom: &str, pos: u64, summary: Option<&Summary>) -> bool {
+    if !og_io::one_copy(chrom.as_bytes(), pos) {
+        return false;
+    }
+    let c = chrom.strip_prefix("chr").unwrap_or(chrom);
+    if matches!(c, "M" | "MT") {
+        return true;
+    }
+    !matches!(summary::inferred_sex(summary), Some("female"))
+}
+
 /// The genotype lines of one position of the gVCF.
-fn site_genotype(gvcf: &Region, chrom: &str, pos: u64, ref_: &str) -> Result<Vec<String>, Error> {
+fn site_genotype(
+    gvcf: &Region,
+    chrom: &str,
+    pos: u64,
+    ref_: &str,
+    summary: Option<&Summary>,
+) -> Result<Vec<String>, Error> {
     let cover: Vec<&Rec> = gvcf
         .records
         .iter()
@@ -150,10 +171,19 @@ fn site_genotype(gvcf: &Region, chrom: &str, pos: u64, ref_: &str) -> Result<Vec
                 .into(),
         ]);
     }
+    let has_alt = |r: &&Rec| r.has_alt_call().unwrap_or(false);
     let r = cover
         .iter()
-        .find(|r| r.pos == pos && !r.is_block())
+        .find(|r| r.pos == pos && !r.is_block() && !filtered(r) && has_alt(r))
+        .or_else(|| cover.iter().find(|r| r.pos == pos && !r.is_block()))
+        .or_else(|| {
+            cover
+                .iter()
+                .find(|r| !r.is_block() && !filtered(r) && has_alt(r))
+        })
+        .or_else(|| cover.iter().find(|r| r.is_block() && !filtered(r)))
         .or_else(|| cover.iter().find(|r| r.is_block()))
+        .or_else(|| cover.iter().find(|r| !r.is_block() && has_alt(r)))
         .unwrap_or(&cover[0]);
     let (bases, phased) = r.bases()?;
     let mut lines = Vec::new();
@@ -182,7 +212,11 @@ fn site_genotype(gvcf: &Region, chrom: &str, pos: u64, ref_: &str) -> Result<Vec
                 .collect::<Vec<_>>()
                 .join("/");
             let what = if idx.iter().all(is_ref) {
-                "homozygous reference"
+                if idx.len() == 1 && biologically_haploid(chrom, pos, summary) {
+                    "hemizygous reference"
+                } else {
+                    "homozygous reference"
+                }
             } else {
                 let marks: Vec<Option<u8>> = idx.iter().map(|i| is_ref(i).then_some(0)).collect();
                 zygosity(&marks)
@@ -246,8 +280,23 @@ fn clinvar_text(v: &str) -> String {
     text::strip(&parts.join(", "), None).to_owned()
 }
 
-fn annotation_lines(r: &Rec, fields: &Csq, gene: Option<&str>, indent: &str) -> Vec<String> {
-    let e = pick(r.csq(fields), gene);
+fn annotation_lines(
+    r: &Rec,
+    fields: &Csq,
+    gene: Option<&str>,
+    indent: &str,
+    hide_secondary: bool,
+) -> Vec<String> {
+    use og_summary::secondary_findings::hides;
+
+    let entries = r.csq(fields);
+    let hide_clinvar = hide_secondary
+        && (gene.is_some_and(hides)
+            || ["PGP_GENE", "GENEINFO"]
+                .iter()
+                .any(|key| r.info_str(key).is_some_and(hides))
+            || entries.iter().any(|e| hides(e.get("SYMBOL"))));
+    let e = pick(entries, gene);
     let mut out = Vec::new();
     let get = |k: &str| e.as_ref().map_or("", |e| e.get(k));
     let sym = get("SYMBOL");
@@ -257,6 +306,9 @@ fn annotation_lines(r: &Rec, fields: &Csq, gene: Option<&str>, indent: &str) -> 
     for (k, label) in CSQ_SHOW {
         let v = get(k);
         let v = if k.starts_with("ClinVar_") || k == "CLIN_SIG" {
+            if hide_clinvar {
+                continue;
+            }
             clinvar_text(v)
         } else {
             v.replace('&', ", ")
@@ -266,7 +318,8 @@ fn annotation_lines(r: &Rec, fields: &Csq, gene: Option<&str>, indent: &str) -> 
         }
     }
     for k in ["CLNSIG", "CLNREVSTAT", "CLNDN"] {
-        if let Some(v) = r.info_str(k).filter(|v| !v.is_empty())
+        if !hide_clinvar
+            && let Some(v) = r.info_str(k).filter(|v| !v.is_empty())
             && get(&format!("ClinVar_{k}")).is_empty()
         {
             out.push(format!("{indent}ClinVar {k}: {}", v.replace('_', " ")));
@@ -294,7 +347,7 @@ fn site(a: &Ask, out: &mut String) -> Result<(), Error> {
             contig_name(&chrom)
         ),
     );
-    for line in site_genotype(a.gvcf, &chrom, pos, &a.row.ref_)? {
+    for line in site_genotype(a.gvcf, &chrom, pos, &a.row.ref_, a.summary)? {
         push(out, format!("  {line}"));
     }
     let mut genes = BTreeSet::new();
@@ -331,7 +384,7 @@ fn site(a: &Ask, out: &mut String) -> Result<(), Error> {
                         zygosity(&bases)
                     ),
                 );
-                for line in annotation_lines(r, &ann.csq, None, "    ") {
+                for line in annotation_lines(r, &ann.csq, None, "    ", a.hide_secondary) {
                     push(out, line);
                 }
                 genes.extend(r.symbols(&ann.csq));
@@ -442,7 +495,7 @@ fn gene(a: &Ask, out: &mut String) -> Result<(), Error> {
                     depth_text(r)
                 ),
             );
-            for line in annotation_lines(r, &ann.csq, Some(gene), "      ") {
+            for line in annotation_lines(r, &ann.csq, Some(gene), "      ", a.hide_secondary) {
                 push(out, line);
             }
             listed += 1;
@@ -529,5 +582,200 @@ mod tests {
         assert_eq!(zygosity(&[Some("A")]), "hemizygous");
         assert_eq!(zygosity::<&str>(&[None, None]), "no call");
         assert_eq!(zygosity::<&str>(&[]), "no call");
+    }
+
+    #[test]
+    fn site_genotype_prefers_overlapping_deletion_over_gvcf_ref_block() {
+        let rec = |l: &str| Rec::parse(&l.split('\t').collect::<Vec<_>>()).unwrap();
+        let g = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chr7\t100\t.\tACGTA\tA\t50\tPASS\t.\tGT:DP:GQ\t0/1:30:50"),
+                rec("chr7\t101\t.\tC\t<*>\t0\t.\tEND=103\tGT:GQ:MIN_DP\t0/0:40:28"),
+            ],
+        };
+        let lines = site_genotype(&g, "7", 102, "G", None).unwrap();
+        assert_eq!(
+            lines[0],
+            "genotype: this position lies inside the variant called at chr7:100 ACGTA>A, genotype ACGTA/A (heterozygous)"
+        );
+    }
+
+    #[test]
+    fn site_genotype_labels_haploid_gvcf_ref_block_hemizygous_reference() {
+        let rec = |l: &str| Rec::parse(&l.split('\t').collect::<Vec<_>>()).unwrap();
+        let g = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chrX\t101399700\t.\tC\t<*>\t0\t.\tEND=101399800\tGT:GQ:MIN_DP\t0:50:25"),
+                rec("chr1\t100\t.\tA\t<*>\t0\t.\tEND=200\tGT:GQ:MIN_DP\t0/0:50:25"),
+            ],
+        };
+        let hap = site_genotype(&g, "X", 101_399_747, "C", None).unwrap();
+        assert_eq!(
+            hap[0],
+            "genotype: C (hemizygous reference, inside the reference block chrX:101399700-101399800)"
+        );
+        let dip = site_genotype(&g, "1", 150, "A", None).unwrap();
+        assert_eq!(
+            dip[0],
+            "genotype: A/A (homozygous reference, inside the reference block chr1:100-200)"
+        );
+    }
+
+    #[test]
+    fn site_genotype_does_not_let_uncalled_or_filtered_upstream_indel_hide_ref_block() {
+        let rec = |l: &str| Rec::parse(&l.split('\t').collect::<Vec<_>>()).unwrap();
+        // Probe 1a: RefCall 0/0 upstream candidate deletion + passing 0/0 ref block.
+        let g_refcall = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chr7\t100\t.\tACGTA\tA,<*>\t0\tRefCall\t.\tGT:DP:GQ\t0/0:30:40"),
+                rec("chr7\t101\t.\tC\t<*>\t0\t.\tEND=103\tGT:GQ:MIN_DP\t0/0:40:28"),
+            ],
+        };
+        let lines = site_genotype(&g_refcall, "7", 102, "G", None).unwrap();
+        assert_eq!(
+            lines[0],
+            "genotype: G/G (homozygous reference, inside the reference block chr7:101-103)"
+        );
+
+        // Probe 1b: LowQual ./. upstream candidate deletion + passing 0/0 ref block.
+        let g_lowqual = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chr7\t100\t.\tACGTA\tA,<*>\t0\tLowQual\t.\tGT:DP:GQ\t./.:5:0"),
+                rec("chr7\t101\t.\tC\t<*>\t0\t.\tEND=103\tGT:GQ:MIN_DP\t0/0:40:28"),
+            ],
+        };
+        let lines = site_genotype(&g_lowqual, "7", 102, "G", None).unwrap();
+        assert_eq!(
+            lines[0],
+            "genotype: G/G (homozygous reference, inside the reference block chr7:101-103)"
+        );
+
+        // Filtered 0/1 deletion does not hide a passing 0/0 ref block.
+        let g_filt_alt = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chr7\t100\t.\tACGTA\tA\t10\tLowQual\t.\tGT:DP:GQ\t0/1:10:10"),
+                rec("chr7\t101\t.\tC\t<*>\t0\t.\tEND=103\tGT:GQ:MIN_DP\t0/0:40:28"),
+            ],
+        };
+        let lines = site_genotype(&g_filt_alt, "7", 102, "G", None).unwrap();
+        assert_eq!(
+            lines[0],
+            "genotype: G/G (homozygous reference, inside the reference block chr7:101-103)"
+        );
+
+        // Passing called variant wins over an earlier filtered called variant.
+        let g_pass_over_filt = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chr7\t100\t.\tACGTA\tA\t10\tLowQual\t.\tGT:DP:GQ\t0/1:10:10"),
+                rec("chr7\t100\t.\tACGTA\tAC\t50\tPASS\t.\tGT:DP:GQ\t0/1:30:50"),
+                rec("chr7\t101\t.\tC\t<*>\t0\t.\tEND=103\tGT:GQ:MIN_DP\t0/0:40:28"),
+            ],
+        };
+        let lines = site_genotype(&g_pass_over_filt, "7", 102, "G", None).unwrap();
+        assert_eq!(
+            lines[0],
+            "genotype: this position lies inside the variant called at chr7:100 ACGTA>AC, genotype ACGTA/AC (heterozygous)"
+        );
+    }
+
+    #[test]
+    fn site_genotype_hemizygous_reference_only_at_biologically_haploid_sites() {
+        let rec = |l: &str| Rec::parse(&l.split('\t').collect::<Vec<_>>()).unwrap();
+        let run_site = |chrom: &str, pos: u64, ref_: &str, line: &str, sex: Option<&str>| {
+            let g = Region {
+                csq: Csq::default(),
+                records: vec![rec(line)],
+            };
+            let row = Row {
+                kind: "site",
+                chrom: chrom.into(),
+                start: pos,
+                end: pos,
+                ref_: ref_.into(),
+                source: "position".into(),
+            };
+            let summary = sex.map(|sx| {
+                Ok(pycompat::json::loads(&format!(
+                    r#"{{"sections":{{"sex_check":{{"state":"ok","data":{{"inferred_sex":"{sx}"}}}}}}}}"#
+                ))
+                .unwrap())
+            });
+            let mut out = String::new();
+            write(
+                &Ask {
+                    query: "q",
+                    row: &row,
+                    gvcf: &g,
+                    ann: None,
+                    summary: summary.as_ref(),
+                    hide_secondary: false,
+                },
+                &mut out,
+            )
+            .unwrap();
+            out.lines().nth(1).unwrap().trim().to_owned()
+        };
+
+        // Probe 2a: autosome GT=0 caller oddity stays homozygous reference.
+        assert_eq!(
+            run_site(
+                "chr1",
+                150,
+                "A",
+                "chr1\t100\t.\tA\t<*>\t0\t.\tEND=200\tGT:GQ:MIN_DP\t0:50:25",
+                Some("male"),
+            ),
+            "genotype: A (homozygous reference, inside the reference block chr1:100-200)"
+        );
+        // Probe 2b: chrX PAR1 GT=0 caller oddity stays homozygous reference even in a male.
+        assert_eq!(
+            run_site(
+                "chrX",
+                100_100,
+                "A",
+                "chrX\t100000\t.\tA\t<*>\t0\t.\tEND=100200\tGT:GQ:MIN_DP\t0:50:25",
+                Some("male"),
+            ),
+            "genotype: A (homozygous reference, inside the reference block chrX:100000-100200)"
+        );
+        // Female sample on non-PAR chrX stays homozygous reference.
+        assert_eq!(
+            run_site(
+                "chrX",
+                101_399_747,
+                "C",
+                "chrX\t101399700\t.\tC\t<*>\t0\t.\tEND=101399800\tGT:GQ:MIN_DP\t0:50:25",
+                Some("female"),
+            ),
+            "genotype: C (homozygous reference, inside the reference block chrX:101399700-101399800)"
+        );
+        // Male sample on non-PAR chrX is hemizygous reference.
+        assert_eq!(
+            run_site(
+                "chrX",
+                101_399_747,
+                "C",
+                "chrX\t101399700\t.\tC\t<*>\t0\t.\tEND=101399800\tGT:GQ:MIN_DP\t0:50:25",
+                Some("male"),
+            ),
+            "genotype: C (hemizygous reference, inside the reference block chrX:101399700-101399800)"
+        );
+        // chrM is hemizygous reference regardless of sex.
+        assert_eq!(
+            run_site(
+                "chrM",
+                1555,
+                "A",
+                "chrM\t1500\t.\tA\t<*>\t0\t.\tEND=1600\tGT:GQ:MIN_DP\t0:50:25",
+                Some("female"),
+            ),
+            "genotype: A (hemizygous reference, inside the reference block chrM:1500-1600)"
+        );
     }
 }

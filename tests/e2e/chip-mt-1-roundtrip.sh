@@ -52,7 +52,7 @@ check_ge "chrM sites in the 23andMe file" "$N_MT" 200
 # consumer-export-1, and UCSC's chain.
 mkdir -p "${G}/reference_hg19" "${G}/liftover"
 "${REPO}/bin/og" dev fixture sites-fasta "$SITES" "${G}/reference_hg19/human_g1k_v37.fasta"
-if curl -fsSL --retry 3 -o "${G}/liftover/hg19ToHg38.over.chain.gz" "$CHAIN_URL"; then
+if curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${G}/liftover/hg19ToHg38.over.chain.gz" "$CHAIN_URL"; then
   check_eq "UCSC's hg19ToHg38 chain has the pinned sha256" \
     "$(sha256sum "${G}/liftover/hg19ToHg38.over.chain.gz" | cut -d' ' -f1)" "$CHAIN_SHA256"
 else

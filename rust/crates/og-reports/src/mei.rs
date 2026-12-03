@@ -21,7 +21,7 @@
 //! window that passed MEGAnE's filters, FILTER `PASS`), `call filtered out
 //! (FLAGS)` (only calls MEGAnE flagged, such as `LC`: the first one is
 //! named, with its FILTER), `not seen` (none, with a mean depth of at least
-//! 10 over the window), or `not callable` (no bedcov line for the window,
+//! 10 over the window), or `not assessed` (no bedcov line for the window,
 //! or no call there and a mean under 10, zero included: too few reads to
 //! tell).
 //!
@@ -399,7 +399,7 @@ fn site_status(
     };
     let (chrom, lo, hi) = (&site[1], coord(2)?, coord(3)?);
     let Some(&mean) = depth.get(&(chrom.clone(), lo - 1, hi)) else {
-        return Ok(["not callable".into(), ".".into(), ".".into()]);
+        return Ok(["not assessed".into(), ".".into(), ".".into()]);
     };
     let shown = crate::fixed(mean, 1);
     let calls = by_chrom.get(chrom.as_str()).map_or(&[][..], Vec::as_slice);
@@ -424,7 +424,7 @@ fn site_status(
         return Ok([format!("call filtered out ({})", c.filter), shown, named(c)]);
     }
     if mean < MIN_DEPTH {
-        return Ok(["not callable".into(), shown, ".".into()]);
+        return Ok(["not assessed".into(), shown, ".".into()]);
     }
     Ok(["not seen".into(), shown, ".".into()])
 }
@@ -640,7 +640,7 @@ mod tests {
             rows[1]
         );
         // The second FKTN window has its own bedcov line: 5x, too few reads.
-        assert!(rows[2].ends_with("\tnot callable\t5.0\t."), "{}", rows[2]);
+        assert!(rows[2].ends_with("\tnot assessed\t5.0\t."), "{}", rows[2]);
     }
 
     /// Red first: a mean depth of exactly 10 is enough to say "not seen".

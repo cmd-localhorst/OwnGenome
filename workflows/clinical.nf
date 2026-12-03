@@ -54,6 +54,7 @@ workflow CLINICAL {
     ch_gencode_exons    // channel: path — GENCODE's exons (--gencode_exons), or []
     ch_prs_score_sets   // channel: val — the PRS score sets the samplesheet needs (with_x, autosomes), known at launch
     ch_roh_af_panel     // channel: val([panel, its .tbi]) — step 11's allele-frequency panel (--roh_af_panel), or [[], []]
+    sf_by_sample        // value: whether each sample shows secondary findings
 
     main:
     ch_versions = Channel.empty()
@@ -75,7 +76,10 @@ workflow CLINICAL {
     // MODULE 1: CPSR — Cancer predisposition screening
     //
     if (params.tools && params.tools.split(',').collect{it.trim()}.contains('cpsr')) {
-        CPSR(ch_vcf, ch_pcgr_data, ch_vep_cache_cpsr)
+        ch_cpsr_input = ch_vcf.map { meta, vcf, index ->
+            [meta, vcf, index, sf_by_sample[meta.id]]
+        }
+        CPSR(ch_cpsr_input, ch_pcgr_data, ch_vep_cache_cpsr)
         ch_cpsr_html = CPSR.out.html_report
         ch_cpsr_tsv  = CPSR.out.tsv_report
         ch_versions  = ch_versions.mix(CPSR.out.versions)

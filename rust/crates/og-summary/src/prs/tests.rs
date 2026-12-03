@@ -985,3 +985,34 @@ fn the_ks_test_reads_known_samples() {
     assert!((0.01..0.016).contains(&known), "{known}");
     assert!((0.13..0.18).contains(&sampled), "{sampled}");
 }
+
+#[test]
+fn comment_only_scoring_file_does_not_report_negative_total() {
+    let d = Dir::new("prs-comment-only");
+    d.put_gz(
+        "scores/PGS000099.txt.gz",
+        "#pgs_id=PGS000099\n#trait_reported=Empty score\n#genome_build=GRCh38\n",
+    );
+    d.put(
+        "results/sample/match/sample_summary.csv",
+        "dataset,accession,match_status,count\nsample,PGS000099,matched,1\n",
+    );
+    d.put_gz(
+        "results/sample/score/aggregated_scores.txt.gz",
+        "sampleset\tFID\tIID\tPGS\tSUM\tDENOM\nsample\tHG\tHG\tPGS000099\t0.0\t0\n",
+    );
+    let (rows, _) = table(&Inputs {
+        results: &d.path("results"),
+        scores: &d.path("scores"),
+        outcome: Outcome::Scored,
+        sampleset: "sample",
+        panel: false,
+        sex: "",
+        input_kind: "gVCF",
+        genotypes: None,
+    })
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][4], "0", "Variants_Total must not be negative");
+    assert_eq!(rows[0][5], "0.0", "Matched_Pct must not be negative");
+}

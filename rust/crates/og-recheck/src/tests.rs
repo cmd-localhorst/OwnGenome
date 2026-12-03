@@ -1542,3 +1542,32 @@ fn rerun_starts_run_all_with_the_recorded_arguments_one_by_one() {
     );
     assert!(!launch.join("y").exists());
 }
+
+#[test]
+fn rerun_keeps_the_current_secondary_findings_preference() {
+    let g = genome("saved-sf-preference", Opt::default());
+    stub_run_all(
+        &g,
+        "test \"$CPSR_SECONDARY_FINDINGS\" = false && test \"$4\" = false",
+    );
+    let status = fs::read_to_string(g.status())
+        .unwrap()
+        .replace(" S1 male\n", " S1 male --cpsr_secondary_findings true\n")
+        .replace("&& ", "&& CPSR_SECONDARY_FINDINGS=true ")
+        .replace(
+            "GENOME_DIR TOOLS\n",
+            "GENOME_DIR TOOLS CPSR_SECONDARY_FINDINGS\n",
+        );
+    fs::write(g.status(), status).unwrap();
+    fs::write(g.sample().join(".owngenome-secondary-findings"), "false\n").unwrap();
+    let (rc, out, err) = cli(&[
+        "--sample",
+        "S1",
+        "--genome-dir",
+        s(&g.root),
+        "--offline",
+        s(&fix("offline.json")),
+        "--rerun",
+    ]);
+    assert_eq!(rc, 0, "{out}{err}");
+}

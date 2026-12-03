@@ -401,6 +401,14 @@ fn mei_section_and_its_not_assessed_line() {
     );
     assert!(!not_assessed(&s).iter().any(|x| x == MEI_NOT_ASSESSED));
 
+    d.put(
+        "S/mei/S_mei_sites.tsv",
+        &MEI_SITES.replace("\tnot seen\t30.0\t.", "\tnot callable\t0.0\t."),
+    );
+    let s = collect(&d.p("S"), "S");
+    let sites = list(at(data(&s, "mei"), &["sites"]));
+    assert_eq!(text(at(&sites[1], &["status"])), "not assessed");
+
     fs::write(&calls, format!("{}\n", MEI_CALLS.lines().next().unwrap())).unwrap();
     assert_eq!(
         text(at(data(&collect(&d.p("S"), "S"), "mei"), &["calls"])),

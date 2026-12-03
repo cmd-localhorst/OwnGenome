@@ -33,7 +33,7 @@
 . "$(dirname "$0")/lib.sh"
 
 echo "+ scripts/setup.sh --parascopy-data"
-"${REPO}/scripts/setup.sh" --parascopy-data "$GENOME_DIR"
+"${REPO}/bin/og" setup install --parascopy-data "$GENOME_DIR"
 
 REF="${GENOME_DIR}/reference/parascopy_hba_ref.fasta"
 # GRCh38 chr11's length, as the homology table lists it.

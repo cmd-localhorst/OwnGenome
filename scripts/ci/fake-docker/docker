@@ -19,11 +19,81 @@
 # have written, or to make one image fail. The hook gets the call's -v specs
 # (host:container[:mode]) in FAKE_DOCKER_VOLUMES, one per line, so it can map
 # a container path to the host path.
+#
+# A `docker run` that starts a JVM (java, gatk, beagle, hap-ibd, haplogrep3,
+# haplocheck, gridss or exomiser as its command or --entrypoint, or as a
+# command of a script body it is given, such as bash -c's) must give it an
+# explicit heap no larger than
+# scripts/lib/jvm-heap.sh allows for its --memory: -Xmx in an argument, in an
+# -e value (JAVA_TOOL_OPTIONS, _JAVA_OPTIONS, JAVA_OPTS) or in a nested
+# `bash -c` body, or GRIDSS's --jvmheap. A launch with no --memory, no heap or
+# a heap over the rule is logged with a JVM_HEAP prefix, in the log and in
+# $FAKE_DOCKER_LOG.jvm, and the suite fails on it, also when the case empties
+# the log between its runs.
 set -uo pipefail
 
 LOG=${FAKE_DOCKER_LOG:-/dev/null}
 ARGV=$(printf '%q ' "$@")
-record() { printf '%s :: %s\n' "$1" "$ARGV" >> "$LOG"; }
+record_to() {
+  # Scatter workers share log files. Keep each complete call on its own line.
+  local target=$1 msg=$2 lock=0
+  if { [ ! -e "$target" ] || [ -f "$target" ]; } && command -v flock >/dev/null; then lock=1; fi
+  {
+    if [ "$lock" -eq 1 ]; then flock 9 || return; fi
+    printf "%s\n" "$msg :: $ARGV" >&9
+  } 9>>"$target"
+}
+record() { record_to "$LOG" "$1"; }
+# jvm_bad LINE: a JVM_HEAP call, also kept in ${LOG}.jvm, which a case that
+# empties the log between its runs does not touch.
+jvm_bad() {
+  record "$1"
+  [ "$LOG" = /dev/null ] || record_to "${LOG}.jvm" "$1"
+}
+# The rule, from beside this script, or from the checkout when a case runs a
+# copy of it from another folder.
+jvm_rule="$(dirname "${BASH_SOURCE[0]}")/../../lib/jvm-heap.sh"
+[ -f "$jvm_rule" ] || jvm_rule="${REPO_ROOT:-}/scripts/lib/jvm-heap.sh"
+# shellcheck source=../../lib/jvm-heap.sh
+. "$jvm_rule"
+
+# jvm_heap_check IMAGE COMMAND...: log a JVM_HEAP line for a JVM launch with
+# no --memory, no explicit heap or a heap over scripts/lib/jvm-heap.sh's rule.
+# Reads mem, entrypoint and run_args (the whole call), set by the run branch.
+# A JVM launch: a JVM tool as the --entrypoint or the command, or at the
+# start of a command (after ;, |, &, ( or VAR=value words) in an argument
+# that is a script body, one with a space or a newline in it. A tool's name
+# as a plain argument (og exomiser prepare) is not one.
+jvm_heap_check() {
+  local image=$1 a line jvm=false heaps h v ceil
+  local tools='java|gatk|beagle|hap-ibd|haplogrep3|haplocheck|gridss|exomiser|hap\.py'
+  local at_start="(^|[;|&(])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(${tools})([[:space:]]|$)"
+  shift
+  case "${entrypoint##*/}" in java|gatk|beagle|hap-ibd|haplogrep3|haplocheck|gridss|exomiser|hap.py) jvm=true ;; esac
+  case "${1##*/}" in java|gatk|beagle|hap-ibd|haplogrep3|haplocheck|gridss|exomiser|hap.py) jvm=true ;; esac
+  for a in "$@"; do
+    case "$a" in *[[:space:]]*) ;; *) continue ;; esac
+    while IFS= read -r line; do
+      if [[ $line =~ $at_start ]]; then jvm=true; fi
+    done <<<"$a"
+  done
+  $jvm || return 0
+  [ -n "$mem" ] || { jvm_bad "JVM_HEAP no --memory image=${image}"; return 0; }
+  ceil=$(jvm_heap_mib "$mem" 2>&1) || { jvm_bad "JVM_HEAP --memory ${mem}: ${ceil} image=${image}"; return 0; }
+  heaps=$( { printf '%s\n' "${run_args[@]}" | grep -oE -- '-Xmx[0-9]+[kKmMgG]?' | sed 's/^-Xmx//'
+             printf '%s\n' "${run_args[@]}" | awk 'p { print; p = 0 } $0 == "--jvmheap" { p = 1 }'; } || true)
+  [ -n "$heaps" ] || { jvm_bad "JVM_HEAP no -Xmx for --memory ${mem} image=${image}"; return 0; }
+  while IFS= read -r h; do
+    case "$h" in
+      *[gG]) v=$(( ${h%?} * 1024 )) ;;
+      *[mM]) v=${h%?} ;;
+      *[kK]) v=$(( ${h%?} / 1024 )) ;;
+      *) v=$(( h / 1048576 )) ;;
+    esac
+    [ "$v" -le "$ceil" ] || jvm_bad "JVM_HEAP heap ${h} over the ${ceil} MiB rule for --memory ${mem} image=${image}"
+  done <<<"$heaps"
+  printf '%s\n' "${run_args[@]}" | grep -qF -- '-XX:+ExitOnOutOfMemoryError'     || jvm_bad "JVM_HEAP no -XX:+ExitOnOutOfMemoryError for --memory ${mem} image=${image}"
+}
 
 # takes_value OPTION: true for a `docker run` option that takes a value.
 takes_value() {
@@ -47,7 +117,7 @@ case "${1:-}" in
   info)
     record info
     case " $* " in
-      *" --format "*|*" -f "*|*" --format="*) echo 17179869184 ;;   # MemTotal: 16 GiB
+      *" --format "*|*" -f "*|*" --format="*) printf '%s\n' "${FAKE_DOCKER_MEM_BYTES:-17179869184}" ;;   # MemTotal: 16 GiB by default
       *) echo "Server Version: 0.0.0-fake" ;;
     esac
     ;;
@@ -84,7 +154,8 @@ case "${1:-}" in
     ;;
   run)
     shift
-    volumes=""
+    volumes="" mem="" entrypoint=""
+    run_args=("$@")
     while [ $# -gt 0 ]; do
       case "$1" in
         --*=*)
@@ -94,7 +165,11 @@ case "${1:-}" in
             echo "unknown flag: ${1%%=*} (add it to scripts/ci/fake-docker/docker if it is real)" >&2
             exit 125
           fi
-          case "${1%%=*}" in --volume) volumes+="${1#*=}"$'\n' ;; esac
+          case "${1%%=*}" in
+            --volume) volumes+="${1#*=}"$'\n' ;;
+            --memory) mem=${1#*=} ;;
+            --entrypoint) entrypoint=${1#*=} ;;
+          esac
           shift ;;
         -*)
           if takes_value "$1"; then
@@ -103,7 +178,11 @@ case "${1:-}" in
               echo "flag needs an argument: $1" >&2
               exit 125
             fi
-            case "$1" in -v|--volume) volumes+="$2"$'\n' ;; esac
+            case "$1" in
+              -v|--volume) volumes+="$2"$'\n' ;;
+              -m|--memory) mem=$2 ;;
+              --entrypoint) entrypoint=$2 ;;
+            esac
             shift 2
             continue
           fi
@@ -143,6 +222,7 @@ case "${1:-}" in
         exit 125
         ;;
     esac
+    jvm_heap_check "$@"
     record "run image=$1"
     if [ -n "${FAKE_DOCKER_RUN_HOOK:-}" ]; then
       FAKE_DOCKER_VOLUMES=$volumes exec "$FAKE_DOCKER_RUN_HOOK" "$@"

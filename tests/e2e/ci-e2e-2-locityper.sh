@@ -59,7 +59,7 @@ check_eq "the HLA-DQB1 row of assets/locityper_loci.bed" "$(cut -f1,4 "$LOCI" | 
 run53() {
   echo "+ scripts/53-locityper.sh ${SAMPLE} (GENOME_DIR=${G})"
   GENOME_DIR="$G" LOCITYPER_BG_REGION=chr20:10000001-10500000 THREADS="${THREADS:-4}" \
-    "${REPO}/scripts/53-locityper.sh" "$SAMPLE" > "$1" 2>&1
+    LOCITYPER_MEM=6 "${REPO}/scripts/53-locityper.sh" "$SAMPLE" > "$1" 2>&1
   STEP_RC=$?
   cat "$1"
 }
@@ -72,13 +72,13 @@ check "red control: and says how to build it" grep -q "Locityper's database not 
 # --- setup.sh --locityper-data ---------------------------------------------------
 DB="${G}/reference/locityper-${LOCITYPER_PANEL_VERSION}"
 echo "+ LOCITYPER_LOCI=${LOCI} scripts/setup.sh --locityper-data ${G}"
-GENOME_DIR="$G" LOCITYPER_LOCI="$LOCI" THREADS="${THREADS:-4}" "${REPO}/scripts/setup.sh" --locityper-data "$G" 2>&1 | tee "$STEP_LOG"
+GENOME_DIR="$G" LOCITYPER_LOCI="$LOCI" THREADS="${THREADS:-4}" "${REPO}/bin/og" setup install --locityper-data "$G" 2>&1 | tee "$STEP_LOG"
 check_eq "setup.sh --locityper-data exits 0" "${PIPESTATUS[0]}" 0
 check "and says the database is built" grep -q "\[OK\] Locityper's database (step 53, 1 loci" "$STEP_LOG"
 check "the database holds HLA-DQB1 (Locityper's success file)" test -e "${DB}/db/loci/HLA-DQB1/success"
 check_eq "its loci.bed is the HLA-DQB1 row" "$(cut -f4 "${DB}/loci.bed" 2>/dev/null | paste -sd' ' -)" "HLA-DQB1"
 check "its DONE names the reference's .fai" grep -q "fai=$(sha256sum "${G}/reference/GRCh38_no_alt_analysis_set.fasta.fai" | cut -d' ' -f1) " "${DB}/DONE"
-GENOME_DIR="$G" LOCITYPER_LOCI="$LOCI" THREADS="${THREADS:-4}" "${REPO}/scripts/setup.sh" --locityper-data "$G" > "${CASE_TMP}/again.log" 2>&1
+GENOME_DIR="$G" LOCITYPER_LOCI="$LOCI" THREADS="${THREADS:-4}" "${REPO}/bin/og" setup install --locityper-data "$G" > "${CASE_TMP}/again.log" 2>&1
 check_eq "a second setup.sh --locityper-data exits 0" "$?" 0
 check "and builds nothing again" grep -q "already built" "${CASE_TMP}/again.log"
 

@@ -6,7 +6,7 @@
 //! failed MEGAnE's filters must not make a catalog site "seen"; the site
 //! names the filtered call instead. Without a call, a window with too few
 //! reads (no bedcov line, or a mean under 10x, zero included) reads
-//! "not callable", never "not seen".
+//! "not assessed", never "not seen".
 //!
 //! Each case writes a synthetic MEGAnE VCF, a two-row catalog (the FKTN SVA
 //! window and the TAF1 SVA window) and `samtools bedcov -c` lines, then
@@ -113,7 +113,7 @@ fn red_first_a_filtered_call_is_not_seen() {
 }
 
 /// Red first: a filtered call at a thin window still names the call; it
-/// does not hide behind "not callable".
+/// does not hide behind "not assessed".
 #[test]
 fn red_first_a_filtered_call_at_low_depth() {
     let thin = "chr9\t105639155\t105640156\tFKTN\t5005\t30\n";
@@ -147,10 +147,10 @@ fn a_pass_call_in_the_window_is_seen() {
     assert_eq!(status(&rows, "FKTN").0, "seen");
 }
 
-/// Without a call, zero depth, or no bedcov line at all, is "not callable"
+/// Without a call, zero depth, or no bedcov line at all, is "not assessed"
 /// with no call, never "not seen".
 #[test]
-fn zero_depth_is_not_callable() {
+fn zero_depth_is_not_assessed() {
     let zero = "chr9\t105639155\t105640156\tFKTN\t0\t0\nchrX\t71439992\t71440993\tTAF1\t0\t0\n";
     let rows = sites("zero", &[], zero);
     for gene in ["FKTN", "TAF1"] {
@@ -160,15 +160,15 @@ fn zero_depth_is_not_callable() {
                 &rows[gene]["mean_depth"],
                 &rows[gene]["call"]
             ],
-            ["not callable", "0.0", "."],
+            ["not assessed", "0.0", "."],
             "{gene}"
         );
     }
     let rows = sites("no-line", &[], "");
-    assert_eq!(status(&rows, "FKTN").0, "not callable");
+    assert_eq!(status(&rows, "FKTN").0, "not assessed");
     assert_eq!(rows["FKTN"]["mean_depth"], ".");
     // Only a filtered call far from the window: depth decides, as without
     // any call.
     let rows = sites("lc-far", &[sva("chr9", 105_700_000, "LC")], zero);
-    assert_eq!(status(&rows, "FKTN").0, "not callable");
+    assert_eq!(status(&rows, "FKTN").0, "not assessed");
 }

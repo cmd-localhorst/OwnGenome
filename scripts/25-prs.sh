@@ -167,7 +167,7 @@ for PGS_ID in "${PGS_IDS[@]}"; do
   # A cached file from an older version may be the author-reported build.
   if [ -f "$SCORE_FILE" ] && [ "$(hm_build "$SCORE_FILE")" != "GRCh38" ]; then
     echo "  Cached ${PGS_ID} is not a GRCh38-harmonised file; downloading it again."
-    rm -f "$SCORE_FILE"
+    rm -f "$SCORE_FILE"  # not kept: a file of the wrong build; the skip below would keep it (outside the downloads folder fetch replaces it)
   fi
   if [ -f "$SCORE_FILE" ]; then
     continue
@@ -285,14 +285,17 @@ echo "  ${N_TARGET} genotyped positions for pgsc_calc"
 echo ""
 echo "[4/5] pgsc_calc ${PGSC_CALC_VERSION}..."
 if [ ! -f "${PGSC_CALC_DIR}/main.nf" ]; then
-  # GitHub's archive of the tag, checked against PGSC_CALC_SHA256 (setup.sh holds the same).
+  # GitHub's archive of the tag, the pgsc_calc row of assets/data-sources.tsv,
+  # checked against PGSC_CALC_SHA256 and kept in the downloads folder, as
+  # setup.sh keeps it.
   echo "  Installing pgsc_calc ${PGSC_CALC_VERSION} into ${PGSC_CALC_DIR} (setup.sh does this once)..."
-  fetch "https://github.com/PGScatalog/pgsc_calc/archive/refs/tags/${PGSC_CALC_VERSION}.tar.gz" "${PGSC_CALC_DIR}.tar.gz" \
-    sha256 "$PGSC_CALC_SHA256"
+  PGSC_URL=$(source_of pgsc_calc url)
+  PGSC_TGZ=$(source_of pgsc_calc path)
+  fetch "$PGSC_URL" "$PGSC_TGZ" sha256 "$PGSC_CALC_SHA256"
   rm -rf "${PGSC_CALC_DIR}.part"
   mkdir -p "${PGSC_CALC_DIR}.part"
-  tar -xzf "${PGSC_CALC_DIR}.tar.gz" -C "${PGSC_CALC_DIR}.part" --strip-components 1
-  rm -f "${PGSC_CALC_DIR}.tar.gz"
+  tar -xzf "$PGSC_TGZ" -C "${PGSC_CALC_DIR}.part" --strip-components 1
+  done_with "$PGSC_TGZ"
   # An incomplete folder left by an earlier run would receive the new one inside it.
   rm -rf "$PGSC_CALC_DIR"
   mv "${PGSC_CALC_DIR}.part" "$PGSC_CALC_DIR"
@@ -335,6 +338,11 @@ if [ -n "$SEX" ]; then
   printf '#IID\tSEX\n%s\t%s\n' "$VCF_ID" "$([ "$SEX" = male ] && echo 1 || echo 2)" > "${SEX_DIR}/sex.tsv"
   MOUNT=" -v \"${SEX_DIR}:${SEX_DIR}:ro\""
 fi
+# The processes of this pgsc_calc copy that set errorStrategy themselves, in
+# one withName line with 'terminate' (empty when none does).
+# >>> own errorStrategy (tests/test_pgsc_error_strategy.sh runs this block)
+OWN_LINE=$(bash "${PGP_ROOT}/modules/local/prs/pgsc_error_override.sh" "$PGSC_CALC_DIR")
+# <<< own errorStrategy
 # The images of versions.env for pgsc_calc's process labels (the same table
 # as scripts/ci/gen-containers-config.sh's NATIVE row), and no network for its
 # containers: the scores, the genotypes and the panel are all local.
@@ -353,7 +361,16 @@ fi
   # it 2 CPUs, and 4 on its own retry under the same --max_memory. One
   # thread, all of PGSC_MAX_MEMORY, and no retry at the same limit (not
   # maxRetries = 0: Nextflow reads 0 as its default, one retry).
-  printf "    withName: 'FORMAT_SCOREFILES' { cpus = 1; memory = '%s'; errorStrategy = 'finish' }\n" "$PGSC_MAX_MEMORY"
+  # 'terminate', never 'finish', for every task of pgsc_calc (its own default
+  # is 'finish'): with 'finish' a task still pending in the ancestry branch
+  # can leave pgsc_calc waiting for ever; 'terminate' kills the pending tasks
+  # and exits, as the Nextflow PRS module does. The generic line covers the
+  # tasks that take pgsc_calc's default; OWN_LINE gives it to the processes
+  # that set errorStrategy themselves (MATCH_VARIANTS and PLINK2_SCORE at
+  # v2.3.0), which outrank a generic line.
+  echo "    errorStrategy = { task.exitStatus in ((130..145) + 104) ? 'retry' : 'terminate' }"
+  printf "    withName: 'FORMAT_SCOREFILES' { cpus = 1; memory = '%s'; errorStrategy = 'terminate' }\n" "$PGSC_MAX_MEMORY"
+  [ -z "$OWN_LINE" ] || echo "$OWN_LINE"
   echo '}'
   # shellcheck disable=SC2016  # $(id -u) is expanded by the task's shell
   echo 'docker.runOptions = '"'"'-u $(id -u):$(id -g) --network none'"${MOUNT}'"

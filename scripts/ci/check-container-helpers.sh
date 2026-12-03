@@ -46,7 +46,7 @@
 #      orad does not have.
 #
 # Scope: only these four helpers are checked. Probing every in-image command
-# (python3, awk, Rscript...) would mean pulling every image the pipeline
+# (Python, awk, Rscript...) would mean pulling every image the pipeline
 # uses, tens of GB, on each pull request.
 #
 # Usage:
@@ -265,7 +265,7 @@ case $mode in
       # arrived. --retry covers a transient network error; curl never
       # retries its (23) write error, so the early stop still ends the fetch.
       echo "Fetching ${ORAD_MEMBER} from ${ORAD_URL} (tar stops after it, so a curl (23) write error below is expected)"
-      curl -fsSL --retry 3 "$ORAD_URL" | tar -xzf - -C "$tmp" "$stop" "$ORAD_MEMBER" || true
+      curl -fsSL --retry 5 --retry-delay 10 --connect-timeout 30 "$ORAD_URL" | tar -xzf - -C "$tmp" "$stop" "$ORAD_MEMBER" || true
       binary="${tmp}/${ORAD_MEMBER}"
       if [ ! -f "$binary" ]; then
         echo "FAIL: could not fetch ${ORAD_MEMBER} from ${ORAD_URL}"

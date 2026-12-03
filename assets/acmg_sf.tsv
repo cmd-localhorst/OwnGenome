@@ -49,7 +49,7 @@
 #                   condition_not_acmg in summary.json and still reported; "not provided", "not
 #                   specified", panel names such as "Hereditary cancer-predisposing syndrome" and a name
 #                   that only names the hit's own gene ("RYR1-related disorder" on a RYR1 hit) never
-#                   set the mark
+#                   set the mark. Cardiomyopathy keys use the subtypes in Table 1 and its footnotes.
 #   clingen_hi      ClinGen's haploinsufficiency score of the gene as ClinGen writes it: 3 sufficient
 #                   evidence, 2 some, 1 little, 0 none, 30 a gene of an autosomal recessive disease, 40
 #                   dosage sensitivity unlikely; "." when ClinGen has not curated the gene. Source: ClinGen
@@ -112,38 +112,38 @@ TGFBR2	HGNC:11773	AD	any	.	no	.	.	1.0	All P and LP	.	aortopathy (Loeys-Dietz syn
 SMAD3	HGNC:6769	AD	any	.	no	.	.	1.0	All P and LP	.	aortopathy (Loeys-Dietz syndrome)	OMIM:613795; loeys dietz; aortic aneurysm; thoracic aortic; aortic dissection; aortopathy	3	yes	.
 ACTA2	HGNC:130	AD	any	.	no	.	.	1.0	All P and LP	.	aortopathy (familial thoracic aortic aneurysm)	OMIM:611788; aortic aneurysm; thoracic aortic; aortic dissection; aortopathy	1	no	.
 MYH11	HGNC:7569	AD	any	.	no	.	.	1.0	All P and LP	.	aortopathy (familial thoracic aortic aneurysm)	OMIM:132900; aortic aneurysm; thoracic aortic; aortic dissection; aortopathy	0	no	.
-PKP2	HGNC:9024	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:609040; arrhythmogenic; cardiomyopathy	3	yes	.
-DSP	HGNC:3052	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:607450; arrhythmogenic; cardiomyopathy	3	yes	.
-DSC2	HGNC:3036	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:610476; arrhythmogenic; cardiomyopathy	1	yes	.
-TMEM43	HGNC:28472	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:604400; arrhythmogenic; cardiomyopathy	0	no	.
-DSG2	HGNC:3049	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:610193; arrhythmogenic; cardiomyopathy	2	yes	.
+PKP2	HGNC:9024	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:609040; arrhythmogenic right ventricular cardiomyopathy; cardiomyopathy arrhythmogenic right ventricular; arrhythmogenic right ventricular dysplasia	3	yes	.
+DSP	HGNC:3052	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:607450; arrhythmogenic right ventricular cardiomyopathy; cardiomyopathy arrhythmogenic right ventricular; arrhythmogenic right ventricular dysplasia; dilated cardiomyopathy; cardiomyopathy dilated	3	yes	.
+DSC2	HGNC:3036	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:610476; arrhythmogenic right ventricular cardiomyopathy; cardiomyopathy arrhythmogenic right ventricular; arrhythmogenic right ventricular dysplasia	1	yes	.
+TMEM43	HGNC:28472	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:604400; arrhythmogenic right ventricular cardiomyopathy; cardiomyopathy arrhythmogenic right ventricular; arrhythmogenic right ventricular dysplasia	0	no	.
+DSG2	HGNC:3049	AD	any	.	no	.	.	1.0	All P and LP	.	arrhythmogenic right ventricular cardiomyopathy	OMIM:610193; arrhythmogenic right ventricular cardiomyopathy; cardiomyopathy arrhythmogenic right ventricular; arrhythmogenic right ventricular dysplasia	2	yes	.
 RYR2	HGNC:10484	AD	any	.	no	.	.	1.0	All P and LP	.	catecholaminergic polymorphic ventricular tachycardia	OMIM:604772; catecholaminergic polymorphic ventricular tachycardia; cpvt	0	no	.
 CASQ2	HGNC:1513	AR	biallelic	.	no	.	.	3.0	P and LP (2 variants)	.	catecholaminergic polymorphic ventricular tachycardia	OMIM:611938; catecholaminergic polymorphic ventricular tachycardia; cpvt	30	yes	.
 TRDN	HGNC:12261	AR	biallelic	.	no	.	.	3.0	P and LP (2 variants)	.	catecholaminergic polymorphic ventricular tachycardia	OMIM:615441; catecholaminergic polymorphic ventricular tachycardia; cpvt	30	yes	.
-TNNT2	HGNC:11949	AD	any	.	no	.	.	1.0	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:601494; cardiomyopathy; ventricular noncompaction	0	no	.
-LMNA	HGNC:6636	AD	any	.	no	.	.	1.0	All P and LP (See text)	SF v3.3 footnote e: report a P/LP missense variant only with case evidence of cardiac disease, which OwnGenome cannot see; such a finding carries that condition.	dilated cardiomyopathy	OMIM:115200; cardiomyopathy	3	yes	missense_needs_case_evidence
-FLNC	HGNC:3756	AD	any	.	no	.	.	3.0	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:617047; cardiomyopathy	3	yes	.
-TTN	HGNC:12403	AD	any	.	no	.	.	3.0	All P and LP (See text)	SF v3.3 footnote f: only truncating TTN variants are reported; SF v3.2 counts those in TTN exons with high PSI. OwnGenome counts them in the exons cardiodb gives a PSI over 90% in the heart (limit column).	dilated cardiomyopathy	OMIM:604145; cardiomyopathy	2	yes	truncating_in chr2:178525987-178622769,chr2:178625271-178636801,chr2:178639697-178642319,chr2:178738080-178741923,chr2:178753122-178753182,chr2:178758982-178789499,chr2:178792070-178807425 the TTN exons with PSI over 90%
-BAG3	HGNC:939	AD	any	.	no	.	.	3.1	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:613881; cardiomyopathy	3	yes	.
-DES	HGNC:2770	AD	any	.	no	.	.	3.1	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:604765; cardiomyopathy	.	no	.
-RBM20	HGNC:27424	AD	any	.	no	.	.	3.1	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:613172; cardiomyopathy	1	mark	.
-TNNC1	HGNC:11943	AD	any	.	no	.	.	3.1	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:611879; cardiomyopathy	0	no	.
-PLN	HGNC:9080	AD	any	.	no	.	.	3.3	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:609909; cardiomyopathy	1	no	.
+TNNT2	HGNC:11949	AD	any	.	no	.	.	1.0	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:601494; dilated cardiomyopathy; cardiomyopathy dilated; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic; OMIM:115195	0	no	.
+LMNA	HGNC:6636	AD	any	.	no	.	.	1.0	All P and LP (See text)	SF v3.3 footnote e: report a P/LP missense variant only with case evidence of cardiac disease, which OwnGenome cannot see; such a finding carries that condition.	dilated cardiomyopathy	OMIM:115200; dilated cardiomyopathy; cardiomyopathy dilated; arrhythmogenic right ventricular cardiomyopathy; cardiomyopathy arrhythmogenic right ventricular; arrhythmogenic right ventricular dysplasia; atrial fibrillation	3	yes	missense_needs_case_evidence
+FLNC	HGNC:3756	AD	any	.	no	.	.	3.0	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:617047; dilated cardiomyopathy; cardiomyopathy dilated; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic	3	yes	.
+TTN	HGNC:12403	AD	any	.	no	.	.	3.0	All P and LP (See text)	SF v3.3 footnote f: only truncating TTN variants are reported; SF v3.2 counts those in TTN exons with high PSI. OwnGenome counts them in the exons cardiodb gives a PSI over 90% in the heart (limit column).	dilated cardiomyopathy	OMIM:604145; dilated cardiomyopathy; cardiomyopathy dilated	2	yes	truncating_in chr2:178525987-178622769,chr2:178625271-178636801,chr2:178639697-178642319,chr2:178738080-178741923,chr2:178753122-178753182,chr2:178758982-178789499,chr2:178792070-178807425 the TTN exons with PSI over 90%
+BAG3	HGNC:939	AD	any	.	no	.	.	3.1	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:613881; dilated cardiomyopathy; cardiomyopathy dilated	3	yes	.
+DES	HGNC:2770	AD	any	.	no	.	.	3.1	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:604765; dilated cardiomyopathy; cardiomyopathy dilated	.	no	.
+RBM20	HGNC:27424	AD	any	.	no	.	.	3.1	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:613172; dilated cardiomyopathy; cardiomyopathy dilated	1	mark	.
+TNNC1	HGNC:11943	AD	any	.	no	.	.	3.1	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:611879; dilated cardiomyopathy; cardiomyopathy dilated	0	no	.
+PLN	HGNC:9080	AD	any	.	no	.	.	3.3	All P and LP (See text)	.	dilated cardiomyopathy	OMIM:609909; dilated cardiomyopathy; cardiomyopathy dilated; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic; arrhythmogenic right ventricular cardiomyopathy; cardiomyopathy arrhythmogenic right ventricular; arrhythmogenic right ventricular dysplasia	1	no	.
 COL3A1	HGNC:2201	AD	any	.	no	.	.	1.0	All P and LP	.	Ehlers-Danlos syndrome, vascular type	OMIM:130050; ehlers danlos; thoracic aortic; aortic aneurysm; aortic dissection; aortopathy	3	yes	.
 LDLR	HGNC:6547	SD	any	.	yes	.	.	1.0	All P and LP	.	familial hypercholesterolemia	OMIM:143890; hypercholesterolemia; hypercholesterolaemia	3	yes	.
 APOB	HGNC:603	AD	any	.	no	.	.	1.0	All P and LP	.	familial hypercholesterolemia	OMIM:144010; hypercholesterolemia; hypercholesterolaemia	3	no	.
 PCSK9	HGNC:20001	AD	any	.	no	.	.	1.0	All P and LP	.	familial hypercholesterolemia	OMIM:603776; hypercholesterolemia; hypercholesterolaemia	40	no	.
-MYH7	HGNC:7577	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:192600; cardiomyopathy; ventricular noncompaction	0	no	.
-MYBPC3	HGNC:7551	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:115197; cardiomyopathy; ventricular noncompaction	3	yes	.
-TNNI3	HGNC:11947	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:613690; cardiomyopathy; ventricular noncompaction	1	no	.
-TPM1	HGNC:12010	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:115196; cardiomyopathy; ventricular noncompaction	0	no	.
-MYL3	HGNC:7584	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:608751; cardiomyopathy; ventricular noncompaction	0	no	.
-ACTC1	HGNC:143	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:612098; cardiomyopathy; ventricular noncompaction	1	no	.
-PRKAG2	HGNC:9386	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:600858; cardiomyopathy; ventricular noncompaction; wolff parkinson white	0	no	.
-MYL2	HGNC:7583	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:608758; cardiomyopathy; ventricular noncompaction	30	no	.
+MYH7	HGNC:7577	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:192600; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic; dilated cardiomyopathy; cardiomyopathy dilated; OMIM:613426	0	no	.
+MYBPC3	HGNC:7551	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:115197; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic	3	yes	.
+TNNI3	HGNC:11947	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:613690; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic	1	no	.
+TPM1	HGNC:12010	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:115196; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic	0	no	.
+MYL3	HGNC:7584	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:608751; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic	0	no	.
+ACTC1	HGNC:143	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:612098; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic	1	no	.
+PRKAG2	HGNC:9386	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:600858; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic; wolff parkinson white; MedGen:C1833236; MedGen:CN375941; MedGen:C6063050; MONDO:MONDO:0010946; MONDO:MONDO:0800484; prkag2 related cardiomyopathy; prkag2 cardiomyopathy; prkag2 cardiac syndrome; prkag2 syndrome; OMIM:261740; OMIM:194200; lethal congenital glycogen storage disease of heart; glycogen storage disease of heart lethal congenital; congenital cardiac glycogen storage disease	0	no	.
+MYL2	HGNC:7583	AD	any	.	no	.	.	1.0	All P and LP	.	hypertrophic cardiomyopathy	OMIM:608758; hypertrophic cardiomyopathy; cardiomyopathy hypertrophic; cardiomyopathy familial hypertrophic	30	no	.
 KCNQ1	HGNC:6294	AD	any	.	no	.	.	1.0	All P and LP	.	long QT syndrome type 1	OMIM:192500; long qt; romano ward	3	yes	.
 KCNH2	HGNC:6251	AD	any	.	no	.	.	1.0	All P and LP	.	long QT syndrome type 2	OMIM:613688; long qt; romano ward	3	yes	.
-SCN5A	HGNC:10593	AD	any	.	no	.	.	1.0	All P and LP	.	long QT syndrome type 3, Brugada syndrome	OMIM:603830; OMIM:601144; long qt; brugada; romano ward	3	yes	.
+SCN5A	HGNC:10593	AD	any	.	no	.	.	1.0	All P and LP	.	long QT syndrome type 3, Brugada syndrome	OMIM:603830; OMIM:601144; long qt; brugada; romano ward; OMIM:601154; MedGen:C1832680; MONDO:MONDO:0011003; dilated cardiomyopathy; cardiomyopathy dilated	3	yes	.
 CALM1	HGNC:1442	AD	any	.	no	.	.	3.2	All P and LP	.	long QT syndrome type 14	OMIM:616247; long qt	0	no	.
 CALM2	HGNC:1445	AD	any	.	no	.	.	3.2	All P and LP	.	long QT syndrome type 15	OMIM:616249; long qt	0	no	.
 CALM3	HGNC:1449	AD	any	.	no	.	.	3.2	All P and LP	.	long QT syndrome type 16	OMIM:618782; long qt	0	no	.

@@ -2,13 +2,13 @@
 # GLnexus's --mem-gbytes sizes only its RocksDB (block cache and bulk-load
 # write buffers); the alleles it discovers and the unifier's sites are held
 # outside it, so a budget near the limit leaves no room for them. Both entry
-# points must give GLnexus at most half its container's memory, by the same
+# points must give GLnexus a quarter of its container's memory, by the same
 # rule:
 #   scripts/38-family.sh           --mem-gbytes "$((<expr of GLNEXUS_MEM>))"
 #   modules/local/glnexus/main.nf  def mem = <expr of task.memory.toGiga()>
 # This test reads each expression from the source, evaluates it for container
 # limits of 1 to 64 GB, and checks both. It first proves it can fail: the
-# limit-minus-1 rule, and a module under half but out of step with the
+# limit-minus-1 rule, and a module under a quarter but out of step with the
 # script, must both be reported.
 set -euo pipefail
 
@@ -29,7 +29,7 @@ nf_expr() {
     -e 's/L\.intdiv(\([0-9]*\))/int(L \/ \1)/g' || true
 }
 
-# check SCRIPT MODULE: 0 when both budgets are at most half the limit (at
+# check SCRIPT MODULE: 0 when both budgets are at most a quarter of the limit (at
 # least 1) and equal for every limit from 1 to 64 GB
 check() {
   local be ne l b n bad=0
@@ -45,8 +45,8 @@ check() {
     n=$(awk -v L="$l" "function max(a, b) { return a > b ? a : b } BEGIN { print ${ne} }")
     if [ "$b" -lt 1 ] || [ "$n" -lt 1 ]; then
       echo "limit ${l} GB: budget below 1 GB (script ${b}, module ${n})"; bad=1
-    elif [ "$l" -ge 2 ] && { [ $((b * 2)) -gt "$l" ] || [ $((n * 2)) -gt "$l" ]; }; then
-      echo "limit ${l} GB: budget over half the limit (script ${b}, module ${n})"; bad=1
+    elif [ "$l" -ge 4 ] && { [ $((b * 4)) -gt "$l" ] || [ $((n * 4)) -gt "$l" ]; }; then
+      echo "limit ${l} GB: budget over a quarter of the limit (script ${b}, module ${n})"; bad=1
     elif [ "$b" -ne "$n" ]; then
       echo "limit ${l} GB: the two entry points differ (script ${b}, module ${n})"; bad=1
     fi
@@ -56,6 +56,20 @@ check() {
 }
 
 FAILS=0
+if ! awk '
+  /^[[:space:]]*withName: .GLNEXUS. \{/ { in_process = 1; next }
+  in_process && /^[[:space:]]*\}/ { in_process = 0 }
+  in_process && /^[[:space:]]*memory[[:space:]]*=[[:space:]]*\{ 32\.GB \* task\.attempt \}/ { found = 1 }
+  END { exit !found }
+' "${REPO}/conf/base.config"; then
+  echo "FAIL: the GLNEXUS Nextflow process must request 32 GB times the attempt"
+  FAILS=$((FAILS + 1))
+fi
+# shellcheck disable=SC2016 # match the exact value Nextflow inserts into its task script
+if ! grep -qF -- '--mem-gbytes ${mem}' "${REPO}/modules/local/glnexus/main.nf"; then
+  echo "FAIL: the Nextflow task did not pass its calculated budget to glnexus_cli"
+  FAILS=$((FAILS + 1))
+fi
 # Control: the rule this test replaced (limit minus 1) must be reported.
 # shellcheck disable=SC2016 # the $(( )) is written into the copy, not expanded
 sed 's/--mem-gbytes "\$((.*))"/--mem-gbytes "$((GLNEXUS_MEM > 1 ? GLNEXUS_MEM - 1 : 1))"/' \
@@ -67,11 +81,11 @@ if out=$(check "${WORK}/old.sh" "${WORK}/old.nf"); then
 else
   echo "ok:   limit-minus-1 budget reported: $(echo "$out" | head -1)"
 fi
-# Control: a module under half but out of step with the script must be
-# reported by the equality check, not the half rule.
-sed 's/^\([[:space:]]*def mem = \).*/\1Math.max(1, (task.memory.toGiga() as int).intdiv(3))/' \
-  "${REPO}/modules/local/glnexus/main.nf" > "${WORK}/third.nf"
-if out=$(check "${REPO}/scripts/38-family.sh" "${WORK}/third.nf"); then
+# Control: a module under a quarter but out of step with the script must be
+# reported by the equality check, without exceeding the quarter limit.
+sed 's/^\([[:space:]]*def mem = \).*/\1Math.max(1, (task.memory.toGiga() as int).intdiv(5))/' \
+  "${REPO}/modules/local/glnexus/main.nf" > "${WORK}/fifth.nf"
+if out=$(check "${REPO}/scripts/38-family.sh" "${WORK}/fifth.nf"); then
   echo "FAIL: a module out of step with the script was not reported"; FAILS=$((FAILS + 1))
 elif ! printf '%s\n' "$out" | grep -q 'differ'; then
   echo "FAIL: a module out of step was not reported as differing: $(echo "$out" | head -1)"; FAILS=$((FAILS + 1))

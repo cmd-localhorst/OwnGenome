@@ -14,6 +14,7 @@ GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
 validate_sample "$SAMPLE"
+require_complete_pipeline_outputs "$GENOME_DIR" "$SAMPLE"
 
 # og is the static binary, so OG_IMAGE (stock Ubuntu) runs it. Without summary.json
 # (step 24 or generate-report.sh writes it) or the reference and its .fai, og

@@ -85,10 +85,7 @@ pub(crate) fn each_line(
 
 /// Writes `body` to `path` whole, through a temporary file and a rename.
 pub(crate) fn write_atomic(path: &str, body: &[u8]) -> Result<(), Error> {
-    let fail = |e: io::Error| Error(format!("cannot write {path}: {e}"));
-    let mut f = og_io::AtomicFile::create(path).map_err(fail)?;
-    f.write_all(body).map_err(fail)?;
-    f.commit().map_err(fail)
+    og_io::write_atomic(path, body).map_err(|e| Error(format!("cannot write {path}: {e}")))
 }
 
 const PREPARE: Spec = Spec {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The opt-in medication list of step 27 and CPIC_LOOKUP, in the python image.
+# The opt-in medication list of step 27 and CPIC_LOOKUP, in the Python image.
 # The list is synthetic (no one's medications) and sits outside GENOME_DIR, so
 # the step's own read-only mount of it is what is tested:
 #   - step 27 on a synthetic report (CYP2D6 *1/*2 normal metabolizer, activity

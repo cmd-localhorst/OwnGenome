@@ -53,9 +53,12 @@ fi
 
 # Step 2: Run haplogrep3
 # The image has no entrypoint; haplogrep3 is on PATH.
+# Its wrapper starts Java with -Xmx10G whatever the container's memory, and
+# only _JAVA_OPTIONS, which the JVM reads after the command line, overrides it.
+# haplocheck's wrapper sets no heap, so JAVA_TOOL_OPTIONS gives it one.
 echo "Classifying haplogroup..."
 run_in \
-  --cpus 2 --memory 2g \
+  --cpus 2 --memory 2g -e _JAVA_OPTIONS="$(jvm_opts 2g)" \
   "${HAPLOGREP3_IMAGE}" \
   haplogrep3 classify \
     --tree phylotree-fu-rcrs@1.2 \
@@ -67,7 +70,7 @@ run_in \
 # Step 3: contamination, from the allele fractions Mutect2 reports
 if [ "$SOURCE" = Mutect2 ]; then
   echo "Checking for contamination (haplocheck)..."
-  run_in --cpus 1 --memory 2g "${HAPLOCHECK_IMAGE}" \
+  run_in --cpus 1 --memory 2g -e JAVA_TOOL_OPTIONS="$(jvm_opts 2g)" "${HAPLOCHECK_IMAGE}" \
     haplocheck --out "$(cpath "$CHECK")" "$(cpath "$CHRM")"
   [ -s "$CHECK" ] || { echo "ERROR: haplocheck wrote no report (${CHECK})" >&2; exit 1; }
 fi

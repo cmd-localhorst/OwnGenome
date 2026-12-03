@@ -353,3 +353,18 @@ fn roh_scope_upd_is_a_region_hint_without_syndrome_names() {
         assert_eq!(at(&r, &["relationship"]), &Value::Null);
     }
 }
+
+#[test]
+fn cnvpytor_ignores_nan_evalue_calls() {
+    let d = Dir::new("c-cnv-nan");
+    d.put(
+        "S/cnvpytor/S_cnvs.txt",
+        "deletion\tchr1:1000000-2000000\t1000000\t0.5\tnan\t1e-5\t0.1\t0.2\t0.0\t0.0\n\
+         duplication\tchr2:5000000-6000000\t1000000\t1.5\t1e-5\t1e-5\t0.1\t0.2\t0.0\t0.0\n",
+    );
+    let out = summary(&d, None);
+    let data = at(&out, &["sections", "cnvpytor", "data"]);
+    assert_eq!(at(data, &["total"]), &Value::Int(2));
+    assert_eq!(at(data, &["significant"]), &Value::Int(1));
+    assert_eq!(at(data, &["significant_filtered"]), &Value::Int(1));
+}

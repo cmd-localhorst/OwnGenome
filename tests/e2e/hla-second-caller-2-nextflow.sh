@@ -25,7 +25,7 @@ HLA=$(bash -c '. "$1/scripts/lib/common.sh" && install_data_file hla_dat >/dev/n
 GENES=$(bash -c '. "$1/scripts/lib/common.sh" && install_data_file gencode_genes >/dev/null && data_file gencode_genes' _ "$REPO")
 check "hla.dat is installed" test -s "$HLA"
 check "the GENCODE gene lines are installed" test -s "$GENES"
-"${REPO}/scripts/setup.sh" --kir-data "$G" >/dev/null
+"${REPO}/bin/og" setup install --kir-data "$G" >/dev/null
 KIR_DAT="${G}/kir/IPD-KIR_${KIR_DB_RELEASE}/kir.dat"
 check "IPD-KIR is installed" test -s "$KIR_DAT"
 

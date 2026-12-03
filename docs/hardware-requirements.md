@@ -57,13 +57,13 @@ One row per download, in GB as `wget` and `du -h` count them (1 GB = 2^30 bytes)
 | **Total, default run** | **~73-78 GB** | **~98-103 GB** | |
 | With `--no-clinical-data` (first three rows + Docker images) | ~16-21 GB | ~33-38 GB | |
 
-While a VEP cache installs, the tarball and the unpacked tree are on disk together until the tarball is deleted (`install_vep_cache` in `scripts/lib/common.sh`): 56 GB peak for release 116 and 52 GB for release 115. The bundle needs 15 GB peak. Setup adds a 5 GB margin to each check and warns when it skips an item. The three clinical downloads add about 57 GB to transfer and 65 GB on disk. Allow 1 to 3 hours. To retry only these downloads, run `./scripts/setup.sh --clinical-data "$GENOME_DIR"`.
+While a VEP cache installs, the tarball and the unpacked tree are on disk together (`install_vep_cache` in `scripts/lib/common.sh`; the tarball then stays in the downloads folder): 56 GB peak for release 116 and 52 GB for release 115. The bundle needs 15 GB peak. Setup adds a 5 GB margin to each check and warns when it skips an item. The three clinical downloads add about 57 GB to transfer and 65 GB on disk. Allow 1 to 3 hours. To retry only these downloads, run `./scripts/setup.sh --clinical-data "$GENOME_DIR"`.
 
 **Optional** (only for the step named):
 
 | Resource | Download | Used by |
 |---|---|---|
-| Fine-grained ancestry panel (gnomAD HGDP + 1000 Genomes, phased) | ~19 GB read, a few GB kept | step 26b, `setup.sh --ancestry-fine-panel` |
+| Fine-grained ancestry panel (gnomAD HGDP + 1000 Genomes, phased) | ~19 GB, kept in the downloads folder; the installed panel takes 1.7 GB | step 26b, `setup.sh --ancestry-fine-panel` |
 | T1K HLA index (built from IPD-IMGT/HLA) | ~0.05 GB | step 8, built on first run |
 | CNVpytor GC/mask files | ~0.09 GB | step 18, `setup.sh --cnvpytor-data` |
 | PyPGx bundle | ~0.4 GB | step 32, `setup.sh --pypgx-data` |
@@ -97,6 +97,8 @@ The REVEL authors make the scores freely available for non-commercial use. The [
 | Default run | ~73-78 GB |
 | Default run + annotation databases | ~248-253 GB |
 
+Setup keeps the raw downloads in the downloads folder ([The downloads folder](00-reference-setup.md#the-downloads-folder)), so they stay on disk after the install: about 69 GB for a plain setup and about 344 GB for `--everything`. `bin/og setup plan` prints the figure for your options and the free disk. `setup.sh --no-keep-downloads` deletes each one once it is installed, and `bin/og setup prune` deletes them later.
+
 ### Total Disk Requirements
 
 | Scenario | Minimum Free Space |
@@ -120,28 +122,36 @@ Every step runs in a Docker container with a hard `--memory` limit. The two entr
 | 2 (minimap2 alignment) | `THREADS` (8) / 32 GB | 8 / 32 GB (minimap2 piped into samtools, one task) |
 | 3 (DeepVariant) | `THREADS` (8) / `DV_MEM` (32 GB) | 8 / 32 GB |
 | 4 (Manta) | `THREADS` (8) / 16 GB | 8 / 16 GB |
+| 4a (TIDDIT) | `THREADS` (4 standalone) / `TIDDIT_MEM` (16 GiB) | Run after Nextflow with `TIDDIT=true` |
 | 6 (ClinVar screen) | 2 / 2 GB | 2 / 4 GB |
 | 7 (PharmCAT) | up to 2 / 4 GB | 2 / 4 GB |
 | 9 (ExpansionHunter) | `THREADS` (4) / 4 GB | 4 / 8 GB |
 | 10 (TelomereHunter) | `THREADS` (4) / 4 GB | 4 / 8 GB |
 | 13 (VEP) | `THREADS` (8) / 2 GB per thread, at least 8 GB | 8 / 16 GB |
-| 17 (CPSR) | 4 / 8 GB | 4 / 8 GB |
+| 17 (CPSR) | 4 / 16 GB | 4 / 16 GB (CPSR needs 16 GB) |
 | 18 (CNVpytor) | 4 / 8 GB | 4 / 8 GB |
 | 19 (Delly) | 4 / 8 GB | 4 / 8 GB |
 | 25 (PRS): scoring files written as pgsc_calc reads them | no limit | `PRS_PREPARE` 1 / 2 GB |
 | 25 (PRS): score positions genotyped from the gVCF | 2 / 8 GB | `PRS_SCORE_SITES` 2 / 4 GB |
 | 25 (PRS): pgsc_calc, each of its tasks | `PGSC_MAX_MEMORY` (three quarters of the RAM) | `PRS` 4 / 24 GB, given to pgsc_calc as `--max_memory` |
+| 38 (GLnexus joint call) | `THREADS` (8) / `GLNEXUS_MEM` (32 GiB) | 4 / 32 GiB, capped by `--max_memory` |
 | 44 (ancient populations): smartpca | `THREADS` (8) / 8 GB | `ANCIENT_PCA` 4 / 8 GB |
 | `setup.sh --ancient-panel`: smartpca over the whole AADR release | `THREADS` (8) / 12 GB | not a pipeline task |
 | 50 (MEI): MEGAnE | `THREADS` (8) / 16 GB | `MEI` 8 / 16 GB |
 | 50 (MEI): AnnotSV on the insertions and the calls table | 4 / 8 GB for AnnotSV, 1 / 2 GB for the table | `MEI_REPORT` 4 / 8 GB with `--annotsv_annotations`, 1 / 2 GB without |
+| 53 (Locityper) | `THREADS` (8) / `LOCITYPER_MEM` (24 GiB) | 8 / 32 GiB, capped by `--max_memory` |
+
+Steps 4a, 38 and 53 check the container engine's memory at script startup. A limit of N GiB requires the engine to report at least N decimal GB (N × 1,000,000,000 bytes). The scripts stop before starting the tool if the engine reports less. Set `TIDDIT_MEM`, `GLNEXUS_MEM`, or `LOCITYPER_MEM` in whole GiB to change the corresponding script's limit.
+
+TIDDIT removes its private workspace after each call. Set `TIDDIT_KEEP_WORK=true` to keep the workspace and log when a call fails. TIDDIT prints the workspace path when it keeps it.
 
 These are limits, not measured peaks. The two step 44 rows were measured on a 4-CPU GitHub runner on public HG002 ([step 44, Runtime](44-ancient.md#runtime)): the setup's containers held 7.6 GiB of anonymous memory at most (the sampler does not record which container, convertf or smartpca), and the largest container's whole charge, file cache included, reached 11.6 of its 12 GiB; step 44's smartpca used 1.2 GiB. The peaks measured for each task in the end test are in the [runtime table](#runtime-per-step): on 30-40x genomes the alignment task (minimap2 and samtools together) peaked at 18.3-18.4 GB and DeepVariant at 15.9-16.5 GB. For step 25, `PRS_PREPARE` (`og prs format`) peaked at 677 to 698 MB on all 15 scores, and on the nine scores measured before the four small lipid and blood-pressure scores joined the list pgsc_calc's first task, run on one thread, needed about 14 to 18 GB on a GitHub runner without a genome, and 12.7 to 13.5 GiB on the three end-test genomes ([step 25, Memory](25-prs.md#memory)). Your own run records pgsc_calc's task peaks in `prs/pgsc_calc/pipeline_info/execution_trace.txt`; the `PRS` row of the pipeline's trace is only the launcher.
 
-**Minimum system RAM:** 16 GB. `run-all.sh` passes the machine's RAM as `--max_memory` (the container engine's when it has less, as on Docker Desktop and colima), so on a 16 GB machine the 32 GB tasks run capped at about 15 GB. A task that needs more is killed (exit 137); its one retry asks for double, and the cap cuts that back to the same 15 GB. With the step scripts, lower DeepVariant's shards and memory with `THREADS` and `DV_MEM`, for example `THREADS=4 DV_MEM=12g ./scripts/03-deepvariant.sh <sample> [male|female]`. The other scripts set a fixed `--memory`; edit it in the script to change it. Step 25's pgsc_calc is the exception that does not fit: its first task needs about 14 to 18 GB on the default scores and was killed under a 14.1 GB limit when the host has no swap, so a 16 GB machine needs swap for it ([step 25, Memory](25-prs.md#memory)).
+**Minimum system RAM:** 16 GB. `run-all.sh` passes the machine's RAM as `--max_memory` (the container engine's when it has less, as on Docker Desktop and colima), so on a 16 GB machine the 32 GB tasks run capped at about 15 GB. A task that needs more is killed (exit 137); its one retry asks for double, and the cap cuts that back to the same 15 GB. With the step scripts, lower DeepVariant's shards and memory with `THREADS` and `DV_MEM`, for example `THREADS=4 DV_MEM=12g ./scripts/03-deepvariant.sh <sample> [male|female]`. Steps 4a, 38 and 53 read `TIDDIT_MEM`, `GLNEXUS_MEM` and `LOCITYPER_MEM`, respectively. Most other step scripts set a fixed `--memory` limit. Step 25's pgsc_calc is the exception that does not fit: its first task needs about 14 to 18 GB on the default scores and was killed under a 14.1 GB limit when the host has no swap, so a 16 GB machine needs swap for it ([step 25, Memory](25-prs.md#memory)).
 **Recommended:** 32 GB or more, so minimap2 and DeepVariant get close to the 32 GB they ask for.
-**GRIDSS (step 4b, opt-in):** its container takes 32 GB (a 28 GB Java heap plus overhead), so it needs a machine with 32 GB or more even when nothing else runs.
-**Scattered callers (steps 03a, 03b, and 29 with `INTERVALS=genome`):** each unit's container takes 8 GB, and `THREADS`/2 units run at once by default. When they do not fit in the memory the container engine reports (`docker info`, rounded to the nearest GB, so a VM given 16 GB that reports 15.6 still counts as 16), fewer run, and the step prints a note that says so: four 8 GB units on a 16 GB engine would be killed. `SCATTER_JOBS` sets the number by hand.
+**GRIDSS (step 4b, opt-in):** its container takes 32 GB (a 23.75 GiB Java heap; the rest stays for native memory, BWA and the file cache), so it needs a machine with 32 GB or more even when nothing else runs.
+**Java tools:** every Java tool (GATK, Picard, GRIDSS, Beagle, hap-ibd, HaploGrep 3, haplocheck, PharmCAT, Exomiser, and RTG Tools inside `hap.py` in `scripts/benchmark-variants.sh`) gets an explicit heap of at most three quarters of its container or task memory less 256 MiB: 1.25 GiB in 2 GB, 2.75 GiB in 4 GB, 5.75 GiB in 8 GB, 11.75 GiB in 16 GB, 23.75 GiB in 32 GB. The rest stays for the memory Java uses outside its heap and for the file cache, which counts against the same limit. Every Java launch also passes `-XX:+ExitOnOutOfMemoryError`, so an out-of-heap failure exits with code 3 instead of 1; Nextflow retries exit 3 once with double memory (matching cgroup OOM kills, exit 137) and raises the heap with it. A container or task under 1 GB is refused before the tool starts. The rule is in `scripts/lib/jvm-heap.sh` and `modules/local/jvm_heap.nf`.
+**Scattered callers (steps 03a, 03b, and 29 with `INTERVALS=genome`):** each worker's container has an 8 GiB limit. The scripts run at most `THREADS`/2 workers, with a minimum thread allowance of one, and reduce that count to fit the bytes Docker or Podman reports. `SCATTER_JOBS` can lower the count. If the engine reports less than 8 GiB, the script stops before launching a worker. Standalone preflight checks the nominal machine class in decimal GB, and scatter sums the exact bytes in the container limits so simultaneous workers fit in the engine's memory.
 
 ---
 
@@ -175,7 +185,17 @@ To let the other services on the machine win, give the pipeline fewer shares and
 // shared-host.config, used as:
 //   THREADS=6 ./scripts/run-all.sh <sample> <sex> --max_memory 24.GB -c shared-host.config
 // This value replaces the docker profile's container options, so it repeats --network none.
+// A process with container options of its own keeps them instead and does not
+// get the lower share: EXOMISER and MITO_VARIANTS (in their modules), and
+// VNTYPER and CNVPYTOR (the docker profile in nextflow.config). Give
+// those a withName block of their own with their options plus --cpu-shares.
 process.containerOptions = '--network none --cpu-shares 256'
+// PRS runs on the host. Its nested pgsc_calc sets its own network policy.
+process {
+    withName: 'PRS' {
+        containerOptions = '--cpu-shares 256'
+    }
+}
 // Everything running at once stays within this. Keep it at least --max_cpus and
 // --max_memory, or Nextflow refuses the tasks that ask for more.
 executor {
@@ -188,7 +208,7 @@ Check the shares on a running task: `docker ps` lists the pipeline's containers 
 
 ### Runtime per step
 
-The figures below are measured, from our end test: three real 30-40x human whole genomes, run with `run-all.sh` in October 2026 on a 16-thread, 62 GB desktop-class server with the data on an SSD, while the server ran its other services. DeepVariant ran on the CPU. Each task had its default request from `conf/base.config`; on this path a task's CPUs are a Docker share, not a cap, so a task could use more cores than it asked for when the host had them free. fastp and the alignment have two runs, from the two samples that started from FASTQ in these runs (the third sample's alignment ran on an earlier version of the pipeline that split it into two tasks, and is left out); the other steps have one run per sample, and a step that ran again on a sample counts every completed run. Each figure is the range across those runs, taken from Nextflow's trace: the task's wall time, its `peak_rss` and its average `%cpu` (in cores). `peak_rss` adds up the resident memory of the task's processes, shared and file-mapped pages included, so it can be more than the container was charged: CPSR showed up to 15.6 GB under its 8 GB limit and was not killed.
+The figures below are measured, from our end test: three real 30-40x human whole genomes, run with `run-all.sh` in October 2026 on a 16-thread, 62 GB desktop-class server with the data on an SSD, while the server ran its other services. DeepVariant ran on the CPU. Each task had its default request from `conf/base.config`; on this path a task's CPUs are a Docker share, not a cap, so a task could use more cores than it asked for when the host had them free. fastp and the alignment have two runs, from the two samples that started from FASTQ in these runs (the third sample's alignment ran on an earlier version of the pipeline that split it into two tasks, and is left out); the other steps have one run per sample, and a step that ran again on a sample counts every completed run. Each figure is the range across those runs, taken from Nextflow's trace: the task's wall time, its `peak_rss` and its average `%cpu` (in cores). `peak_rss` adds up the resident memory of the task's processes, shared and file-mapped pages included, so it can be more than the container was charged: CPSR showed up to 15.6 GB under its 8 GB limit and was not killed there; on another whole genome it was killed at that limit, so CPSR now asks for 16 GB.
 
 DeepVariant 1.10 with 8 shards took 8 h 50 min to 13 h 30 min. In the 13.5 h run, on an 8-CPU, 24 GB budget, `make_examples` took about 10.5 h, `call_variants` about 3 h and `postprocess_variants` under an hour; on a busy host `make_examples` ran at about half the speed it reached on a quiet one. Upstream reports 1 h 9 min on a 96-vCPU cloud machine ([DeepVariant r1.10 metrics](https://github.com/google/deepvariant/blob/r1.10/docs/metrics.md)), about 110 vCPU-hours, which agrees.
 
@@ -228,7 +248,7 @@ Both ends of each measured figure are also in `assets/steps.tsv` (`hours_low` an
 | 24 HTML report | not measured in the end test (estimate ~1-3 min) | | | `run-all.sh` runs it after the pipeline, outside the trace; measured apart on the same genomes: 11-15 s, 0.4 GB, and as long again for the text report ([the report step](#the-report-step)) |
 | 25 PRS | 54 min - 1 h 17 min per sample, plus 6-11 min once per run | see notes | | genotyping the score positions 21-31 min (1.1 GB), then pgsc_calc 33-51 min with 24 GB granted ([its tasks' memory](25-prs.md#memory)); preparing the scoring files 6-11 min, 11.3-12 GB, once per run |
 | 26 Ancestry (opt-in) | not measured on a genome | | | [step 25's panel numbers](25-prs.md#the-reference-panel-on-a-github-hosted-runner) were measured on a test target |
-| 26b Fine-grained ancestry (opt-in) | not measured on a genome | | | measured in CI on a reduced panel: 1 min 19 s for the fractions and one painted chromosome ([step 26b](26b-ancestry-fine.md#runtime)) |
+| 26b Fine-grained ancestry (opt-in) | not measured in the end test | | | one run on a public whole-genome gVCF with the full panel and 4 threads: 18 min, peak 1.9 GB (Beagle); the painting 29-31 s and 647 MiB ([step 26b](26b-ancestry-fine.md#on-a-whole-genome)). In CI on a reduced panel: 1 min 19 s for the fractions and one painted chromosome |
 | 27 CPIC lookup | 3-5 s | | | |
 | 28 MultiQC | about 3 s | 0.1-0.2 GB | | |
 | 29 Somatic (opt-in) | not measured (estimate ~2-6 h) | | | under 5 min on a few genes with `INTERVALS` (estimate) |
@@ -369,12 +389,14 @@ About 73 GB for a default run and 248 GB with the annotation databases; the [tab
 
 1. **Keep the BAM as a CRAM** after all BAM-dependent steps complete: `./scripts/34-cram-archive.sh <sample>` writes the CRAM, checks it against the BAM, and with `--delete-bam` then deletes the BAM ([step 34](34-cram-archive.md)). The CRAM is about half the size of the BAM, and it can only be read with the same reference FASTA, so keep that file.
 
-2. **Delete intermediate files:**
+2. **Delete the kept raw downloads** with `bin/og setup prune` once setup is done, or install with `setup.sh --no-keep-downloads`. A later `--refresh` then downloads them again.
+
+3. **Delete intermediate files:**
    - `<sample>/nextflow/work` once a `run-all.sh` run succeeded and the results look right (the next run then starts from scratch)
    - CNVpytor `.pytor` files (5-15 GB each)
    - Delly `.bcf` files (after converting to VCF)
 
-3. **Keep your original FASTQ or ORA files.** A BAM from a default, trimmed run does not hold your original reads: fastp cut bases and dropped reads before alignment, so FASTQ extracted from that BAM is only what fastp kept. Delete the BAM rather than the FASTQ if you need the space; you can re-align.
+4. **Keep your original FASTQ or ORA files.** A BAM from a default, trimmed run does not hold your original reads: fastp cut bases and dropped reads before alignment, so FASTQ extracted from that BAM is only what fastp kept. Delete the BAM rather than the FASTQ if you need the space; you can re-align.
 
 ### Storage Medium Recommendations
 

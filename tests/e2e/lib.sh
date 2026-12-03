@@ -67,6 +67,12 @@ run_step() {
   STEP_RC=${PIPESTATUS[0]}
   echo "+ exit ${STEP_RC}"
 }
+run_setup_check() {
+  echo "+ og setup check $*"
+  "${REPO}/bin/og" setup check "$@" 2>&1 | tee "$STEP_LOG"
+  STEP_RC=${PIPESTATUS[0]}
+  echo "+ exit ${STEP_RC}"
+}
 check_step_exit() { check_eq "scripts/$1 exits 0" "$STEP_RC" 0; }
 
 # Tools from the pinned images; paths are relative to GENOME_DIR.
@@ -77,7 +83,32 @@ in_genome() {
 bcf() { in_genome "$BCFTOOLS_IMAGE" bcftools "$@"; }
 sam() { in_genome "$SAMTOOLS_IMAGE" samtools "$@"; }
 vcf_ok()    { bcf view -h "$1" >/dev/null 2>&1; }
-vcf_count() { bcf view -H "$@" 2>/dev/null | wc -l | tr -d ' '; }
+vcf_count() {
+  local n rc=0
+  n=$(bcf view -H "$@" 2>/dev/null | wc -l | tr -d ' '; exit "${PIPESTATUS[0]}") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'ERR\n'
+    return "$rc"
+  fi
+  printf '%s\n' "$n"
+}
+# awk_count <file> <awk-args...>: count lines awk prints for <file>.
+# Prints ERR and returns non-zero when <file> is missing/empty or awk fails,
+# so check_eq ... "$(awk_count ...)" 0 cannot pass on a missing output.
+awk_count() {
+  local file=$1 n rc=0
+  shift
+  if [ ! -f "$file" ] || [ ! -s "$file" ]; then
+    printf 'ERR\n'
+    return 1
+  fi
+  n=$(awk "$@" "$file" 2>/dev/null | wc -l | tr -d ' '; exit "${PIPESTATUS[0]}") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'ERR\n'
+    return "$rc"
+  fi
+  printf '%s\n' "$n"
+}
 nonempty()  { [ -s "${GENOME_DIR}/$1" ]; }
 
 # planted <column>: a field of the planted ClinVar record (chrom pos ref alt gene clinvar_id).
@@ -173,11 +204,11 @@ setup_ancestry_panel() {
   fi
   echo "+ ANCESTRY_PANEL_NAME=${name} scripts/setup.sh --ancestry-panel (panel from: ${from:-EBI, by setup.sh})"
   if [ -n "$from" ]; then
-    "${NET_BLOCKED[@]}" ANCESTRY_PANEL_NAME="$name" "${REPO}/scripts/setup.sh" --ancestry-panel "$GENOME_DIR" 2>&1 | tee "$STEP_LOG"
+    "${NET_BLOCKED[@]}" ANCESTRY_PANEL_NAME="$name" "${REPO}/bin/og" setup install --ancestry-panel "$GENOME_DIR" 2>&1 | tee "$STEP_LOG"
     check_eq "setup.sh --ancestry-panel exits 0 from the panel of ${from}, with EBI unreachable" "${PIPESTATUS[0]}" 0
     check "and downloads nothing" lacks 'Downloading' "$(cat "$STEP_LOG")"
   else
-    ANCESTRY_PANEL_NAME="$name" "${REPO}/scripts/setup.sh" --ancestry-panel "$GENOME_DIR" 2>&1 | tee "$STEP_LOG"
+    ANCESTRY_PANEL_NAME="$name" "${REPO}/bin/og" setup install --ancestry-panel "$GENOME_DIR" 2>&1 | tee "$STEP_LOG"
     check_eq "setup.sh --ancestry-panel exits 0" "${PIPESTATUS[0]}" 0
     if [ "$name" = GRCh38_HAPNEST_reference ]; then
       check_eq "the downloaded panel matches its pin" "$(_sha256 "$panel")" "$HAPNEST_SHA256"

@@ -126,6 +126,16 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                 if let Some(n) = annotsv::same_size_common(&d)? {
                     out.fact(annotsv::SAME_SIZE_LABEL, n);
                 }
+                // The SVs step 05's rules moved from class 4 or 5 to class 3
+                // (an MHC or repeat-locus call, say): the count and one line
+                // each, in the report's words and order, so the move is seen.
+                if let Some(down) = d.opt("downgraded")? {
+                    out.fact(annotsv::MOVED_LABEL, down.len()?.to_string());
+                    out.lines.push(annotsv::MOVED_HEAD.to_owned());
+                    for x in down.items()? {
+                        out.lines.push(annotsv::moved_text(&x)?);
+                    }
+                }
                 if annotsv::shows_evidence_note(&d)? {
                     out.lines.push(annotsv::BENIGN_EVIDENCE_NOTE.to_owned());
                 }
@@ -284,10 +294,15 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
             if let Some(n) = get(a, "clinvar_plp") {
                 out.fact("ClinVar pathogenic or likely pathogenic", cell(n));
             }
-            let rows = array(d, "heteroplasmic_sites")?
+            let sites = array(d, "heteroplasmic_sites")?;
+            let flagged = |x: &Value, key: &str| truthy(val(x, key));
+            let has_flags = sites
+                .iter()
+                .any(|x| flagged(x, "origin_edge") || flagged(x, "low_af"));
+            let rows = sites
                 .iter()
                 .map(|x| {
-                    vec![
+                    let mut row = vec![
                         format!(
                             "m.{}{}>{}",
                             text(val(x, "pos")),
@@ -296,10 +311,26 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                         ),
                         num(get(x, "af"))
                             .map_or_else(|| ".".into(), |n| format!("{}%", fixed(n * 100.0, 1))),
-                    ]
+                    ];
+                    if has_flags {
+                        // Same wording as the HTML report's Flags column (og-render mito.rs).
+                        let mut flags = Vec::new();
+                        if flagged(x, "origin_edge") {
+                            flags.push("origin edge");
+                        }
+                        if flagged(x, "low_af") {
+                            flags.push("low AF (<10%)");
+                        }
+                        row.push(flags.join("; "));
+                    }
+                    row
                 })
                 .collect();
-            out.table(&["Site", "Allele fraction"], rows);
+            if has_flags {
+                out.table(&["Site", "Allele fraction", "Flags"], rows);
+            } else {
+                out.table(&["Site", "Allele fraction"], rows);
+            }
             out.lines = mito::mito_lines(&sec)?;
             out.attention =
                 num(get(a, "clinvar_plp")).is_some_and(|n| n > 0.0) || truthy(val(d, "confirmed"));
@@ -420,20 +451,20 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
     Ok(out)
 }
 
-pub(super) fn findings(summary: &Summary, found: &mut Vec<Finding>) {
+pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) {
     for x in rows(val(data(summary, "annotsv"), "rows")) {
         add_row(found, "structural-variants", Level::Act, || {
             object_row(x)?;
             let genes = array(x, "genes")?;
             let gene = genes.first().unwrap_or(&Value::Null);
-            let genes = genes
+            let all = genes
                 .iter()
                 .map(|g| match g {
                     Value::Str(t) => Ok(t.as_str()),
                     _ => Err(Malformed("gene is not a string".into())),
                 })
-                .collect::<Read<Vec<_>>>()?
-                .join(", ");
+                .collect::<Read<Vec<_>>>()?;
+            let genes = all.join(", ");
             let kind = text_or(val(x, "type"), "structural change");
             let class = val(x, "acmg_class");
             let sv = val(x, "sv");
@@ -447,7 +478,10 @@ pub(super) fn findings(summary: &Summary, found: &mut Vec<Finding>) {
             Ok(Some(Finding::new(if text(class) == "5" { Level::Act } else { Level::Review },
                 "structural-variants", &["sv", &text_or_null(sv)], format!("Large {kind} over {summary_genes}"),
                 format!("A {kind} of {length} bases that AnnotSV ranks class {}. Short reads can misplace large changes: confirm it.", text(class)))
-                .gene(gene).detail(text_or(sv, ""))
+                .gene(gene)
+                .genes(&all)
+                .detail(text_or(sv, ""))
+                .event(EventKey::from_parts(str_val(val(x, "type")), str_val(sv)))
                 .evidence("Class", class).evidence("Callers", &s(&annotsv_support(summary, &D::new(x, "AnnotSV row"))?))
                 .evidence("Genotype", val(x, "gt"))
                 .evidence("Benign records", &benign_records(x)?)
@@ -625,20 +659,29 @@ pub(super) fn findings(summary: &Summary, found: &mut Vec<Finding>) {
             ))
         });
     }
-    for x in rows(val(data(summary, "exomiser"), "genes")).iter().take(3) {
+    let listed = if page { 3 } else { usize::MAX };
+    for x in rows(val(data(summary, "exomiser"), "genes"))
+        .iter()
+        .take(listed)
+    {
         add_row(found, "exomiser", Level::Review, || {
             object_row(x)?;
             let gene = val(x, "gene");
+            let title = if page {
+                format!(
+                    "Symptom ranking: {} ranks {}",
+                    text(gene),
+                    text(val(x, "rank"))
+                )
+            } else {
+                format!("Symptom ranking: {}", text(gene))
+            };
             Ok(Some(
                 Finding::new(
                     Level::Review,
                     "exomiser",
                     &["exomiser", &text_or_null(gene)],
-                    format!(
-                        "Symptom ranking: {} ranks {}",
-                        text(gene),
-                        text(val(x, "rank"))
-                    ),
+                    title,
                     "A ranking to bring to a clinical geneticist, not a diagnosis.",
                 )
                 .gene(gene)
@@ -658,7 +701,7 @@ mod tests {
 
     fn findings_of(summary: &Summary) -> Vec<Finding> {
         let mut found = Vec::new();
-        findings(summary, &mut found);
+        findings(summary, true, &mut found);
         found
     }
 
@@ -836,7 +879,7 @@ mod tests {
     }
 
     /// The MEI table names the call MEGAnE flagged, beside its status, and
-    /// shows a site with too few reads as not callable.
+    /// shows a site with too few reads as not assessed, including older summaries.
     #[test]
     fn live_mei_names_the_filtered_call_and_the_site_not_assessed() {
         let summary = parse(
@@ -862,7 +905,7 @@ mod tests {
                 "chr9:105639660 SVA_F 1 copy LC"
             ]
         );
-        assert_eq!(row(1)[4], "not callable");
+        assert_eq!(row(1)[4], "not assessed");
         assert!(shown.attention);
     }
 

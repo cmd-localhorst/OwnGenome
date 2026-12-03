@@ -108,13 +108,23 @@ step53() {
   put_done "$2"
   run_rc "$1" env HOME="${CASE_WORK}/guard" GENOME_DIR="$G" bash "${SCRIPTS}/53-locityper.sh" s1
 }
-step53 s53-other "$OTHER"
+step53 s53-preflight "$GOOD"
+expect_rc s53-preflight 2
+output_has s53-preflight 'Locityper.*24 GiB.*reports 17\.18 GB.*LOCITYPER_MEM'
+FAKE_DOCKER_MEM_BYTES=34359738368 step53 s53-other "$OTHER"
 output_has s53-other 'built from another reference'
 output_lacks s53-other 'Database:'
-step53 s53-good "$GOOD"
+: > "$FAKE_DOCKER_LOG"
+FAKE_DOCKER_MEM_BYTES=34359738368 step53 s53-good "$GOOD"
+docker_log_has '^run image=[^ ]*locityper.* --memory 24g .* bash -c ' \
+  "standalone Locityper did not give its preproc/genotype container 24 GB"
 output_lacks s53-good 'another reference'
 output_has s53-good 'Database: '
-step53 s53-none ""
+: > "$FAKE_DOCKER_LOG"
+LOCITYPER_MEM=12 step53 s53-override "$GOOD"
+docker_log_has '^run image=[^ ]*locityper.* --memory 12g .* bash -c ' \
+  "a LOCITYPER_MEM override that fits the engine did not reach standalone Locityper"
+FAKE_DOCKER_MEM_BYTES=34359738368 step53 s53-none ""
 output_has s53-none 'database not found'
 output_lacks s53-none 'Database:'
 

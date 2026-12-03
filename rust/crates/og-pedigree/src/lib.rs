@@ -788,10 +788,11 @@ pub fn declared_relationship(a: &str, b: &str, members: &Members, expected: f64)
         _ => {}
     }
     if ma.partner.as_deref() == Some(b) || mb.partner.as_deref() == Some(a) {
-        return if expected == 0.0 {
+        let deg = degree(expected);
+        return if deg == "unrelated" {
             "partners".to_owned()
         } else {
-            format!("partners, {}", degree(expected))
+            format!("partners, {deg}")
         };
     }
     if expected > 0.0 {

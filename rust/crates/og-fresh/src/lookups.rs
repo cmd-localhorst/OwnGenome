@@ -3,7 +3,7 @@
 //! typed answer ([`Found`]); a lookup that cannot answer is an error.
 
 use crate::http::{Body, Fetch, Request, Want};
-use crate::pins::{Pins, hla_db_release, setting, vep_cache_template};
+use crate::pins::{Pins, source_url, vep_cache_template};
 use crate::registry::{Registry, split_image};
 use crate::version::{change_kind, max_by, newer_tags, ver};
 use crate::{
@@ -29,10 +29,7 @@ pub struct Ctx<'a> {
     pub pins: &'a Pins,
     /// `versions.env` (the gnomAD hold note).
     pub versions: &'a Path,
-    /// `scripts/setup.sh` (the ClinVar URL, Parascopy's Zenodo record).
-    pub setup: &'a Path,
-    /// `scripts/lib/common.sh` (the VEP cache URL, HLA_DB_RELEASE).
-    pub common: &'a Path,
+    pub sources: &'a Path,
     /// Now, for the ClinVar file's age.
     pub now: jiff::Timestamp,
 }
@@ -77,8 +74,7 @@ pub fn http_date(value: &str) -> Option<jiff::Timestamp> {
 
 /// The ClinVar file `setup.sh` downloads: its `Last-Modified`.
 pub fn clinvar(c: &Ctx<'_>) -> Lookup<Found> {
-    static URL: LazyLock<Regex> = LazyLock::new(|| re(r#"CLINVAR_URL="(https?://[^"]+)""#));
-    let url = setting(c.setup, &URL, "CLINVAR_URL")?;
+    let url = source_url(c.sources, "clinvar")?;
     let h = c.fetch.head(&url)?;
     let lm = match h.get("Last-Modified") {
         Some(v) if !v.is_empty() => v.to_owned(),
@@ -140,7 +136,7 @@ pub fn ensembl(c: &Ctx<'_>) -> Lookup<Found> {
     let current = releases.iter().map(int_of).collect::<Lookup<Vec<_>>>()?;
     let current = current.into_iter().max().expect("non-empty");
     c.fetch
-        .head(&vep_cache_template(c.common)?.replace("%s", cache))?;
+        .head(&vep_cache_template(c.sources)?.replace("%s", cache))?;
     let pinned: i128 = cache
         .parse()
         .map_err(|_| LookupError::Shape(format!("VEP_CACHE_RELEASE {cache:?} is not a number")))?;
@@ -228,7 +224,7 @@ pub fn pcgr(c: &Ctx<'_>) -> Lookup<Found> {
 /// Large archives are only read with HEAD, never downloaded by freshness.
 fn cache_download(c: &Ctx<'_>, pin: &str, label: &str) -> Lookup<Found> {
     let release = c.pins.need(pin)?;
-    let url = vep_cache_template(c.common)?.replace("%s", release);
+    let url = vep_cache_template(c.sources)?.replace("%s", release);
     c.fetch.head(&url)?;
     let (base, name) = url.rsplit_once('/').expect("cache URL has a basename");
     let checksums = c.fetch.text(&format!("{base}/CHECKSUMS"))?;
@@ -308,15 +304,35 @@ pub fn pypgx(c: &Ctx<'_>) -> Lookup<Found> {
     }
     static TAG: LazyLock<Regex> = LazyLock::new(|| re(r"^v?\d+\.\d+\.\d+$"));
     let mut bundles = BTreeSet::new();
+    let mut bundle_commit = None;
     for t in tags {
         let name = string(field(t, "name")?, "a tag name")?;
         if TAG.is_match(name) {
             bundles.insert(unv(name).to_owned());
+            if unv(name) == bundle {
+                bundle_commit = Some((
+                    name.to_owned(),
+                    string(field(field(t, "commit")?, "sha")?, "a tag's commit")?.to_owned(),
+                ));
+            }
         }
     }
     if !bundles.contains(bundle) {
         return failed(format!(
             "PYPGX_BUNDLE_VERSION {bundle} is not a pypgx-bundle tag"
+        ));
+    }
+    // Setup checks out PYPGX_BUNDLE_COMMIT, and the version names the tag:
+    // the two pins must name the same commit, or step 32 reads another
+    // bundle than the version says. og recheck reads the pins from a run
+    // manifest, and one written before the commit pin has no such row:
+    // then there is nothing to compare.
+    if let Some(pinned) = c.pins.get("PYPGX_BUNDLE_COMMIT")
+        && let Some((tag, sha)) = &bundle_commit
+        && sha != pinned
+    {
+        return failed(format!(
+            "PYPGX_BUNDLE_COMMIT {pinned} is not the commit of pypgx-bundle tag {tag} ({sha}): move PYPGX_BUNDLE_VERSION and PYPGX_BUNDLE_COMMIT together"
         ));
     }
     let pypi = c.fetch.json("https://pypi.org/pypi/pypgx/json")?;
@@ -426,14 +442,14 @@ fn dated(v: &str, d: &Option<String>) -> String {
 }
 
 pub fn imgt(c: &Ctx<'_>) -> Lookup<Found> {
-    let pinned = hla_db_release(c.common)?;
+    let pinned = c.pins.need("HLA_DB_RELEASE")?;
     let (latest, date) = release_version(c.fetch, "IMGTHLA", "IPD-IMGT/HLA")?;
     Ok(Found {
         row: row(
             "IPD-IMGT/HLA (step 8)",
-            format!("HLA_DB_RELEASE={pinned} (scripts/lib/common.sh)"),
+            format!("HLA_DB_RELEASE={pinned} (versions.env)"),
             dated(&latest, &date),
-            ver(&latest) > ver(&pinned),
+            ver(&latest) > ver(pinned),
             || {
                 "Renovate opens this bump (ANHIG/IMGTHLA). After it merges, rerun `setup.sh` and step 8, \
                  which builds a new T1K index for the release."
@@ -536,8 +552,7 @@ fn cell(v: Option<&Value>) -> String {
 
 pub fn parascopy_data(c: &Ctx<'_>) -> Lookup<Found> {
     let pinned = c.pins.need("PARASCOPY_DATA_VERSION")?;
-    static REC: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^PARASCOPY_DATA_RECORD=(\d+)"));
-    let record = setting(c.setup, &REC, "PARASCOPY_DATA_RECORD")?;
+    let record = c.pins.need("PARASCOPY_DATA_RECORD")?;
     let body = c.fetch.json(&format!(
         "https://zenodo.org/api/records/{record}/versions?size=25&sort=version"
     ))?;
@@ -578,7 +593,7 @@ pub fn parascopy_data(c: &Ctx<'_>) -> Lookup<Found> {
             ver(&newest) > ver(pinned),
             || {
                 "Check that PARASCOPY_IMAGE reads it, then move PARASCOPY_DATA_VERSION, PARASCOPY_DATA_RECORD \
-                 and the two md5s in scripts/setup.sh together and rerun step 35."
+                 and the two md5s in versions.env together and rerun step 35."
                     .into()
             },
         ),
@@ -1407,12 +1422,86 @@ mod tests {
             registry: &NoRegistry,
             pins: &pins,
             versions: Path::new("/nonexistent"),
-            setup: Path::new("/nonexistent"),
-            common: Path::new("/nonexistent"),
+            sources: Path::new("/nonexistent"),
             now: jiff::Timestamp::now(),
         };
         let e = fda_page(&c).unwrap_err();
         assert!(e.is_unreachable(), "{e}");
         assert!(e.to_string().contains("archive.org"), "{e}");
+    }
+
+    /// Setup checks out PYPGX_BUNDLE_COMMIT while the version names the
+    /// tag: a commit that is not the tag's must fail the lookup, and the
+    /// tag's own commit must pass it.
+    #[test]
+    fn a_bundle_commit_that_is_not_the_tags_fails() {
+        use crate::selftest::{FakeRegistry, Stub};
+        use std::sync::Mutex;
+        let tags = || {
+            Some(Body::Json(Value::Array(vec![Value::Object(
+                [
+                    ("name".to_owned(), Value::Str("0.26.0".into())),
+                    (
+                        "commit".to_owned(),
+                        Value::Object(
+                            [("sha".to_owned(), Value::Str("aaaa".into()))]
+                                .into_iter()
+                                .collect(),
+                        ),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            )])))
+        };
+        let pypi = || {
+            Some(Body::Json(Value::Object(
+                [(
+                    "info".to_owned(),
+                    Value::Object(
+                        [("version".to_owned(), Value::Str("0.26.0".into()))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                )]
+                .into_iter()
+                .collect(),
+            )))
+        };
+        let reg = FakeRegistry {
+            tags: |_| vec!["0.26.0--pyh7e72e81_0".into()],
+            digests: |_| String::new(),
+            asked: Mutex::new(vec![]),
+        };
+        let run = |commit: Option<&str>| {
+            let stub = Stub::new(vec![
+                ("pypgx-bundle/tags", tags()),
+                ("pypi.org/pypi/pypgx", pypi()),
+            ]);
+            let row = commit.map_or(String::new(), |c| format!("PYPGX_BUNDLE_COMMIT=\"{c}\"\n"));
+            let pins = Pins::parse(&format!(
+                "PYPGX_IMAGE=\"quay.io/biocontainers/pypgx:0.26.0--pyh7e72e81_0\"\nPYPGX_BUNDLE_VERSION=\"0.26.0\"\n{row}"
+            ));
+            let c = Ctx {
+                fetch: &stub,
+                registry: &reg,
+                pins: &pins,
+                versions: Path::new("/nonexistent"),
+                sources: Path::new("/nonexistent"),
+                now: jiff::Timestamp::now(),
+            };
+            pypgx(&c).map(|_| ())
+        };
+        let e = run(Some("bbbb")).unwrap_err().to_string();
+        assert!(
+            e.contains(
+                "PYPGX_BUNDLE_COMMIT bbbb is not the commit of pypgx-bundle tag 0.26.0 (aaaa)"
+            ),
+            "{e}"
+        );
+        run(Some("aaaa")).expect("the tag's own commit passes");
+        // og recheck reads the pins from a run manifest, and one written
+        // before the commit pin has no such row: nothing to compare.
+        run(None).expect("pins with no PYPGX_BUNDLE_COMMIT skip the check");
     }
 }

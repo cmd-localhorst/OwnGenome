@@ -1,6 +1,6 @@
 use super::*;
 use crate::widgets;
-use og_render::sections::{ancestry_fine, archaic, haplogroups, roh};
+use og_render::sections::{ancestry_fine, archaic, haplogroups, roh, y_tree, ystr};
 use pycompat::fmt::fixed;
 
 fn share(v: &Value) -> String {
@@ -93,6 +93,12 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                     format!("Placement on {}", text(val(t, "tree"))),
                     cell(val(t, "haplogroup")),
                 );
+                if let Some(b) = y_tree::breadth_text(t)? {
+                    out.fact("Path breadth", b);
+                }
+                if let Some(cf) = y_tree::conflict_text(t)? {
+                    out.fact("Conflict", cf);
+                }
                 out.fields_table(
                     &["Level", "Branch", "Derived", "Ancestral", "No call"],
                     array(t, "path")?,
@@ -100,7 +106,8 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                 );
                 out.extra("widget", widgets::y_path(t));
             }
-            let markers = array(summary.section("y_str").data, "markers")?;
+            let ys = summary.section("y_str").data;
+            let markers = array(ys, "markers")?;
             if !markers.is_empty() {
                 out.fact(
                     "Y-STR markers read",
@@ -110,6 +117,7 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                         .count()
                         .to_string(),
                 );
+                out.lines.push(ystr::counts(ys)?);
             }
         }
         "archaic" => {

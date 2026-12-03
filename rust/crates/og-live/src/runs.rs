@@ -121,9 +121,14 @@ pub fn list(root: &Path, known: &[String]) -> BTreeMap<String, Run> {
         if n.starts_with('.') || !valid_run(&n) || !inside(&d, root) || !d.is_dir() {
             continue;
         }
-        if ["logs/run_status.tsv", "nextflow", "run_manifest.tsv"]
-            .iter()
-            .any(|x| d.join(x).exists())
+        if [
+            og_summary::publication::SNAPSHOT,
+            "logs/run_status.tsv",
+            "nextflow",
+            "run_manifest.tsv",
+        ]
+        .iter()
+        .any(|x| d.join(x).exists())
         {
             out.insert(
                 n.clone(),
@@ -234,8 +239,15 @@ pub fn run_files(name: &str, d: Option<&Path>) -> BTreeSet<String> {
         return BTreeSet::new();
     };
     let rep = d.join(format!("{name}_report.html"));
+    let hide = !crate::state::secondary_findings_enabled(d);
     match fs::read(&rep) {
-        Ok(b) if rep.is_file() => report_links(&String::from_utf8_lossy(&b)),
+        Ok(b) if rep.is_file() && (!hide || filtered_report(&b)) => {
+            let mut links = report_links(&String::from_utf8_lossy(&b));
+            if hide {
+                links.retain(|rel| !og_summary::secondary_findings::raw_result(rel));
+            }
+            links
+        }
         _ => BTreeSet::new(),
     }
 }
@@ -286,6 +298,25 @@ pub fn sole_html(run: &Run, root: &Path, folder: &str, files: &BTreeSet<String>)
         [one] => Some(one.clone()),
         _ => None,
     }
+}
+
+pub(crate) fn filtered_report(page: &[u8]) -> bool {
+    let marker = og_summary::secondary_findings::REPORT_MARKER.as_bytes();
+    page.split(|&b| b == b'\n')
+        .take(12)
+        .any(|line| line == marker)
+}
+
+pub(crate) fn filtered_report_exists(name: &str, dir: &Path) -> bool {
+    use std::io::Read;
+
+    let path = dir.join(format!("{name}_report.html"));
+    let mut header = Vec::new();
+    inside(&path, &realpath(dir))
+        && fs::File::open(path)
+            .and_then(|file| file.take(1024).read_to_end(&mut header))
+            .is_ok()
+        && filtered_report(&header)
 }
 
 #[cfg(test)]

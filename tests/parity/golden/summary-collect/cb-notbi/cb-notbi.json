@@ -254,123 +254,12 @@
    "data": {
     "genes_on_list": 3292,
     "list": "assets/carrier_genes.tsv",
-    "carriers": [
-     {
-      "gene": "MUTYH",
-      "variant": "chr1:45331556 C>T",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 2,
-      "gq": 50,
-      "dp": 30,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "MUTYH-related polyposis"
-     },
-     {
-      "gene": "HFE",
-      "variant": "chr6:26092913 G>A",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 3,
-      "gq": 99,
-      "dp": 40,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "Symptomatic form of HFE-related hemochromatosis"
-     },
-     {
-      "gene": "CFTR",
-      "variant": "chr7:117559590 ATCT>A",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 4,
-      "gq": 15,
-      "dp": 30,
-      "low_confidence": true,
-      "inheritance": "AR",
-      "condition": "Cystic fibrosis"
-     },
-     {
-      "gene": "GJB2",
-      "variant": "chr13:20189473 C>T",
-      "genotype": "one copy, other copy not called ref (1/.)",
-      "zygosity": "het",
-      "significance": "Likely pathogenic",
-      "stars": 1,
-      "gq": 40,
-      "dp": 5,
-      "low_confidence": true,
-      "inheritance": "AR",
-      "condition": "Nonsyndromic hearing loss, recessive (DFNB1A)",
-      "combined_allele": "combined allele of chr13:20189473 C>T + chr13:20189475 G>A"
-     },
-     {
-      "gene": "BRCA1",
-      "variant": "chr17:43057100 C>T",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 3,
-      "gq": 60,
-      "dp": 35,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "Fanconi anemia",
-      "combined_allele": "part of a combined allele: chr17:43057100 C>T, chr17:43057102 A>G; unphased, so the parts may sit on different haplotypes"
-     },
-     {
-      "gene": "HBA1",
-      "variant": "chr16:176700 G>A",
-      "genotype": "het",
-      "zygosity": "het",
-      "significance": "Pathogenic",
-      "stars": 2,
-      "gq": 45,
-      "dp": 31,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "Alpha-thalassemia"
-     }
-    ],
-    "hom_or_hemizygous": [
-     {
-      "gene": "GLA",
-      "variant": "chrX:101398000 C>T",
-      "genotype": "hemizygous",
-      "zygosity": "hemizygous",
-      "significance": "Pathogenic",
-      "stars": 0,
-      "gq": null,
-      "dp": null,
-      "low_confidence": false,
-      "inheritance": "XL",
-      "condition": "Fabry disease",
-      "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record"
-     },
-     {
-      "gene": "SMN1",
-      "variant": "chr5:70951946 C>T",
-      "genotype": "hom",
-      "zygosity": "hom",
-      "significance": "Pathogenic",
-      "stars": 2,
-      "gq": 45,
-      "dp": 31,
-      "low_confidence": false,
-      "inheritance": "AR",
-      "condition": "Spinal muscular atrophy"
-     }
-    ],
+    "carriers": [],
+    "hom_or_hemizygous": [],
     "set_aside": [
      {
       "gene": "BTD",
       "variant": "chr3:15645186 G>C",
-      "genotype": "het",
-      "zygosity": "het",
       "significance": "Pathogenic/Likely pathogenic",
       "stars": 1,
       "gq": null,
@@ -379,7 +268,15 @@
       "inheritance": "AR",
       "condition": "Biotinidase deficiency",
       "kind": "hypomorph",
-      "name": "p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency"
+      "name": "p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
      }
     ],
     "two_hits": {
@@ -392,7 +289,166 @@
       "step 35's interval table: none",
       "Parascopy's SMN1 count: not resolved"
      ]
-    }
+    },
+    "uncertain": [
+     {
+      "gene": "MUTYH",
+      "variant": "chr1:45331556 C>T",
+      "significance": "Pathogenic",
+      "stars": 2,
+      "gq": 50,
+      "dp": 30,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "MUTYH-related polyposis",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "HFE",
+      "variant": "chr6:26092913 G>A",
+      "significance": "Pathogenic",
+      "stars": 3,
+      "gq": 99,
+      "dp": 40,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "Symptomatic form of HFE-related hemochromatosis",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "CFTR",
+      "variant": "chr7:117559590 ATCT>A",
+      "significance": "Pathogenic",
+      "stars": 4,
+      "gq": 15,
+      "dp": 30,
+      "low_confidence": true,
+      "inheritance": "AR",
+      "condition": "Cystic fibrosis",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "GJB2",
+      "variant": "chr13:20189473 C>T",
+      "significance": "Likely pathogenic",
+      "stars": 1,
+      "gq": 40,
+      "dp": 5,
+      "low_confidence": true,
+      "inheritance": "AR",
+      "condition": "Nonsyndromic hearing loss, recessive (DFNB1A)",
+      "combined_allele": "combined allele of chr13:20189473 C>T + chr13:20189475 G>A",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "BRCA1",
+      "variant": "chr17:43057100 C>T",
+      "significance": "Pathogenic",
+      "stars": 3,
+      "gq": 60,
+      "dp": 35,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "Fanconi anemia",
+      "dominant": "AD",
+      "combined_allele": "part of a combined allele: chr17:43057100 C>T, chr17:43057102 A>G; unphased, so the parts may sit on different haplotypes",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "GLA",
+      "variant": "chrX:101398000 C>T",
+      "significance": "Pathogenic",
+      "stars": 0,
+      "gq": null,
+      "dp": null,
+      "low_confidence": false,
+      "inheritance": "XL",
+      "condition": "Fabry disease",
+      "dominant": "XLD",
+      "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "HBA1",
+      "variant": "chr16:176700 G>A",
+      "significance": "Pathogenic",
+      "stars": 2,
+      "gq": 45,
+      "dp": 31,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "Alpha-thalassemia",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     },
+     {
+      "gene": "SMN1",
+      "variant": "chr5:70951946 C>T",
+      "significance": "Pathogenic",
+      "stars": 2,
+      "gq": 45,
+      "dp": 31,
+      "low_confidence": false,
+      "inheritance": "AR",
+      "condition": "Spinal muscular atrophy",
+      "genotype": "unknown",
+      "zygosity": "unknown",
+      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unphased",
+       "witness": []
+      }
+     }
+    ]
    }
   },
   "pharmcat": {

@@ -1,7 +1,9 @@
 name: Guard
 
 # Checks that run the pipeline's own code, on every pull request with no
-# path filter, so a change anywhere cannot skip them.
+# path filter, so a change anywhere cannot skip them. One exception: a pull
+# request that changes only docs pages skips the jobs no page is an input of
+# (guard-scope below), and ci-ok accepts exactly those skips.
 on:
   push:
     branches: [main]
@@ -17,6 +19,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Says whether a pull request changes anything besides docs pages
+  # (scripts/ci/guard-scope.sh). code=false only when every changed file is
+  # under docs/ or a .md file at the top of the repository, and no test of
+  # a skipped job reads it; then the jobs whose `if:` reads this output
+  # skip (fake-docker, helper-binaries, chrome, og-musl, parity: about 50 of
+  # a run's 80 job-minutes). The rest read the pages and always run.
+  # Outside a pull request the answer is always code=true. A failed or
+  # missing answer runs every job (the test is != 'false'), and ci-ok fails.
+  guard-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Three dots: what the branch changed since it left main, as a paths
+      # filter sees it. --no-renames lists both names of a moved file.
+      - name: Does this pull request change anything besides docs pages
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git diff --name-only --no-renames "${BASE}...${HEAD_SHA}" > "${RUNNER_TEMP}/changed.txt"
+          cat "${RUNNER_TEMP}/changed.txt"
+          code=$(scripts/ci/guard-scope.sh code < "${RUNNER_TEMP}/changed.txt")
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+
   image-vars:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -61,6 +99,54 @@ jobs:
       - name: No file names an image outside versions.env; generated files are up to date
         if: ${{ !cancelled() }}   # runs even when a step above failed, so each result shows
         run: scripts/ci/check-images.sh
+
+      # Check interpreter uses in the working tree. The controls plant an
+      # owned script, a call, a missing allow row and a setup action. It
+      # scans every file, docs pages too, so it runs here, in a job that
+      # runs on every pull request, and not in og-musl.
+      - name: og dev python-gate
+        if: ${{ !cancelled() }}   # runs even when a step above failed, so each result shows
+        run: |
+          "$OG" dev python-gate
+          ctl=$(mktemp -d)
+          trap 'if [ -f "$ctl/docs.yml" ]; then cp "$ctl/docs.yml" .github/workflows/docs.yml; fi; rm -rf "$ctl" bin/planted_gate_probe.py scripts/planted-gate-probe.sh' EXIT
+          expect_red() {  # expect_red WHAT PATTERN [ARGS...]: the gate fails and names PATTERN
+            local what=$1 pat=$2 out rc=0
+            shift 2
+            out=$("$OG" dev python-gate "$@") || rc=$?
+            if [ "$rc" -ne 1 ] || ! grep -qF -- "$pat" <<< "$out"; then
+              echo "ERROR: control '${what}' did not fail on ${pat} (exit ${rc}):"; echo "$out"; exit 1
+            fi
+            echo "Control '${what}' failed, as it must: $(grep -F -- "$pat" <<< "$out" | head -n 1)"
+          }
+          printf 'print(1)\n' > bin/planted_gate_probe.py
+          expect_red 'a planted bin/*.py' 'FAIL bin/planted_gate_probe.py:0: file'
+          rm -f bin/planted_gate_probe.py
+          printf '#!/usr/bin/env bash\npython3 -c "print(1)"\n' > scripts/planted-gate-probe.sh
+          expect_red 'a planted Python call' 'FAIL scripts/planted-gate-probe.sh:2: mention'
+          rm -f scripts/planted-gate-probe.sh
+          remove_row() {
+            local rc=0
+            grep -vxF -- "$1" "$2" || rc=$?
+            if [ "$rc" -eq 1 ]; then return 0; fi
+            return "$rc"
+          }
+          # The gate skips blank lines and lines that start with #.
+          row=$(grep -v -m 1 -E '^(#|[[:space:]]*$)' tests/python-allow.tsv || true)
+          if [ -n "$row" ]; then
+            printf '%s\n' "$row" > "${ctl}/sole.tsv"
+            remove_row "$row" "${ctl}/sole.tsv" > "${ctl}/empty.tsv"
+            test ! -s "${ctl}/empty.tsv"
+            remove_row "$row" tests/python-allow.tsv > "${ctl}/allow.tsv"
+            expect_red 'the list without its first row' "FAIL ${row%%$'\t'*}:" --allow "${ctl}/allow.tsv"
+          else
+            echo "The allow list has no row, so there is no row to remove."
+          fi
+          cp .github/workflows/docs.yml "${ctl}/docs.yml"
+          printf '      - uses: actions/setup-python@v7\n' >> .github/workflows/docs.yml
+          expect_red 'setup-python back in docs.yml' '- uses: actions/setup-python@v7'
+          cp "${ctl}/docs.yml" .github/workflows/docs.yml
+          "$OG" dev python-gate
 
   coupled-versions:
     runs-on: ubuntu-latest
@@ -135,6 +221,8 @@ jobs:
           echo "OK: MITO_HAPLOGROUP runs haplogrep3 in its task directory"
 
   fake-docker:
+    needs: [guard-scope, og]
+    if: ${{ !cancelled() && needs.guard-scope.outputs.code != 'false' && needs.og.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -143,20 +231,19 @@ jobs:
       # generate-report.sh runs og run delta, and the run-state case runs og
       # run state, so the cases need og in bin/.og, stamped with this
       # checkout's rust/ tree so run-all.sh's stale-binary check passes. One
-      # host build is enough: the fake docker runs og on the host.
-      - name: Install the toolchain rust/rust-toolchain.toml pins
-        working-directory: rust
-        run: |
-          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          rustup toolchain install "$channel" --profile minimal
-          rustc --version
+      # host build is enough: the fake docker runs og on the host. The og
+      # job builds it the same way (release, stamped), so this job takes
+      # that binary instead of a second 5-minute build.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: og-unit-tests
+          path: ${{ runner.temp }}/og
 
-      - name: Build og into bin/.og
+      - name: og into bin/.og
         working-directory: rust
         run: |
-          OG_TREE_HASH=$(./og.sh tree-hash) cargo build --release --locked -p og
           mkdir -p ../bin/.og
-          cp target/release/og "../bin/.og/og-linux-$(uname -m)"
+          install -m 755 "$RUNNER_TEMP/og/og" "../bin/.og/og-linux-$(uname -m)"
           ./og.sh check
           ../bin/og version
 
@@ -169,7 +256,8 @@ jobs:
   # The helper table is og dev helpers (scripts/ci/check-container-helpers.sh
   # runs it), so this job takes the og the og job builds.
   helper-binaries:
-    needs: og
+    needs: [guard-scope, og]
+    if: ${{ !cancelled() && needs.guard-scope.outputs.code != 'false' && needs.og.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -203,8 +291,8 @@ jobs:
         if: ${{ !cancelled() }}   # runs even when a step above failed, so each result shows
         run: scripts/ci/check-container-helpers.sh --orad
 
-  # og for the unit tests (tests/og_binary.py): the tests of a ported tool
-  # and the demo sample builder run og as a subprocess. Built once here, so
+  # og for the unit tests (OG): the shell tests of a ported tool run og as a
+  # subprocess. Built once here, so
   # the three shards do not each spend minutes of their 10 on it. The images
   # job runs its og dev scans with it too.
   og:
@@ -257,10 +345,10 @@ jobs:
           chmod 755 "$RUNNER_TEMP/og/og"
           echo "OG=${RUNNER_TEMP}/og/og" >> "$GITHUB_ENV"
 
-      # Every tests/test_*.py runs with python3 and every tests/test_*.sh with
-      # bash, found by glob, so a new test file needs no workflow edit. The
-      # two planted failures prove the loop reports a failing test.
-      - name: Run this shard's tests/test_*.py and tests/test_*.sh
+      # Every tests/test_*.sh runs with bash, found by glob, so a new test
+      # file needs no workflow edit. The planted failure proves the loop
+      # reports a failing test. No test is Python (og dev python-gate).
+      - name: Run this shard's tests/test_*.sh
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: 3
@@ -270,16 +358,13 @@ jobs:
           run_tests() {
             local dir=$1 shard=${2:-0} shards=${3:-1} t rc i=0 n=0 fail=0
             shopt -s nullglob
-            for t in "$dir"/test_*.py "$dir"/test_*.sh; do
+            for t in "$dir"/test_*.sh; do
               i=$((i + 1))
               [ $(( (i - 1) % shards )) -eq "$shard" ] || continue
               n=$((n + 1))
               rc=0
               echo "::group::${t}"
-              case "$t" in
-                *.py) python3 "$t" || rc=$? ;;
-                *.sh) bash "$t" || rc=$? ;;
-              esac
+              bash "$t" || rc=$?
               echo "::endgroup::"
               if [ "$rc" -eq 0 ]; then echo "PASS ${t}"; else echo "FAIL ${t} (exit ${rc})"; fail=1; fi
             done
@@ -289,21 +374,19 @@ jobs:
           }
 
           ctl=$(mktemp -d)
-          mkdir "${ctl}/py" "${ctl}/sh"
-          echo 'assert False, "planted failure"' > "${ctl}/py/test_planted.py"
-          echo 'exit 1' > "${ctl}/sh/test_planted.sh"
-          for d in "${ctl}/py" "${ctl}/sh"; do
-            if run_tests "$d"; then
-              echo "ERROR: a planted failing test in ${d} was reported as passing"
-              exit 1
-            fi
-          done
-          echo "Control: both planted failures were reported."
+          echo 'exit 1' > "${ctl}/test_planted.sh"
+          if run_tests "$ctl"; then
+            echo "ERROR: a planted failing test in ${ctl} was reported as passing"
+            exit 1
+          fi
+          echo "Control: the planted failure was reported."
 
           run_tests tests "$SHARD" "$SHARDS"
 
   # OwnGenome's Rust code (rust/, docs/rust.md): format, lint, unit tests
-  # with planted failures that must go red, and pycompat against CPython.
+  # with planted failures that must go red. The tests hold pycompat, the
+  # personal-data scanner and the old Python tools' parity cases to CPython's
+  # answers, recorded once in tests/rust/vectors; nothing here installs Python.
   # The Chrome tests run beside it in the chrome job, and the musl builds
   # with the checks that run bin/og in the og-musl job. With all three in
   # one job it took 30 to 45 minutes on a cold fork runner and hit its
@@ -318,30 +401,6 @@ jobs:
         working-directory: rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Keep Python 3.9's regex cases and the newer Unicode tables available. The
-      # scanner fails closed on version-dependent scalars; span iteration
-      # intentionally uses Python 3.14+ semantics for empty-text \B.
-      # Standalone builds also provide Python 3.9 on newer ubuntu-latest
-      # images where actions/setup-python has no matching distribution.
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: '0.12.18'
-          enable-cache: false
-
-      - name: Install all three Unicode oracle interpreters
-        run: |
-          uv python install --no-bin 3.9 3.12 3.15
-          interpreters=""
-          for version in 3.9 3.12 3.15; do
-            python=$(uv python find --managed-python "$version")
-            "$python" -I -c 'import sys,unicodedata; print(sys.version.split()[0],unicodedata.unidata_version)'
-            interpreters="${interpreters:+$interpreters:}$python"
-          done
-          echo "PERSONAL_DATA_PYTHONS=$interpreters" >> "$GITHUB_ENV"
-          echo "PERSONAL_DATA_REQUIRE_PYTHONS=3.9:3.12:3.15" >> "$GITHUB_ENV"
-          # Span iteration intentionally follows the newest interpreter.
-          dirname "$python" >> "$GITHUB_PATH"
 
       - name: Install the toolchain rust/rust-toolchain.toml pins, with rustfmt and clippy
         run: |
@@ -425,6 +484,20 @@ jobs:
           failed=$(grep -cE '^test planted::planted_[a-z0-9_]+ \.\.\. FAILED$' "$log" || true)
           [ "$failed" -eq "$want" ] || { cat "$log"; echo "ERROR: ${want} planted tests, ${failed} failed"; exit 1; }
           echo "Control: all ${failed} planted mistakes of the live ops card failed their checks."
+      # og mcp's privacy pairs (og-mcp/tests/privacy.rs): built with
+      # planted-count-closed, og_findings counts one closed result, so the
+      # pair that hides a result to act on must fail on that check.
+      - name: Control (og mcp counting a closed result must fail its privacy pair)
+        run: |
+          log="${RUNNER_TEMP}/mcp-planted.log"
+          if cargo test --locked --no-fail-fast -p og-mcp --features planted-count-closed --test privacy \
+              a_closed_act_result_leaves_no_trace > "$log" 2>&1; then
+            cat "$log"
+            echo "ERROR: og mcp counted a closed result and its privacy pair passed"
+            exit 1
+          fi
+          grep -E '^test a_closed_act_result_leaves_no_trace .*FAILED' "$log" || { cat "$log"; echo "ERROR: the run failed, but not on the privacy pair"; exit 1; }
+          echo "Control: counting a closed result failed its privacy pair, as it must."
       - name: Report frame controls (each planted fault of og-render must fail its test)
         run: |
           for pair in fault-new-since-text-qc:the_text_quality_block_carries_the_badge_when_coverage_changed \
@@ -555,54 +628,16 @@ jobs:
       - name: cargo test (workspace except the two crates with Chrome tests)
         run: cargo test --workspace --locked --no-fail-fast --exclude og-browser --exclude og-live
 
-      # Cargo lists og-live's test-enabled targets and doctests. Integration
-      # tests that call chrome_or_skip run in chrome. The remaining integration
-      # tests, unit tests, and doctests run in rust.
+      - name: Control (og-live targets follow Cargo's resolved features)
+        run: ../scripts/ci/og-live-test-targets.sh --self-test
+
+      # Chrome runs integration tests that call chrome_or_skip. Rust runs
+      # the other integration tests, unit tests, and doctests.
       - &og_live_targets
         name: Sort og-live's test targets into Chrome and the rest
         if: ${{ !cancelled() }}
         shell: bash
-        run: |
-          rows=$(cargo metadata --locked --no-deps --format-version 1 |
-            jq -er '.packages[] | select(.name == "og-live") | .targets[]
-              | select(.test or .doctest)
-              | [.name, .kind[0], .test, .doctest, .src_path] | @tsv')
-          chrome=() rust_args=()
-          rust_doctests=false
-          while IFS=$'\t' read -r name kind test_enabled doctest src; do
-            if [ "$doctest" = true ]; then rust_doctests=true; fi
-            if [ "$test_enabled" != true ]; then continue; fi
-            case "$kind" in
-              test)
-                [ -f "$src" ] || { echo "ERROR: no source ${src} for the og-live target ${name}"; exit 1; }
-                if grep -qF chrome_or_skip "$src"; then
-                  chrome+=("$name")
-                else
-                  rust_args+=(--test "$name")
-                fi
-                ;;
-              bin|example|bench)
-                rust_args+=("--$kind" "$name")
-                ;;
-              lib|rlib|dylib|cdylib|staticlib|proc-macro)
-                rust_args+=(--lib)
-                ;;
-              *)
-                echo "ERROR: cannot assign og-live target ${name} of kind ${kind}"
-                exit 1
-                ;;
-            esac
-          done <<< "$rows"
-          if [ "${#chrome[@]}" -eq 0 ]; then
-            echo "ERROR: no og-live integration tests call chrome_or_skip"
-            exit 1
-          fi
-          echo "Chrome job: ${chrome[*]}"
-          echo "Rust job: ${rust_args[*]} (doctests: ${rust_doctests})"
-          printf '%s\n' \
-            "OG_LIVE_CHROME_TARGETS=${chrome[*]}" \
-            "OG_LIVE_RUST_ARGS=${rust_args[*]}" \
-            "OG_LIVE_DOCTESTS=${rust_doctests}" >> "$GITHUB_ENV"
+        run: ../scripts/ci/og-live-test-targets.sh >> "$GITHUB_ENV"
 
       - name: cargo test (og-live without Chrome)
         if: ${{ !cancelled() && env.OG_LIVE_RUST_ARGS != '' }}
@@ -853,7 +888,7 @@ jobs:
           cat "$log"
           [ "$rc" -ne 0 ]
           grep 'checked-in regex table misses a differing pair' "$log"
-          echo "Control: real regex engines rejected the incomplete table."
+          echo "Control: the recorded CPython answers rejected the incomplete table."
 
       - name: Scanner matcher controls (word classes and swallowed errors must be caught)
         run: |
@@ -882,19 +917,16 @@ jobs:
       - name: Evidence offset regression in release mode
         run: cargo test --release --locked -p og-dev --no-fail-fast fai_offsets_reject_overflow_and_out_of_file_before_publication
 
-      - name: pycompat against CPython (python3 -I in PYTHON_IMAGE, 100000 cases per operation)
-        if: ${{ !cancelled() }}   # runs even when a step above failed, so each result shows
-        run: |
-          OG_TREE_HASH=$(./og.sh tree-hash) cargo build --release --locked -p og
-          ../tests/rust/pycompat-diff.sh "${PWD}/target/release/og" 100000
-
   # The tests that start Chrome: the whole og-browser crate, so a new
   # browser target lands here, and og-live's targets that call
   # chrome_or_skip. Some read the debug og that the workspace test used to
   # build. With every live browser check in Rust it took about 13 minutes
   # on a fork runner (2026-11-24); a runner 1.5 times slower would need
-  # about 20. So the limit is 30: it stops a hung job, not a slow one.
+  # about 20. So the limit is 30: it stops a hung job, not a slow one. A
+  # pull request that changes only docs pages skips it (guard-scope).
   chrome:
+    needs: guard-scope
+    if: ${{ !cancelled() && needs.guard-scope.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -962,12 +994,16 @@ jobs:
   # The two musl builds of og, as scripts/setup.sh --og makes them in
   # OG_BUILDER, and every check that runs the real bin/og: the stale-binary
   # guard, og dev schema, the og-leg tests, the fake-docker case
-  # cn-engine-calls, og dev remnants and everything-check, and nextflow run
-  # on a stale og. None of them needs what the rust job builds or tests, so
+  # cn-engine-calls, og dev everything-check, and nextflow run on a stale og
+  # (og dev python-gate reads docs pages too, so it runs in images). None of
+  # them needs what the rust job builds or tests, so
   # they run beside it and build og here, in the builder image. It took 17
   # minutes on a cold fork runner on 2026-11-24, 14.5 of them in the musl
-  # builds, so the limit is 35.
+  # builds, so the limit is 35. A pull request that changes only docs pages
+  # skips it (guard-scope).
   og-musl:
+    needs: guard-scope
+    if: ${{ !cancelled() && needs.guard-scope.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     defaults:
@@ -1031,26 +1067,23 @@ jobs:
             for t in "$@"; do
               rc=0
               echo "::group::${t}"
-              case "$t" in
-                *.py) python3 "$t" || rc=$? ;;
-                *.sh) bash "$t" || rc=$? ;;
-              esac
+              bash "$t" || rc=$?
               echo "::endgroup::"
               if [ "$rc" -eq 0 ]; then echo "PASS ${t}"; else echo "FAIL ${t} (exit ${rc})"; fail=1; fi
             done
             return "$fail"
           }
-          # Control: a planted test with the marker and a failing assert is
-          # picked by the glob and turns the leg red.
-          probe=tests/test_og_leg_probe.py
+          # Control: a planted test with the marker that fails is picked by
+          # the glob and turns the leg red.
+          probe=tests/test_og_leg_probe.sh
           trap 'rm -f "$probe"' EXIT
-          printf '%s\nassert False, "planted"\n' "$marker" > "$probe"
-          picked=$(grep -lxF "$marker" tests/test_*.py tests/test_*.sh)
+          printf '%s\nexit 1\n' "$marker" > "$probe"
+          picked=$(grep -lxF "$marker" tests/test_*.sh)
           grep -qxF "$probe" <<< "$picked" || { echo "ERROR: the marker glob missed the planted test"; exit 1; }
           if og_leg "$probe"; then echo "ERROR: the planted failing test passed"; exit 1; fi
           rm -f "$probe"
           echo "Control: the planted marked test was picked and failed."
-          mapfile -t tests < <(grep -lxF "$marker" tests/test_*.py tests/test_*.sh | sort)
+          mapfile -t tests < <(grep -lxF "$marker" tests/test_*.sh | sort)
           [ "${#tests[@]}" -gt 0 ] || { echo "ERROR: no test carries the og-leg marker"; exit 1; }
           echo "${#tests[@]} tests carry the og-leg marker"
           og_leg "${tests[@]}"
@@ -1063,12 +1096,6 @@ jobs:
           echo "$out"
           if grep -q '^skip: bin/og is not built' <<<"$out"; then echo "ERROR: the case was skipped, with og built"; exit 1; fi
 
-      # A Python file kept only for what other Python imports from it holds
-      # those names and nothing else (tests/parity/remnants.tsv).
-      - name: og dev remnants
-        working-directory: .
-        run: bin/og dev remnants
-
       # EVERYTHING=true and -profile everything run every optional step from
       # assets/everything.tsv: a new tool, switch, setup flag, false-by-default
       # or opt-in parameter, or optional image with no row there fails here.
@@ -1080,7 +1107,7 @@ jobs:
       # main.nf runs the same check before any task: a stale og stops
       # `nextflow run` with the setup command. Without the check, this stub
       # run completes and the step fails.
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -1095,7 +1122,7 @@ jobs:
 
       # Not a Nextflow pin: the version comes from versions.env. Quoted so the
       # Renovate dry run does not count it as one.
-      - uses: "nf-core/setup-nextflow@893c28b667aedeba26e37f296d260ccc5bc4d914" # v3.0.1
+      - uses: "nf-core/setup-nextflow@c66f1bfa2dc817ae23f4b34eaa26fa5f1453ca71" # v3.1.0
         with:
           version: ${{ steps.nf.outputs.version }}
 
@@ -1113,25 +1140,25 @@ jobs:
           fi
           echo "Refused, as it must (exit ${rc}): $(grep 'og is stale' <<< "$out")"
 
-  # Compare each parity case with its committed goldens.
+  # Compare each parity case with its committed goldens, with the release og
+  # the og job builds.
   parity:
+    needs: [guard-scope, og]
+    if: ${{ !cancelled() && needs.guard-scope.outputs.code != 'false' && needs.og.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install the toolchain rust/rust-toolchain.toml pins
-        working-directory: rust
-        run: |
-          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          rustup toolchain install "$channel" --profile minimal
-          rustc --version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: og-unit-tests
+          path: ${{ runner.temp }}/og
 
-      - name: Build og
-        working-directory: rust
+      - name: og for the cases (OG)
         run: |
-          OG_TREE_HASH=$(./og.sh tree-hash) cargo build --release --locked -p og
-          echo "OG=${PWD}/target/release/og" >> "$GITHUB_ENV"
+          chmod 755 "$RUNNER_TEMP/og/og"
+          echo "OG=${RUNNER_TEMP}/og/og" >> "$GITHUB_ENV"
 
       - name: The harness's self-test (planted differences must each be reported)
         run: scripts/ci/oracle-diff.sh --self-test
@@ -1149,9 +1176,11 @@ jobs:
 
   # The one check the ruleset requires for this workflow: it runs even when a
   # job above failed or was skipped, and fails unless every one succeeded.
+  # The one exception: when guard-scope said code=false (only docs pages
+  # changed), a job scripts/ci/guard-scope.sh jobs lists may be skipped.
   ci-ok:
     if: always()
-    needs: [image-vars, images, coupled-versions, mito-workdir, fake-docker, helper-binaries, og, unit-tests, rust, chrome, og-musl, parity]
+    needs: [guard-scope, image-vars, images, coupled-versions, mito-workdir, fake-docker, helper-binaries, og, unit-tests, rust, chrome, og-musl, parity]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1160,9 +1189,17 @@ jobs:
       - name: Every Guard job succeeded, and every job is listed in needs
         env:
           RESULTS: ${{ toJSON(needs) }}
+          CODE: ${{ needs.guard-scope.outputs.code }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          bad=$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
+          may_skip='[]'
+          if [ "$CODE" = false ]; then
+            may_skip=$(scripts/ci/guard-scope.sh jobs | jq -R . | jq -sc .)
+            echo "Only docs pages changed: these jobs may skip: ${may_skip}"
+          fi
+          bad=$(echo "$RESULTS" | jq -r --argjson skip "$may_skip" '[to_entries[]
+            | select(.value.result != "success" and (.value.result != "skipped" or (.key | IN($skip[]) | not)))
+            | .key] | join(", ")')
           if [ -n "$bad" ]; then
             echo "FAIL: not successful: ${bad}"
             exit 1
@@ -1175,4 +1212,5 @@ jobs:
             diff <(echo "$jobs") <(echo "$listed") || true
             exit 1
           fi
-          echo "OK: all $(echo "$RESULTS" | jq length) Guard jobs succeeded"
+          skipped=$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result == "skipped") | .key] | join(", ")')
+          echo "OK: all $(echo "$RESULTS" | jq length) Guard jobs succeeded${skipped:+, except ${skipped}, skipped because only docs pages changed}"

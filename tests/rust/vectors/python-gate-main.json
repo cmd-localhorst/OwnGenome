@@ -1,0 +1,233 @@
+{
+  "base": "106cd6c65325639d2fdfd6c656e32247a4c00ea0",
+  "cases": [
+    [
+      ".github/workflows/01-folded.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >-\n          docker container run --rm\n          -i docker.io/library/python:3\n          < \"script input\"\n"
+    ],
+    [
+      ".github/workflows/02-flow-action.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - {name: Interpreter, uses: actions/setup-python@v6, with: {python-version: '3.13'}}\n"
+    ],
+    [
+      ".github/workflows/03-literal.yml",
+      2,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: bash\n        run: |\n          sh -ec 'exec /usr/bin/python3 -V'\n          docker run --interactive python:3 < example\n"
+    ],
+    [
+      ".github/workflows/04-indented-fold.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >2-\n          docker run -i\n          python:3 < demo\n"
+    ],
+    [
+      ".github/workflows/05-yaml-dynamic.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${{ matrix.interpreter || 'python3' }} -V\n"
+    ],
+    [
+      ".github/workflows/06-label-block.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - name: >-\n          This label mentions python3 -V\n          for reference\n        run: exec pypy3 -V\n"
+    ],
+    [
+      ".github/workflows/07-inline-expression.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker run -i --name \"${{ format('{0}-{1}', github.run_id, github.run_attempt) }}\" python:3 < demo\n"
+    ],
+    [
+      ".github/workflows/08-folded-chain.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >-\n          printf 'print(1)\\n' |\n          docker run --rm\n          -i python:3\n"
+    ],
+    [
+      "rust/01-escaped-constructor.rs",
+      1,
+      0,
+      "fn main() { std::process::Command::new(\"/usr/bin/python\\u{33}\").arg(\"-V\").status().unwrap(); }\n"
+    ],
+    [
+      "rust/02-colocated-programs.rs",
+      2,
+      0,
+      "fn main() { let _ = std::process::Command::new(\"pypy3\").status(); let _ = std::process::Command::new(\"python3\").status(); }\n"
+    ],
+    [
+      "rust/03-detached-literal.rs",
+      2,
+      1,
+      "use std::process::Command;\nfn main() {\n    let _ = Command::new(\n        /* nested /* comment */ before interpreter */\n        r##\"/usr/bin/python3.13\"##,\n    ).arg(\"-V\").status();\n}\n"
+    ],
+    [
+      "rust/04-shell-script.rs",
+      1,
+      0,
+      "fn main() {\n    let _ = std::process::Command::new(\"bash\").arg(\"-lc\").arg(r#\"echo ok | docker run -i python:3 < input\"#).status();\n}\n"
+    ],
+    [
+      "rust/05-continued-image.rs",
+      1,
+      0,
+      "fn main() {\n    let script = \"docker run -i \\\\\\n    python:3 < input\\n\";\n    let _ = std::process::Command::new(\"sh\").args([\"-c\", script]).status();\n}\n"
+    ],
+    [
+      "rust/06-image-mark-text.rs",
+      2,
+      0,
+      "fn main() {\n    let _ = std::process::Command::new(\"sh\").args([\"-c\", r#\"docker run -i python:3 < <(printf 'print(1)') && pypy3 -V\"#]).status();\n}\n"
+    ],
+    [
+      "rust/07-through-variable.rs",
+      1,
+      0,
+      "fn main() {\n// export OG_PYTHON=/usr/bin/python3\n    let _ = std::process::Command::new(std::env::var_os(\"OG_PYTHON\").unwrap()).arg(\"-V\").status();\n}\n"
+    ],
+    [
+      "rust/08-rust-path-call.rs",
+      1,
+      0,
+      "fn main() { std::process::Command::new(r#\"/opt/runtime/bin/python3.12\"#).args([\"-I\", \"-V\"]).status().unwrap(); }\n"
+    ],
+    [
+      "shell/01-env-dispatch.sh",
+      1,
+      0,
+      "env -i PATH=\"$PATH\" /usr/bin/python3 -I -c 'print(1)'\n"
+    ],
+    [
+      "shell/02-backtick.sh",
+      1,
+      0,
+      "msg=\"prefix `python3.12 -V` suffix\"\n"
+    ],
+    [
+      "shell/03-process-substitution.sh",
+      1,
+      0,
+      "diff <(pypy3 -c 'print(1)') <(printf '1\\n')\n"
+    ],
+    [
+      "shell/04-nested-substitution.sh",
+      1,
+      0,
+      "printf '%s\\n' \"$(echo \"$(command python3 -V)\")\"\n"
+    ],
+    [
+      "shell/05-continuation.sh",
+      1,
+      0,
+      "podman container run -i \\\n  --rm \\\n  docker.io/library/python:3 < \"input file\"\n"
+    ],
+    [
+      "shell/06-fd-redirect.sh",
+      1,
+      0,
+      "nerdctl run -i 3>&2 python:3 < demo\n"
+    ],
+    [
+      "shell/07-pipeline.sh",
+      1,
+      0,
+      "printf 'print(1)\\n' | docker --log-level error run -i --rm python:3\n"
+    ],
+    [
+      "shell/08-image-and-runner.sh",
+      2,
+      0,
+      "docker run -i python:3 < demo && uvx --from ruff ruff --version\n"
+    ],
+    [
+      "shell/09-semicolon-in-variable.sh",
+      1,
+      0,
+      "docker run -i -e TOKEN=${TOKEN:-alpha;beta} python:3 < demo\n"
+    ],
+    [
+      "shell/10-parameter-argument.sh",
+      1,
+      0,
+      "interpreter=${PYTHON:-python3}; \"$interpreter\" -V\n"
+    ],
+    [
+      "shell/11-comment-boundary.sh",
+      1,
+      0,
+      "printf '%s\\n' \"$(\n  printf '%s\\n' \"quoted # message\" # comment with unmatched `\n)\" \"$(python3 -V)\"\n"
+    ],
+    [
+      "shell/12-case-substitution.sh",
+      1,
+      0,
+      "value=\"$(case \"$1\" in\n  a) printf '%s' a;;\nesac\nprintf '%s' ' # literal'\npython3 -V\n)\"\nprintf '%s\\n' \"$value\"\n"
+    ],
+    [
+      "shell/13-backtick-heredoc.sh",
+      1,
+      0,
+      "answer=\"`cat <<'PY'\nprint(1)\nPY\n`\"\nprintf '%s\\n' \"$answer\" | python3\n"
+    ],
+    [
+      "shell/14-groups.sh",
+      1,
+      0,
+      "{ printf '%s\\n' 'print(1)'; } | (docker run --interactive library/python:3)\n"
+    ],
+    [
+      "shell/15-single-quote-carry.sh",
+      1,
+      0,
+      "printf '%s\\n' 'header\nclose' \"$(python3 -V)\" # \"# footer\n"
+    ],
+    [
+      "shell/16-here-string.sh",
+      1,
+      0,
+      "docker run -i python:3 <<< 'print(1)' 2>>audit\n"
+    ],
+    [
+      "shell/17-split-quoted-wrapper.sh",
+      1,
+      0,
+      "bash -c 'echo before; \\\ndocker run -i python:3 < input'\n"
+    ],
+    [
+      "shell/18-case-comment.sh",
+      0,
+      0,
+      "result=\"$(case x in x) :;; esac # \" neutral comment\n)\"\nprintf '%s\\n' \"$result\" \" # $(python3 -V)\"\n"
+    ],
+    [
+      "shell/19-dynamic-image-var.sh",
+      1,
+      0,
+      "input=test-input\n\"$CONTAINER_ENGINE\" run --rm -i \"${PYTHON_IMAGE%@*}\" < \"$input\"\n"
+    ],
+    [
+      "shell/20-background-plus-image.sh",
+      1,
+      0,
+      "printf '%s\\n' 'print(1)' | docker run -i python:3 & wait\n"
+    ],
+    [
+      "shell/21-escaped-program.sh",
+      1,
+      0,
+      "command \\python3 --version\n"
+    ],
+    [
+      "shell/22-multi-close-continuation.sh",
+      1,
+      0,
+      "printf '%s\\n' 'start\nstop' && docker run -i python:3 < input \\\n\n"
+    ]
+  ]
+}

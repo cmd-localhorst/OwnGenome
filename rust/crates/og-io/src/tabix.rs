@@ -326,7 +326,7 @@ impl Index {
 
 /// The number of the first bin of `level` (0 is the root).
 fn bin_first(level: u32) -> u32 {
-    ((1u64 << (3 * level)) - 1) as u32 / 7
+    (((1u64 << (3 * level)) - 1) / 7) as u32
 }
 
 /// The `[beg, end)` of a data line, by the rules of htslib's `tbx_parse1`;
@@ -1107,5 +1107,39 @@ mod tests {
         assert!(all.last().unwrap().is_err(), "a damaged block read cleanly");
         let _ = std::fs::remove_file(file);
         let _ = std::fs::remove_file(idx);
+    }
+
+    #[test]
+    fn csi_depth_10_pseudo_bin_is_not_truncated() {
+        assert_eq!(bin_first(11), 1_227_133_513);
+        let mut csi = b"CSI\x01".to_vec();
+        csi.extend(14u32.to_le_bytes()); // min_shift
+        csi.extend(10u32.to_le_bytes()); // depth
+        let mut aux = Vec::new();
+        for v in [2u32, 1, 2, 0, b'#' as u32, 0, 5] {
+            aux.extend(v.to_le_bytes());
+        }
+        aux.extend(b"chr1\0");
+        csi.extend((aux.len() as u32).to_le_bytes());
+        csi.extend(aux);
+        csi.extend(1u32.to_le_bytes()); // n_ref
+        csi.extend(2u32.to_le_bytes()); // n_bin
+        // Real data bin at the truncated pseudo-bin id (613_566_757).
+        csi.extend(613_566_757u32.to_le_bytes());
+        csi.extend(0u64.to_le_bytes()); // loff
+        csi.extend(0u32.to_le_bytes()); // n_chunk
+        // True CSI depth-10 pseudo-bin id (1_227_133_514).
+        csi.extend(1_227_133_514u32.to_le_bytes());
+        csi.extend(0u64.to_le_bytes()); // loff
+        csi.extend(0u32.to_le_bytes()); // n_chunk
+        let idx = Index::parse(&csi).unwrap();
+        assert!(
+            idx.seqs[0].bins.contains_key(&613_566_757),
+            "real data bin 613_566_757 was dropped"
+        );
+        assert!(
+            !idx.seqs[0].bins.contains_key(&1_227_133_514),
+            "CSI pseudo-bin 1_227_133_514 was kept as a data bin"
+        );
     }
 }

@@ -133,7 +133,7 @@ for l in HLA-DRB1 HLA-DQB1 CYP2D6; do
     }' "near.${l}.txt" -
   awk -v l="$l" -v f="/out/red.${l}.fa" -F'\t' '$4 == l {print $1 "\t" $2 "\t" $3 "\t" $4 "\t" f}' loci.bed >> red.bed
 done
-grep -h '^>' red.*.fa | grep -c '^>HG002\.' > red_hg002.txt || true
+awk '/^>/ { total++; if ($0 ~ /^>HG002\./) hg002++ } END { if (total == 0) { print "red.*.fa holds no FASTA headers" > "/dev/stderr"; exit 1 } print hg002 + 0 }' red.*.fa > red_hg002.txt
 locityper target -d dbred -r mini.fa -j mini.jf -L red.bed -@ "$T" > target_red.log 2>&1 || { tail -n 30 target_red.log; exit 1; }
 locityper genotype -a hg.bam -d dbred -p bg -o gtred -@ "$T" > genotype_red.log 2>&1 || { tail -n 30 genotype_red.log; exit 1; }
 qv gtred red_qv.tsv

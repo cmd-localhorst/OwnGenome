@@ -10,6 +10,7 @@ publish.workspace = true
 pycompat.workspace = true
 og-intervals.workspace = true
 og-pgx.workspace = true
+og-summary.workspace = true
 # SHA-256 for the fact ids and the file hashes OwnHealth checks, SHA-512 for
 # the GA4GH VRS identifiers; RustCrypto's crate, pure Rust.
 sha2 = "0.11"

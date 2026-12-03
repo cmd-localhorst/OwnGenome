@@ -15,7 +15,7 @@
 //!   line: a reader saw Stranger's plain "full_mutation".
 //! - LPA (step 46) says its 95% interval covers read sampling only; the
 //!   headline still said a bare "95% interval".
-//! - MEI (step 50) "call filtered out (LC)" and "not callable" reach both
+//! - MEI (step 50) "call filtered out (LC)" and "not assessed" reach both
 //!   reports with the call and the note that explains them.
 //!
 //! A summary without the new keys keeps its old lines (the control of each
@@ -240,7 +240,7 @@ fn both_reports_show_a_filtered_call_and_a_site_not_assessed() {
              "inheritance": "autosomal recessive", "status": "call filtered out (LC)", "mean_depth": "30.0",
              "call": "chr9:105639660 SVA_F 1 copy LC"},
             {"gene": "TAF1", "element": "SVA", "condition": "X-linked dystonia-parkinsonism",
-             "inheritance": "X-linked", "status": "not callable", "mean_depth": "4.0", "call": "."}]}"#,
+             "inheritance": "X-linked", "status": "not assessed", "mean_depth": "4.0", "call": "."}]}"#,
     ));
     let (txt, page) = reports(&s);
     assert!(
@@ -252,14 +252,14 @@ fn both_reports_show_a_filtered_call_and_a_site_not_assessed() {
     );
     assert!(
         txt.contains(
-            "  TAF1 SVA (X-linked dystonia-parkinsonism; X-linked): not callable (depth 4.0)\n"
+            "  TAF1 SVA (X-linked dystonia-parkinsonism; X-linked): not assessed (depth 4.0)\n"
         ),
         "{txt}"
     );
     let card = frame(&page, "mei");
     assert!(card.contains("<td>call filtered out (LC)</td>"), "{card}");
-    assert!(card.contains("<td>not callable</td>"), "{card}");
-    assert!(card.contains("Not callable: too few reads"), "{card}");
+    assert!(card.contains("<td>not assessed</td>"), "{card}");
+    assert!(card.contains("Not assessed: too few reads"), "{card}");
 }
 
 // --- HTT: reduced penetrance ---------------------------------------------------------

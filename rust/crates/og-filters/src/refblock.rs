@@ -53,9 +53,8 @@ const SPEC: Spec = Spec {
 pub const MIN_GQ: i128 = 20;
 const BLOCK_ALTS: [&str; 4] = ["<*>", "<X>", "<NON_REF>", "."];
 const FLAG: &str = "PGX_REFBLOCK";
-/// The header line of the flag. The script name in it is kept, so the file
-/// PharmCAT reads does not change.
-const FLAG_HEADER: &str = "##INFO=<ID=PGX_REFBLOCK,Number=0,Type=Flag,Description=\"0/0 written by pgx_refblock_fill.py: reference blocks cover the whole REF span\">\n";
+/// Declares the PGX_REFBLOCK flag and names the command that writes it.
+const FLAG_HEADER: &str = "##INFO=<ID=PGX_REFBLOCK,Number=0,Type=Flag,Description=\"0/0 written by og pgx refblock-fill: reference blocks cover the whole REF span\">\n";
 const PREFIX: &str = "pgx_refblock_fill";
 
 /// Why the inputs could not be read.

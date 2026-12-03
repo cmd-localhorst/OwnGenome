@@ -30,7 +30,6 @@
 //! same as one with them. A summary line goes to stderr.
 
 use std::fmt;
-use std::fs::File;
 use std::io::{self, BufRead, BufWriter, Write};
 
 use og_filters::args::{self, ArgError, Spec};
@@ -230,14 +229,11 @@ fn run(input: &str, out_path: &str, caller: &str, stdout: &mut dyn Write) -> Res
     }
     // Written beside the target and renamed, so a failed run leaves no
     // half file for SURVIVOR to read.
-    let part = format!("{out_path}.part");
-    let file = File::create(&part).map_err(|e| Error::Write(part.clone(), e))?;
-    let mut w = BufWriter::new(file);
-    let c = prep(reader, input, caller, &mut w).inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })?;
-    drop(w);
-    std::fs::rename(&part, out_path).map_err(|e| Error::Write(out_path.to_owned(), e))?;
+    let mut file =
+        og_io::AtomicFile::create(out_path).map_err(|e| Error::Write(out_path.to_owned(), e))?;
+    let c = prep(reader, input, caller, &mut file)?;
+    file.commit()
+        .map_err(|e| Error::Write(out_path.to_owned(), e))?;
     Ok(c)
 }
 

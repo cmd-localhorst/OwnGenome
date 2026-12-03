@@ -78,16 +78,34 @@ run_in --cpus 1 --memory 4g -v "${PGP_ROOT}/bin:/pgp-bin:ro" "$OG_IMAGE" \
 echo "[2/3] IBDmix against each archaic genome..."
 # shellcheck disable=SC2016  # $1 and $2 belong to the inner bash
 run_in --cpus "$THREADS" --memory 8g "$IBDMIX_IMAGE" bash -euo pipefail -c '
+    cleanup() {
+      local pids p
+      pids=$(jobs -p)
+      if [ -n "$pids" ]; then
+        while IFS= read -r p; do
+          [ -n "$p" ] && kill "$p" 2>/dev/null || true
+        done <<< "$pids"
+        wait 2>/dev/null || true
+      fi
+    }
+    trap cleanup EXIT
     one() {
-      c=$(basename "$1" .gt.gz)
-      gzip -dc "$1" > "$1.txt"
+      local f="$1" w="$2" c="" a pid=""
+      trap '\''if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -f "$f.txt"; if [ -n "${c:-}" ]; then rm -f "$w/ibdmix/$c."*.txt.part; fi; exit 143'\'' TERM
+      c=$(basename "$f" .gt.gz)
+      gzip -dc "$f" > "$f.txt" &
+      pid=$!
+      wait "$pid"
+      pid=""
       for a in Altai Vindija Denisova; do
-        ibdmix -g "$1.txt" -s "$2/gt/samples.txt" -n "$a" -r "$2/gt/$c.$a.mask.bed" -o "$2/ibdmix/$c.$a.txt.part" \
-          -d 4 -m 1 -a 0.01 -e 0.002 -c 2 > "$2/ibdmix/$c.$a.log" 2>&1 \
-          || { tail -n 20 "$2/ibdmix/$c.$a.log"; exit 1; }
-        mv "$2/ibdmix/$c.$a.txt.part" "$2/ibdmix/$c.$a.txt"
+        ibdmix -g "$f.txt" -s "$w/gt/samples.txt" -n "$a" -r "$w/gt/$c.$a.mask.bed" -o "$w/ibdmix/$c.$a.txt.part" \
+          -d 4 -m 1 -a 0.01 -e 0.002 -c 2 > "$w/ibdmix/$c.$a.log" 2>&1 &
+        pid=$!
+        wait "$pid" || { tail -n 20 "$w/ibdmix/$c.$a.log"; exit 1; }
+        pid=""
+        mv "$w/ibdmix/$c.$a.txt.part" "$w/ibdmix/$c.$a.txt"
       done
-      rm -f "$1.txt"
+      rm -f "$f.txt"
     }
     n=0
     for f in "$2"/gt/chr*.gt.gz; do

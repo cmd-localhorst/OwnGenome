@@ -29,8 +29,8 @@ const USAGE: &str = "usage: og <tool> [verb] [args]
 Run a genome (docs/getting-started.md):
   GENOME_DIR=/data ./scripts/run-all.sh SAMPLE male|female [nextflow options]
                        start a run; run it again to resume, it reuses every finished step
-  ./scripts/validate-setup.sh [SAMPLE]
-                       check the setup before a run
+  og setup check [SAMPLE]
+                       check the setup before a run (./scripts/validate-setup.sh runs it)
   og run state|tasks|eta|headroom|delta [args]
                        inspect a run's progress and time left; og run never starts a run
   og recheck --sample S [--genome-dir DIR] [--offline FILE] [--rerun [--refresh-clinvar]] | --affected KEYS | --launch-dir DIR
@@ -38,22 +38,33 @@ Run a genome (docs/getting-started.md):
   og lookup query|resolve|report [args]
                        your genotype at an rsID, a position or in a gene, from a finished run
   og report render [args]
+  og report publish [args]
                        the text and HTML report from a run's summary.json
   og live serve [args]
                        the live site of a run
   og view serve [args]
                        igv.js over one sample's reads and calls
+  og mcp [--genome-dir DIR] [--config FILE] [--share status|findings] [--sample [ALIAS=]FOLDER]... [args]
+                       experimental: a local, read-only MCP server over a run and its report, for an AI client (docs/mcp.md)
 
 Pipeline helpers (the steps run these):
   og map build --root DIR --run RUN --assets DIR --cache-dir DIR [--predicate-table]
   og map genes --root DIR --cache-dir DIR (--chrom CHROM | --names)
   og map svg [args]
+  og setup install [FLAG] <genome_dir>
+                       install OwnGenome's reference data and tools
+  og setup ported FLAG | og setup flags [--long]
+  og setup fetch URL DEST [KIND VALUE] | --source ID [--part P] | --get URL OUT
+  og setup source ID [--part P] path|url|check|value|bytes
+  og setup path
+  og setup plan [--for INSTALLER,...|--all]
+  og setup prune [ID...] [--dry-run]
   og setup mask-fasta SRC BED DEST
   og setup unzip ZIP DEST
-  og setup genetic-map --zip ZIP --out DIR [--rfmix] CHROM...
+  og setup genetic-map --zip ZIP --out DIR CHROM...
+  og setup megane-kmers --fa FASTA --out DIR [--prefix P] [--mem GB] [--threads N]
   og setup chrm-shift [args]
   og setup revel [args]
-  og setup roh-af [args]
   og vcf csq-rank [options]
   og vcf index [args]
   og vcf shift-back [args]
@@ -132,9 +143,10 @@ Developer and CI tools: og dev --help lists them.
 
 /// The developer and CI tools, which `og dev --help` prints. They stay out of
 /// [`USAGE`], so `og --help` lists only what a user or a step runs.
-const DEV_USAGE: &str = "  og dev parity-compare|contract|schema|report-only|remnants [args]
+const DEV_USAGE: &str = "  og dev parity-compare|contract|schema|report-only [args]
   og dev scan personal-data|images [args]
   og dev versions check-run|expand|coupled [args]
+  og dev links [--list|--since REF|--self-test] [ROOT]
   og dev pgs trait|label-match|metric-match [args]
   og dev fixture comphet OUT [--swap]
   og dev fixture trim-pharmcat REPORT OUT [MAX]
@@ -152,7 +164,7 @@ const DEV_USAGE: &str = "  og dev parity-compare|contract|schema|report-only|rem
   og dev demo-sample [args]
   og dev demo-events [args]
   og dev params-doc [args]
-  og dev python-gate [args]
+  og dev python-gate [--root DIR] [--allow FILE] [--list]
   og dev everything-check [args]
   og dev licences [args]
   og dev docs-check [args]
@@ -187,6 +199,7 @@ const OWN_HELP: &[&str] = &[
     "str catalog",
     "qc sex-loss",
     "report render",
+    "report publish",
     "couple screen|genes",
     "ancestry-fine panel-map|check-map|freqs|project|chroms|report|simulate",
     "archaic table|strict|genotypes|report",
@@ -197,7 +210,8 @@ const OWN_HELP: &[&str] = &[
     "viral report",
     "y str-bed|str-report|tree-positions|tree-place|private-snps|yleaf-positions",
     "exomiser prepare|report",
-    "dev freshness|contract|report-only|remnants|renovate-check|helpers|params-doc|traits-sources",
+    "setup check|install",
+    "dev freshness|contract|report-only|renovate-check|helpers|params-doc|traits-sources|links",
 ];
 
 /// `og WORDS... -h|--help [...]`: the usage lines of the command named by
@@ -306,9 +320,8 @@ fn main() -> ExitCode {
     // render; a panic anywhere else still ends og at once, as abort did, so
     // no worker thread can die quietly and leave a cut output.
     og_render::chapters::abort_outside_guarded();
-    // Refuse raw-byte scanner arguments before std::env::args can panic or
-    // any path can be replaced with a different name. Other verbs retain
-    // their existing argument handling.
+    // Don't decode argv[0]: the launcher can be reached through a path whose
+    // bytes aren't UTF-8. Check the actual arguments before using them.
     let raw: Vec<_> = std::env::args_os().skip(1).collect();
     if raw
         .get(..3)
@@ -318,7 +331,36 @@ fn main() -> ExitCode {
         eprintln!("ERROR: path is not valid UTF-8");
         return ExitCode::from(2);
     }
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let setup_check = raw
+        .get(..2)
+        .is_some_and(|prefix| prefix == ["setup", "check"]);
+    if setup_check
+        && let Some(sample) = raw.get(2)
+        && sample.to_str().is_none()
+    {
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(b"ERROR: invalid sample name '");
+        let _ = err.write_all(sample.as_encoded_bytes());
+        let _ = err
+            .write_all(b"'. Use only letters, digits, '.', '_' and '-' (and not '.' or '..').\n");
+        return ExitCode::from(2);
+    }
+    let mut args: Vec<String> = if setup_check {
+        // Only the sample argument is used. Leave later help flags visible.
+        raw.iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    } else {
+        let Ok(args) = raw
+            .into_iter()
+            .map(|arg| arg.into_string())
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            eprintln!("ERROR: argument is not valid UTF-8");
+            return ExitCode::from(2);
+        };
+        args
+    };
     if let Some(code) = help(&mut args) {
         return code;
     }
@@ -354,12 +396,28 @@ fn main() -> ExitCode {
         "map" if rest.first().is_some_and(|v| v == "svg") => io(og_map::svg::cli, &rest[1..]),
         "map" => map::run(rest, tree_hash()),
         "setup" => match rest.first().map(String::as_str) {
+            Some("check") => io(og_setup::check::cli, &rest[1..]),
+            // Not io(): an installer runs containers and downloads whose
+            // output goes to the terminal between its own lines.
+            Some("install") => ExitCode::from(og_setup::install::cli(
+                &rest[1..],
+                &mut std::io::stdout(),
+                &mut std::io::stderr(),
+            )),
+            Some("lock-scores") => io(og_setup::lock::scores_lock_cli, &rest[1..]),
+            Some("ported") => io(og_setup::install::ported_cli, &rest[1..]),
+            Some("flags") => io(og_setup::install::flags_cli, &rest[1..]),
+            Some("fetch") => io(og_setup::fetch::cli, &rest[1..]),
+            Some("source") => io(og_setup::fetch::source_cli, &rest[1..]),
+            Some("path") => io(og_setup::fetch::path_cli, &rest[1..]),
+            Some("plan") => io(og_setup::plan::cli, &rest[1..]),
+            Some("prune") => io(og_setup::prune::cli, &rest[1..]),
             Some("mask-fasta") => ExitCode::from(og_intervals::mask::cli(&rest[1..])),
             Some("unzip") => ExitCode::from(og_setup::unzip::cli(&rest[1..])),
             Some("genetic-map") => ExitCode::from(og_setup::genetic_map::cli(&rest[1..])),
+            Some("megane-kmers") => ExitCode::from(og_setup::megane_kmers::cli(&rest[1..])),
             Some("chrm-shift") => io(og_vcf::shift::chrm_shift_cli, &rest[1..]),
             Some("revel") => io(og_setup::revel::cli, &rest[1..]),
-            Some("roh-af") => io(og_setup::roh_af::cli, &rest[1..]),
             Some(other) => usage_error(&format!("unknown setup tool '{other}'")),
             None => usage_error("the following arguments are required: setup tool"),
         },
@@ -565,6 +623,7 @@ fn main() -> ExitCode {
                 &rest[1..],
             ),
             Some("charts") => io(og_render::charts::cli, &rest[1..]),
+            Some("publish") => io(og_summary::publication::cli, &rest[1..]),
             Some(other) => usage_error(&format!("unknown report tool '{other}'")),
             None => usage_error("the following arguments are required: report tool"),
         },
@@ -582,6 +641,7 @@ fn main() -> ExitCode {
             None => usage_error("the following arguments are required: view tool"),
         },
         "facts" => io(og_facts::cli, rest),
+        "mcp" => og_mcp::run(rest, tree_hash()),
         "couple" => match rest.first().map(String::as_str) {
             Some("screen") => io(og_couple::screen::cli, &rest[1..]),
             Some("genes") => io(og_couple::genes::cli, &rest[1..]),

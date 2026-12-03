@@ -33,7 +33,7 @@ dk() { local img=$1; shift; docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp 
 
 # --- the viral genomes ----------------------------------------------------------------
 echo "+ scripts/setup.sh --viral-data"
-"${REPO}/scripts/setup.sh" --viral-data "$G" 2>&1 | tail -n 5
+"${REPO}/bin/og" setup install --viral-data "$G" 2>&1 | tail -n 5
 check "setup.sh --viral-data wrote the FASTA" test -s "$VREF"
 check_eq "the FASTA is the pinned download" "$(sha256sum "$VREF" 2>/dev/null | cut -d' ' -f1)" "$VIRAL_REF_SHA256"
 check_eq "24 viral genomes" "$(grep -c '^>' "$VREF" 2>/dev/null)" 24

@@ -2,9 +2,9 @@
 //! summary.json, the file both reports, the live site and the run delta
 //! read.
 //!
-//! The port comes in groups (`--only`), each checked against the Python
+//! The port came in groups (`--only`), each checked against the Python
 //! collector (`bin/collect_summary.py`) section by section before anything
-//! switches to it. Group `a` is the model and the first seven sections:
+//! switched to it. Group `a` is the model and the first seven sections:
 //! coverage, callability, sex_check, sample_qc, mosaic_sex_loss,
 //! read_count and variants, with the run status, the manifest and each
 //! section's state. Group `b` is the clinical sections ([`group_b`]):
@@ -37,6 +37,7 @@ pub mod group_b;
 pub mod group_c;
 pub mod model;
 pub mod pgx;
+pub mod phase;
 pub mod post;
 pub mod scan;
 pub mod sections;
@@ -53,7 +54,7 @@ use std::io::Write;
 use std::path::Path;
 
 const USAGE: &str = "usage: og summary collect --sample SAMPLE --sample-dir SAMPLE_DIR [--out OUT]
-                          [--declared-sex DECLARED_SEX] [--assets ASSETS] [--only {a,b,c}]
+                          [--declared-sex DECLARED_SEX] [--assets ASSETS] [--only {a,b,c}] [--run-id ID]
 ";
 
 const OPTS: &[Opt] = &[
@@ -61,6 +62,7 @@ const OPTS: &[Opt] = &[
     Opt("--sample-dir", Kind::Value, true),
     Opt("--declared-sex", Kind::Value, false),
     Opt("--out", Kind::Value, false),
+    Opt("--run-id", Kind::Value, false),
     Opt("--assets", Kind::Value, false),
     Opt("--only", Kind::Choice(&["a", "b", "c"]), false),
 ];
@@ -147,10 +149,18 @@ pub fn cli(argv: &[String], out: &mut impl Write, err: &mut impl Write) -> u8 {
         Group::B => group_b::collect(&input).map(|s| s.to_json()),
         Group::A | Group::C => collect(&input).map(|s| s.to_json()),
     };
-    let value = match read {
+    let mut value = match read {
         Ok(v) => v,
         Err(e) => return crate::finish(Err(e), err),
     };
+    if let Some(run_id) = a.get("--run-id")
+        && let pycompat::json::Value::Object(fields) = &mut value
+    {
+        fields.insert(
+            "run_id".into(),
+            pycompat::json::Value::Str(run_id.to_owned()),
+        );
+    }
     let body = match dumps(
         &value,
         &Dump {
@@ -202,6 +212,7 @@ pub struct Folder {
     pub index: FolderIndex,
     pub run: Option<RunStatus>,
     pub manifest: Option<Manifest>,
+    pub secondary_findings: bool,
 }
 
 impl Folder {
@@ -215,10 +226,13 @@ impl Folder {
         let run =
             read_optional(&dir.join("logs").join("run_status.tsv"))?.map(|t| RunStatus::parse(&t));
         let manifest = read_optional(&dir.join("run_manifest.tsv"))?.map(|t| Manifest::parse(&t));
+        let secondary_findings = crate::secondary_findings::enabled(dir)
+            .map_err(|e| format!("cannot read the secondary-findings preference: {e}"))?;
         Ok(Folder {
             index,
             run,
             manifest,
+            secondary_findings,
         })
     }
 }
@@ -261,6 +275,7 @@ pub fn collect(input: &Input) -> Result<Summary, String> {
         generated_utc: time::utc_minute(now()).unwrap_or_default(),
         run: folder.run,
         manifest: folder.manifest,
+        secondary_findings: folder.secondary_findings,
         declared_sex,
         sections,
         cyp2d6: None,

@@ -74,7 +74,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-const USAGE: &str = "usage: og dev site-check SITE_DIR [ZENSICAL_TOML]";
+const USAGE: &str = "usage: og dev site-check [--skip-dir DIR]... SITE_DIR [ZENSICAL_TOML]";
 
 /// Tags whose raw use in an article hides the rest of the page.
 const SWALLOW: [&str; 6] = [
@@ -175,17 +175,52 @@ pub fn cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         let _ = writeln!(out, "{USAGE}");
         return 0;
     }
-    if args.is_empty() || args.len() > 2 {
+    let mut skip_dirs: Vec<PathBuf> = Vec::new();
+    let mut pos: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--skip-dir" {
+            let Some(dir) = args.get(i + 1) else {
+                let _ = writeln!(err, "{USAGE}");
+                return 2;
+            };
+            let trimmed = dir.trim_matches('/');
+            if trimmed.is_empty() || Path::new(trimmed).is_absolute() {
+                let _ = writeln!(err, "{USAGE}");
+                return 2;
+            }
+            skip_dirs.push(PathBuf::from(trimmed));
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            let _ = writeln!(err, "{USAGE}");
+            return 2;
+        }
+        pos.push(a);
+        i += 1;
+    }
+    if pos.is_empty() || pos.len() > 2 {
         let _ = writeln!(err, "{USAGE}");
         return 2;
     }
-    let config = args.get(1).map_or("zensical.toml", String::as_str);
-    check(&args[0], config, out)
+    let config = pos.get(1).copied().unwrap_or("zensical.toml");
+    check_with_skips(pos[0], config, &skip_dirs, out)
 }
 
 /// Runs every check over the built site and config, prints one ERROR line
 /// each and the summary line; returns 1 if any check failed.
 pub fn check(site_dir: &str, config_path: &str, out: &mut dyn Write) -> u8 {
+    check_with_skips(site_dir, config_path, &[], out)
+}
+
+fn check_with_skips(
+    site_dir: &str,
+    config_path: &str,
+    skip_dirs: &[PathBuf],
+    out: &mut dyn Write,
+) -> u8 {
     let site = resolve_path(Path::new(site_dir));
     let index = site.join("index.html");
     if !index.is_file() {
@@ -309,6 +344,9 @@ pub fn check(site_dir: &str, config_path: &str, out: &mut dyn Write) -> u8 {
     html_files.sort();
     for page in html_files {
         let rel = page.strip_prefix(&site).unwrap_or(&page).to_path_buf();
+        if skip_dirs.iter().any(|d| rel.starts_with(d)) {
+            continue;
+        }
         let rel_s = rel.display().to_string();
         let doc = pages_cache.get(&page);
         let named = if directory_urls {
@@ -1006,6 +1044,12 @@ impl Url {
     }
 }
 
+/// Finds the end of the authority in the portion after `//`. Keep
+/// separators and escaped path bytes intact for callers that report URLs.
+pub(crate) fn url_authority_end(rest: &str) -> usize {
+    rest.find(['/', '?', '#']).unwrap_or(rest.len())
+}
+
 /// Python's `urllib.parse.urlparse(url)`: an error where it raises
 /// ValueError (a bad bracketed host).
 fn urlparse(url: &str) -> Result<Url, ()> {
@@ -1029,7 +1073,7 @@ fn urlparse(url: &str) -> Result<Url, ()> {
     }
     let mut netloc = String::new();
     if url.starts_with("//") {
-        let end = url[2..].find(['/', '?', '#']).map_or(url.len(), |e| e + 2);
+        let end = 2 + url_authority_end(&url[2..]);
         netloc = url[2..end].to_owned();
         url = url[end..].to_owned();
         let open = netloc.contains('[');

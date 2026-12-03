@@ -859,3 +859,471 @@ fn cli_configuration_serves_the_journal_and_finding_pages() {
         1
     );
 }
+
+#[test]
+fn opted_out_run_withholds_a_saved_report_and_search_index_until_replaced() {
+    let w = Work::new("sf-opt-out");
+    make_root(&w);
+    store(&w, RUN, &[CLINVAR_DONE, STEP06_OK]);
+    let mut cfg = config(&w);
+    cfg.results = Some(og_live::plugins::ResultsFns {
+        build: og_live::results::build_with_steps,
+        overview: og_live::results::overview,
+    });
+    let srv = start(cfg);
+    let d = w.root().join(RUN);
+    let path = |part: &str| format!("/runs/{RUN}/{part}");
+    let html = d.join(format!("{RUN}_report.html"));
+    let search_name = format!("{RUN}_search_index.json");
+    fs::write(
+        &html,
+        "<p>Secondary finding in MYH7</p><a href=\"clinvar/hits.tsv\">Hits</a>",
+    )
+    .unwrap();
+    fs::write(d.join(&search_name), r#"{"terms":{"MYH7":[]}}"#).unwrap();
+    fs::write(d.join("summary.json"), r#"{"sample":"DEMO-001","sections":{"clinvar":{"state":"ok","data":{"hits":[
+        {"gene":"MYH7","chrom":"chr1","pos":100,"ref":"A","alt":"G","significance":"Pathogenic","stars":2}
+    ]}}}}"#).unwrap();
+    assert_eq!(get(srv.port(), &path("report.html")).status, 200);
+    assert_eq!(get(srv.port(), &path("clinvar/hits.tsv")).status, 200);
+    assert!(
+        get(srv.port(), &path("results.json"))
+            .text()
+            .contains("MYH7")
+    );
+
+    fs::write(d.join(".owngenome-secondary-findings"), "false\n").unwrap();
+    let pending = get(srv.port(), &path("report.html"));
+    let message = "The saved report is hidden until a filtered report is ready.";
+    assert_eq!(pending.status, 409);
+    assert!(!pending.text().contains("MYH7"));
+    let run_page = get(srv.port(), &path("")).text();
+    assert!(run_page.contains(message));
+    assert!(run_page.contains(r#"id="report-link" hidden"#));
+    assert!(run_page.contains(r#"id="report-btn" hidden"#));
+    let state = get(srv.port(), &path("state.json")).json();
+    assert_eq!(s(get_key(&state, "report_pending")), message);
+    assert!(s(get_key(&state, "results_stamp")).ends_with("-filtered"));
+    assert!(
+        pending
+            .text()
+            .contains("The saved report is hidden until a filtered report is ready.")
+    );
+    assert_eq!(get(srv.port(), &path(&search_name)).status, 404);
+    assert_eq!(get(srv.port(), &path("clinvar/hits.tsv")).status, 404);
+    assert!(
+        !get(srv.port(), &path("results.json"))
+            .text()
+            .contains("MYH7")
+    );
+    assert!(!get(srv.port(), "/runs.json").text().contains("MYH7"));
+
+    fs::write(d.join("summary.json"), r#"{
+        "sample":"DEMO-001",
+        "secondary_findings":false,
+        "sections":{
+          "clinical":{"state":"ok","data":{"variants":1,"genes":1,"by_impact":{"HIGH":1}}},
+          "cpsr":{"state":"ok","data":{"classification":{"Pathogenic":1},"call_floor_dp":10,"low_confidence":0,"plp":[
+            {"gene":"BRCA1","variant":"chr1:102 A>C","final":"Pathogenic"}
+          ]}},
+          "cpic":{"state":"ok","data":{"non_normal":1,"ambiguous":0,"not_called":0,"warnings":[],"genes":[
+            {"gene":"RYR1","diplotype":"fixture","phenotype":"Malignant Hyperthermia Susceptibility","status":"non-normal"}
+          ]}}
+        }
+    }"#).unwrap();
+    let completed = [
+        ("CLINICAL:CPSR", 10),
+        ("ANNOTATION:CLINICAL_FILTER", 11),
+        ("PGX:CPIC_LOOKUP", 12),
+    ]
+    .map(|(process, id)| {
+        format!(
+        r#"{{"event":"process_completed","utcTime":"2026-01-02T10:07:00Z","trace":{{"task_id":{id},
+           "name":"{process} ({RUN})","process":"{process}","tag":"{RUN}","status":"COMPLETED",
+           "exit":0,"start":1767348360000,"complete":1767348420000}}}}"#
+    ).replace('\n', "")
+    });
+    store(&w, RUN, &completed.each_ref().map(String::as_str));
+    let results = get(srv.port(), &path("results.json")).text();
+    for expected in [
+        "Variants after the clinical filter",
+        "Cancer predisposition (BRCA1)",
+        "one finding should go to a doctor",
+        "One medicine result",
+        "RYR1: Malignant Hyperthermia Susceptibility",
+    ] {
+        assert!(results.contains(expected), "missing {expected}: {results}");
+    }
+    for hidden in ["MYH7", "ACMG SF", "Secondary finding"] {
+        assert!(!results.contains(hidden), "unexpected {hidden}");
+    }
+    let state = get(srv.port(), &path("state.json")).json();
+    assert_eq!(s(get_key(&state, "report_pending")), message);
+    assert!(s(get_key(&state, "results_stamp")).ends_with("-filtered"));
+    let headlines = get_key(&state, "headlines");
+    assert!(
+        s(get_key(get_key(headlines, "cpsr"), "text"))
+            .contains("Pathogenic/Likely Pathogenic rows: 1"),
+        "{headlines:?}"
+    );
+
+    // This raw path is allowed by a plugin even if the report links are
+    // pruned. Only the raw-result gate can withhold it.
+    fs::create_dir_all(d.join("recheck")).unwrap();
+    fs::write(d.join("recheck/state.json"), "{}").unwrap();
+    fs::create_dir_all(d.join("pharmcat")).unwrap();
+    fs::write(d.join("pharmcat/fixture.html"), "<p>Drug safety</p>").unwrap();
+    fs::create_dir_all(d.join("cpic")).unwrap();
+    fs::write(
+        d.join("cpic/fixture.tsv"),
+        "Gene\tPhenotype\nRYR1\tMalignant Hyperthermia Susceptibility\n",
+    )
+    .unwrap();
+    fs::write(
+        &html,
+        concat!(
+            "<meta name=\"owngenome-secondary-findings\" content=\"false\">\n",
+            "<p>Cancer predisposition (BRCA1)</p>",
+            "<a href=\"clinvar/hits.tsv\">ClinVar table</a>",
+            "<a href=\"recheck/state.json\">Raw recheck</a>",
+            "<a href=\"pharmcat/fixture.html\">PharmCAT</a>",
+            "<a href=\"cpic/fixture.tsv\">CPIC</a>",
+        ),
+    )
+    .unwrap();
+    let report = get(srv.port(), &path("report.html"));
+    assert_eq!(report.status, 200);
+    assert!(report.text().contains("BRCA1"));
+    assert!(report.text().contains("recheck/state.json"));
+    assert_eq!(get(srv.port(), &path("recheck/state.json")).status, 404);
+    assert_eq!(get(srv.port(), &path("clinvar/hits.tsv")).status, 404);
+    assert_eq!(get(srv.port(), &path("pharmcat/fixture.html")).status, 200);
+    assert_eq!(get(srv.port(), &path("cpic/fixture.tsv")).status, 200);
+    let ready = get(srv.port(), &path("state.json")).json();
+    assert_eq!(get_key(&ready, "report_pending"), &Value::Null);
+    assert_eq!(
+        get_key(&ready, "results_stamp"),
+        get_key(&state, "results_stamp")
+    );
+    let run_page = get(srv.port(), &path("")).text();
+    assert!(!run_page.contains(message));
+    assert!(!run_page.contains(r#"id="report-link" hidden"#));
+    assert!(!run_page.contains(r#"id="report-btn" hidden"#));
+
+    fs::write(
+        d.join(&search_name),
+        r#"{"secondary_findings":false,"terms":{"BRCA1":[]}}"#,
+    )
+    .unwrap();
+    assert_eq!(get(srv.port(), &path(&search_name)).status, 200);
+    fs::write(d.join(".owngenome-secondary-findings"), "true\n").unwrap();
+    assert_eq!(get(srv.port(), &path("recheck/state.json")).status, 200);
+    assert_eq!(get(srv.port(), &path("clinvar/hits.tsv")).status, 200);
+}
+
+#[test]
+fn live_results_explain_an_invalid_publication_and_collect_when_absent() {
+    let w = Work::new("saved-callability-cutoff");
+    let root = make_root(&w);
+    store(&w, RUN, &[CLINVAR_DONE, STEP06_OK]);
+    let path = root.join(RUN).join("summary.json");
+    let save = |cutoff: &str, stamp| {
+        write(
+            &path,
+            &format!(
+                r#"{{"run_id":"historical-save","sample":"{RUN}","sections":{{"callability":{{"state":"ok","data":{{
+                "min_share":{cutoff},"catalog_genes":1,"read":0,
+                "not_read":[{{"gene":"SAVEDGENE","share":0.9,"status":"not read"}}],
+                "not_read_owned":[]}}}}}}}}"#
+            ),
+        );
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+    };
+    let mut c = config(&w);
+    c.results = Some(og_live::plugins::ResultsFns {
+        build: og_live::results::build_with_steps,
+        overview: og_live::results::overview,
+    });
+    let srv = start(c);
+    let results = || {
+        let response = get(srv.port(), &format!("/runs/{RUN}/results.json"));
+        assert_eq!(response.status, 200);
+        response.json()
+    };
+    let has_cards =
+        |result: &Value| matches!(get_key(result, "chapters"), Value::Array(c) if !c.is_empty());
+    let fresh = std::time::SystemTime::now() + Duration::from_secs(3600);
+    save("0.904123456000001", fresh);
+    assert!(format!("{:?}", results()).contains("SAVEDGENE"));
+
+    let invalid = "0.9041234560000011";
+    save(invalid, fresh + Duration::from_secs(1));
+    let error = results();
+    let note = s(get_key(&error, "note"));
+    assert!(
+        note.contains("callability.min_share") && note.contains("15 decimal places"),
+        "{note:?}"
+    );
+    assert!(
+        !has_cards(&error),
+        "an invalid current summary must not be recollected"
+    );
+    assert_eq!(
+        results(),
+        error,
+        "the cached read must keep the validation error"
+    );
+
+    save(
+        "0.9041234560000012",
+        std::time::UNIX_EPOCH + Duration::from_secs(946_684_800),
+    );
+    assert!(
+        s(get_key(&results(), "note")).contains("15 decimal places"),
+        "the saved error stays visible after changing the file time"
+    );
+    fs::remove_file(path).unwrap();
+    let absent = results();
+    assert!(has_cards(&absent), "an absent summary must recollect");
+    assert!(!format!("{absent:?}").contains("SAVEDGENE"));
+}
+
+#[test]
+fn a_late_trace_completion_changes_the_snapshot_and_keeps_the_publication() {
+    let w = Work::new("late-trace-cutoff");
+    let root = make_root(&w);
+    store(&w, RUN, &[CLINVAR_DONE, STEP06_OK]);
+    let path = root.join(RUN).join("summary.json");
+    write(
+        &path,
+        r#"{"sample":"DEMO-001","sections":{"callability":{"state":"ok","data":{
+            "min_share":0.9041234560000011,"not_read":[],"not_read_owned":[]
+        }}}}"#,
+    );
+    let summary_time = std::time::UNIX_EPOCH + Duration::from_secs(1_767_398_400);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(summary_time)
+        .unwrap();
+
+    let mut c = config(&w);
+    c.results = Some(og_live::plugins::ResultsFns {
+        build: og_live::results::build_with_steps,
+        overview: og_live::results::overview,
+    });
+    let srv = start(c);
+    let json = |name: &str| {
+        let response = get(srv.port(), &format!("/runs/{RUN}/{name}.json"));
+        assert_eq!(response.status, 200);
+        response.json()
+    };
+    let first_hash = snapshot_hash(&srv);
+    let before = json("state");
+    assert!(s(get_key(&json("results"), "note")).contains("15 decimal places"));
+    write(
+        &root.join("pipeline_info/trace_2026-01-04_12-00-00.txt"),
+        &format!(
+            "task_id\thash\tnative_id\tname\tstatus\texit\tsubmit\tduration\trealtime\n\
+             19\tab/000019\t1\tCLINICAL:CLINVAR_SCREEN ({RUN})\tCOMPLETED\t0\t2026-01-04 12:00:00.000\t5m\t5m\n"
+        ),
+    );
+    let after = json("state");
+    assert_eq!(get_key(&before, "events"), get_key(&after, "events"));
+    assert_eq!(steps_of(&before), steps_of(&after));
+    assert_eq!(
+        fs::metadata(&path).unwrap().modified().unwrap(),
+        summary_time
+    );
+    assert!(
+        completion(&after) > completion(&before),
+        "the late trace must advance the done step"
+    );
+
+    assert_ne!(snapshot_hash(&srv), first_hash);
+    assert!(s(get_key(&json("results"), "note")).contains("15 decimal places"));
+}
+
+fn cutoff_snapshot_fixture(name: &str) -> (Work, std::path::PathBuf) {
+    let w = Work::new(name);
+    let root = make_root(&w);
+    let first = CLINVAR_DONE.replace(
+        r#""task_id": 9,"#,
+        r#""task_id": 9, "attempt": 1, "hash": "ab/000009","#,
+    );
+    store(&w, RUN, &[&first, STEP06_OK]);
+    let path = root.join(RUN).join("summary.json");
+    write(
+        &path,
+        r#"{"sample":"DEMO-001","sections":{"callability":{"state":"ok","data":{
+        "min_share":0.9041234560000011,"catalog_genes":1,"read":0,
+        "not_read":[{"gene":"REVISIONGENE","share":0.9,"status":"not read"}],"not_read_owned":[]
+    }}}}"#,
+    );
+    set_cutoff_mtime(&path);
+    (w, path)
+}
+
+fn set_cutoff_mtime(path: &Path) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::new(1_767_348_390, 400_000_000))
+        .unwrap();
+}
+
+fn cutoff_snapshot_server(w: &Work) -> Server {
+    let mut c = config(w);
+    // Keep host disk telemetry out of the ETag comparison.
+    c.ops.disk_warn_percent = Some("invalid".into());
+    c.results = Some(og_live::plugins::ResultsFns {
+        build: og_live::results::build_with_steps,
+        overview: og_live::results::overview,
+    });
+    start(c)
+}
+
+fn cutoff_snapshot_response(server: &Server, endpoint: &str) -> Value {
+    let response = get(server.port(), &format!("/runs/{RUN}/{endpoint}.json"));
+    assert_eq!(response.status, 200);
+    response.json()
+}
+
+fn snapshot_hash(server: &Server) -> String {
+    let path = format!("/runs/{RUN}/snapshot.json");
+    let response = request(server.port(), "HEAD", &path, &[]);
+    assert_eq!(response.status, 200);
+    assert!(response.body.is_empty());
+    assert_eq!(response.header("x-run-active"), Some("true"));
+    response.header("etag").unwrap().to_owned()
+}
+
+fn completion(state: &Value) -> String {
+    let Value::Array(steps) = get_key(state, "steps") else {
+        panic!("expected steps")
+    };
+    let step = steps
+        .iter()
+        .find(|step| s(get_key(step, "step")) == "06")
+        .unwrap();
+    s(get_key(step, "ended_utc")).to_owned()
+}
+
+fn cutoff_snapshot_trace(w: &Work, id: u32, attempt: u32, submit: &str, duration: &str) {
+    write(
+        &w.root().join("pipeline_info/trace_snapshot.txt"),
+        &format!(
+            "task_id\thash\tnative_id\tname\tstatus\texit\tsubmit\tduration\trealtime\tattempt\n\
+         {id}\tab/000019\t1\tCLINICAL:CLINVAR_SCREEN ({RUN})\tCOMPLETED\t0\t2026-01-02 {submit}\t{duration}\t{duration}\t{attempt}\n"
+        ),
+    );
+}
+
+fn cutoff_notice(server: &Server) -> String {
+    s(get_key(
+        &cutoff_snapshot_response(server, "results"),
+        "note",
+    ))
+    .to_owned()
+}
+
+fn assert_trace_snapshot(submit: &str, duration: &str, id: u32, attempt: u32, expected: &str) {
+    let (w, _) = cutoff_snapshot_fixture("trace-selection");
+    let server = cutoff_snapshot_server(&w);
+    let before = snapshot_hash(&server);
+    cutoff_snapshot_trace(&w, id, attempt, submit, duration);
+    let after = snapshot_hash(&server);
+    let state = cutoff_snapshot_response(&server, "state");
+    assert_eq!(completion(&state), expected);
+    assert_ne!(after, before);
+    assert_eq!(snapshot_hash(&cutoff_snapshot_server(&w)), after);
+    assert!(cutoff_notice(&server).contains("15 decimal places"));
+}
+
+#[test]
+fn snapshot_ignores_subsecond_changes_outside_the_rendered_precision() {
+    let (w, _) = cutoff_snapshot_fixture("subsecond");
+    let server = cutoff_snapshot_server(&w);
+    // Match the unaffected display start and change only the completion's fraction.
+    cutoff_snapshot_trace(&w, 19, 1, "10:06:00.000", "30s 200ms");
+    let before = snapshot_hash(&server);
+    cutoff_snapshot_trace(&w, 19, 1, "10:06:00.000", "30s 800ms");
+    assert_eq!(snapshot_hash(&server), before);
+}
+
+#[test]
+fn snapshot_displays_a_new_attempt_after_a_clock_rollback() {
+    assert_trace_snapshot("10:06:19.000", "1s", 19, 2, "2026-01-02T10:06:20Z");
+}
+
+#[test]
+fn snapshot_displays_the_latest_attempt_after_reusing_a_task_id() {
+    assert_trace_snapshot("10:07:00.000", "1s", 9, 2, "2026-01-02T10:07:01Z");
+}
+
+#[test]
+fn snapshot_reads_a_same_size_same_mtime_summary_replacement() {
+    let (w, path) = cutoff_snapshot_fixture("snapshot-replacement");
+    let server = cutoff_snapshot_server(&w);
+    let before = snapshot_hash(&server);
+    assert!(cutoff_notice(&server).contains("15 decimal places"));
+    let old = fs::read_to_string(&path).unwrap();
+    let replacement = old.replace("0.9041234560000011", "0.9041234560000010");
+    assert_eq!(old.len(), replacement.len());
+    let temp = path.with_extension("new");
+    write(&temp, &replacement);
+    set_cutoff_mtime(&temp);
+    fs::rename(temp, &path).unwrap();
+    let result = cutoff_snapshot_response(&server, "results");
+    assert!(
+        s(get_key(&result, "note")).is_empty(),
+        "cached cutoff notice"
+    );
+    assert!(
+        format!("{result:?}").contains("REVISIONGENE"),
+        "saved results should be served"
+    );
+    let after = snapshot_hash(&server);
+    assert_ne!(before, after);
+    assert_eq!(snapshot_hash(&server), after);
+}
+
+#[test]
+fn snapshot_ignores_a_summary_mtime_change_with_unchanged_content() {
+    let (w, path) = cutoff_snapshot_fixture("snapshot-mtime-only");
+    let summary = fs::read_to_string(&path)
+        .unwrap()
+        .replace("0.9041234560000011", "0.9041234560000010");
+    write(&path, &summary);
+    set_cutoff_mtime(&path);
+    let server = cutoff_snapshot_server(&w);
+    let before = snapshot_hash(&server);
+    let results = || cutoff_snapshot_response(&server, "results");
+    assert!(format!("{:?}", results()).contains("REVISIONGENE"));
+
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_767_348_300))
+        .unwrap();
+    assert!(
+        format!("{:?}", results()).contains("REVISIONGENE"),
+        "a timestamp-only change must not replace the cached saved results"
+    );
+    assert_eq!(snapshot_hash(&server), before);
+}
+
+#[test]
+fn parallel_fixtures_with_the_same_label_have_distinct_directories() {
+    let first = Work::new("parallel-fixture");
+    let second = Work::new("parallel-fixture");
+    assert_ne!(first.dir, second.dir);
+}

@@ -23,8 +23,10 @@ GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
 validate_sample "$SAMPLE"
+require_complete_pipeline_outputs "$GENOME_DIR" "$SAMPLE"
 SAMPLE_DIR="${GENOME_DIR}/${SAMPLE}"
 REPORT="${SAMPLE_DIR}/${SAMPLE}_report.txt"
+run_id=$(summary_run_id "$SAMPLE_DIR")
 
 # Check sample directory exists
 if [ ! -d "$SAMPLE_DIR" ]; then
@@ -49,6 +51,7 @@ fi
 summary_current() {
   local s="${SAMPLE_DIR}/summary.json" newer src
   [ -s "$s" ] && [ ! -L "$s" ] || return 1
+  [ -z "$run_id" ] || grep -Fqx -e " \"run_id\": \"$run_id\"" -e " \"run_id\": \"$run_id\"," "$s" || return 1
   if grep -q '^  "status_file": true' "$s"; then
     [ -e "${SAMPLE_DIR}/logs/run_status.tsv" ] || return 1
   fi
@@ -73,13 +76,28 @@ summary_current() {
   [ -z "$newer" ]
 }
 
-rm -f "$REPORT"
-if summary_current; then
+reuse=false
+if summary_current; then reuse=true; fi
+destination="/genome/$SAMPLE"
+stage=
+if [ -n "$run_id" ] && [ -f "$SAMPLE_DIR/logs/run_snapshot.json" ]; then
+  stage=$(mktemp -d "$SAMPLE_DIR/logs/.report.XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  destination="/genome/$SAMPLE/logs/${stage##*/}"
+else
+  rm -f "$REPORT"
+fi
+if $reuse; then
   echo "Rendering from summary.json: step 24 wrote it and nothing it reads has changed since"
   from=(--summary "/genome/${SAMPLE}/summary.json")
 else
   # assets/: the ACMG SF rules (acmg_sf.tsv) and the carrier list (carrier_genes.tsv).
-  from=(--assets /pgp-assets --json "/genome/${SAMPLE}/summary.json")
+  from=(--assets /pgp-assets --json "$destination/summary.json")
+  [ -z "$run_id" ] || from+=(--run-id "$run_id")
+  if [ -n "${stage:-}" ]; then
+    from+=(--search-index "$destination/${SAMPLE}_search_index.json"
+      --charts-json "$destination/${SAMPLE}_charts.json")
+  fi
 fi
 # og is the static binary, so OG_IMAGE (stock Ubuntu) runs it.
 run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" -v "${PGP_ROOT}/assets:/pgp-assets:ro" "${OG_IMAGE}" \
@@ -87,7 +105,15 @@ run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" -v "${PGP_ROOT}/assets:/pgp-assets:ro" "
     "${from[@]}" \
     --sample "$SAMPLE" \
     --sample-dir "/genome/${SAMPLE}" \
-    -o "/genome/${SAMPLE}/${SAMPLE}_report.txt"
+    -o "$destination/${SAMPLE}_report.txt"
+
+if [ -n "${stage:-}" ]; then
+  if [ -f "$stage/summary.json" ]; then
+    bash "$PGP_ROOT/scripts/publish-run.sh" report "$SAMPLE_DIR" "$run_id" "$stage"
+  else
+    bash "$PGP_ROOT/scripts/publish-run.sh" text "$SAMPLE_DIR" "$run_id" "$stage"
+  fi
+fi
 
 if [ ! -f "$REPORT" ]; then
   echo "ERROR: the report was not written: ${REPORT}" >&2

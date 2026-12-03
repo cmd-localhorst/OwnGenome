@@ -53,42 +53,21 @@
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
-process HTML_REPORT {
-    tag "$meta.id"
-    label 'process_low'
-
-    publishDir { "${params.outdir}/${meta.id}" }, mode: params.publish_dir_mode
-
-    input:
-    tuple val(meta), path(vcf, stageAs: 'input/sample.vcf.gz'), path(outputs, stageAs: 'input/*')
-
-    output:
-    tuple val(meta), path("${meta.id}_report.html"), emit: html_report
-    tuple val(meta), path("summary.json"),             emit: summary
-    tuple val(meta), path("${meta.id}_search_index.json"), emit: search_index
-    tuple val(meta), path("${meta.id}_charts.json"),   emit: charts
-    path "versions.yml",                              emit: versions
-
-    when:
-    task.ext.when == null || task.ext.when
-
-    script:
+// The task's first half, which the stub runs too: link each input into the
+// folder layout og summary collect reads. An input with no place stops the
+// task, so a stub run fails on an input the real task would reject.
+def report_layout(meta) {
     def id = meta.id
     // single-quoted on the command line below, so a ' in a name is closed, escaped and reopened
     def gvcf = meta.gvcf ? meta.gvcf[0].toString().replace("'", "'\\''") : ''
     def gvcf_index = meta.gvcf ? meta.gvcf[1].toString().replace("'", "'\\''") : ''
     def gvcf_suffix = gvcf_index.endsWith('.csi') ? 'csi' : 'tbi'
-    def release = workflow.manifest.version ?: ''
-    // --intervals as given, single-quoted below like gvcf; the task script puts it on one line
-    def intervals = params.intervals ? params.intervals.toString().replace("'", "'\\''") : ''
-    // The run's --tools names (main.nf checks each against its known list),
-    // single-quoted below like gvcf
-    def tools = (meta.tools ?: []).join(' ').replace("'", "'\\''")
-    def model_type = meta.model_type == 'WES' ? 'WES' : ''
+    def sf_setting = meta.secondary_findings == false ? 'false' : ''
     """
     # Where og summary collect looks for each output (rust/crates/og-summary)
     S=layout/${id}
     mkdir -p "\$S"
+    if [ -n "${sf_setting}" ]; then printf 'false\\n' > "\$S/.owngenome-secondary-findings"; fi
     place() { mkdir -p "\$S/\$1" && ln -s "\$(readlink -f "\$2")" "\$S/\$1/\$(basename "\$2")"; }
     place vcf input/sample.vcf.gz && mv "\$S/vcf/sample.vcf.gz" "\$S/vcf/${id}.vcf.gz"
     gvcf='${gvcf}'; gvcf_index='${gvcf_index}'
@@ -96,31 +75,12 @@ process HTML_REPORT {
         ln -s "\$(readlink -f "input/\$gvcf")" "\$S/vcf/${id}.g.vcf.gz"
         ln -s "\$(readlink -f "input/\$gvcf_index")" "\$S/vcf/${id}.g.vcf.gz.${gvcf_suffix}"
     fi
-    # The release this run is (bash: bin/write_manifest.sh's run pipeline_version row)
-    release='${release}'
-    [ -z "\$release" ] || printf 'run\\tpipeline_version\\t%s\\n' "\$release" >> "\$S/run_manifest.tsv"
-    # The regions this run was limited to (bash: the run intervals row), so
-    # og summary collect marks the genome-wide sections partial; one line with
-    # single spaces, as bin/write_manifest.sh writes INTERVALS
-    intervals='${intervals}'
-    read -r -d '' -a regions <<< "\$intervals" || true
-    [ "\${#regions[@]}" -eq 0 ] || printf 'run\\tintervals\\t%s\\n' "\${regions[*]}" >> "\$S/run_manifest.tsv"
-    # The steps this run selected (the bash runner records none), so og
-    # summary collect lists a selected step that wrote nothing as
-    # "selected, no result"
-    tools='${tools}'
-    [ -z "\$tools" ] || printf 'run\\ttools\\t%s\\n' "\$tools" >> "\$S/run_manifest.tsv"
-    # An exome (--model_type WES), so og summary collect reads mosdepth's
-    # on-target mean depth; no row for a whole genome, as the bash runner
-    # writes none
-    model_type='${model_type}'
-    [ -z "\$model_type" ] || printf 'run\\tmodel_type\\t%s\\n' "\$model_type" >> "\$S/run_manifest.tsv"
     for f in input/*; do
         n=\$(basename "\$f")
         if [ -n "\$gvcf" ] && { [ "\$n" = "\$gvcf" ] || [ "\$n" = "\$gvcf_index" ]; }; then continue; fi
         case "\$n" in
             sample.vcf.gz) ;;
-            ${id}_clinvar_hits.vcf|${id}_clinvar_cdna_check.tsv|${id}_clinvar_cdna_scan.tsv|${id}_clinvar_deep_intronic.tsv|${id}_clinvar_conflicting.tsv) place clinvar "\$f" ;;
+            ${id}_pass.vcf.gz|${id}_pass.vcf.gz.tbi|${id}_clinvar_hits.vcf|${id}_clinvar_cdna_check.tsv|${id}_clinvar_cdna_scan.tsv|${id}_clinvar_deep_intronic.tsv|${id}_clinvar_conflicting.tsv) place clinvar "\$f" ;;
             ${id}.report.json|${id}.report.html)          place pharmcat "\$f" ;;
             ${id}_phenotypes.tsv|${id}_cpic_recommendations.txt) place cpic "\$f" ;;
             ${id}_vep.vcf.gz|${id}_vep.vcf.gz.tbi)        place vep "\$f" ;;
@@ -148,9 +108,10 @@ process HTML_REPORT {
             ${id}_eh.vcf|${id}_eh_stranger.vcf|${id}_rfc1_motif.tsv|${id}_str_motifs.tsv|${id}_eh_catalog.json) place expansion_hunter "\$f" ;;
             diploidSV.vcf.gz)                             place manta "\$f" ;;
             ${id}_sv.vcf.gz)                              place delly "\$f" ;;
-            ${id}_cnvs.txt)                               place cnvpytor "\$f" ;;
+            ${id}_cnvs.txt|${id}_cnvs.vcf.gz)             place cnvpytor "\$f" ;;
             ${id}_sv_consensus.vcf.gz)                    place sv_merged "\$f" ;;
-            ${id}_sv_class4_5_checked.tsv)                place annotsv "\$f" ;;
+            ${id}_sv_filtered.vcf.gz)                     place sv_filtered "\$f" ;;
+            ${id}_sv_class4_5_checked.tsv|${id}_annotsv_input.vcf) place annotsv "\$f" ;;
             ${id}_pypgx_summary.tsv|${id}_pharmcat_comparison.tsv|${id}_cyp2d6_depth_check.tsv) place pypgx "\$f" ;;
             indexcov)                                     ln -s "\$(readlink -f "\$f")" "\$S/indexcov" ;;
             ${id}_cyp2d6.tsv)                             place cyrius "\$f" ;;
@@ -167,13 +128,68 @@ process HTML_REPORT {
             ${id}_viral.tsv)                              place viral "\$f" ;;
             ${id}_exomiser_top.tsv|${id}_exomiser_terms.tsv) place exomiser "\$f" ;;
             ${id}_chip.tsv|${id}_chip_depth.tsv)          place chip "\$f" ;;
-            ${id}_mei.tsv|${id}_mei_sites.tsv)            place mei "\$f" ;;
+            ${id}_mei.tsv|${id}_mei_sites.tsv|${id}_megane.vcf)            place mei "\$f" ;;
             ${id}_mocha.tsv|${id}_mocha_summary.tsv)      place mosaic "\$f" ;;
             ${id}_couple_carrier.tsv)                     place couple "\$f" ;;
-            acmg_sf.tsv|carrier_genes.tsv|callability_genes.tsv|mito_confirmed.tsv|paralog_loci.tsv|paraphase_genes.tsv|steps.tsv|pgs_scores.tsv) mkdir -p assets && ln -s "\$(readlink -f "\$f")" assets/ ;;
+            acmg_sf.tsv|carrier_genes.tsv|callability_genes.tsv|mito_confirmed.tsv|paralog_loci.tsv|paraphase_genes.tsv|steps.tsv|pgs_scores.tsv|par_grch38.bed) mkdir -p assets && ln -s "\$(readlink -f "\$f")" assets/ ;;
             *) echo "ERROR: HTML_REPORT got an input it has no place for: \$(basename "\$f")" >&2; exit 1 ;;
         esac
     done
+    """
+}
+
+process HTML_REPORT {
+    tag "$meta.id"
+    label 'process_low'
+
+    // main.nf gives meta.run_id and publishes the report through
+    // scripts/publish-run.sh. Run alone (without a run id) or under -stub
+    // (where main.nf skips host publication), the module publishes its report
+    // files here.
+    publishDir { "${params.outdir}/${meta.id}" }, mode: params.publish_dir_mode, overwrite: true, saveAs: { name -> name == "versions.yml" || !meta.run_id || workflow.stubRun ? name : null }
+
+    input:
+    tuple val(meta), path(vcf, stageAs: 'input/sample.vcf.gz'), path(outputs, stageAs: 'input/*')
+
+    output:
+    tuple val(meta), path("${meta.id}_report.html"), path("summary.json"),
+        path("${meta.id}_search_index.json"), path("${meta.id}_charts.json"), emit: bundle
+    path "versions.yml",                              emit: versions
+
+    when:
+    task.ext.when == null || task.ext.when
+
+    script:
+    def id = meta.id
+    def release = workflow.manifest.version ?: ''
+    // --intervals as given, single-quoted below like report_layout's gvcf; the task script puts it on one line
+    def intervals = params.intervals ? params.intervals.toString().replace("'", "'\\''") : ''
+    // The run's --tools names (main.nf checks each against its known list),
+    // single-quoted below like report_layout's gvcf
+    def tools = (meta.tools ?: []).join(' ').replace("'", "'\\''")
+    def run_id = meta.run_id ? "--run-id '${meta.run_id.toString().replace("'", "'\\''")}'" : ''
+    def model_type = meta.model_type == 'WES' ? 'WES' : ''
+    """
+    ${report_layout(meta)}
+    # The release this run is (bash: bin/write_manifest.sh's run pipeline_version row)
+    release='${release}'
+    [ -z "\$release" ] || printf 'run\\tpipeline_version\\t%s\\n' "\$release" >> "\$S/run_manifest.tsv"
+    # The regions this run was limited to (bash: the run intervals row), so
+    # og summary collect marks the genome-wide sections partial; one line with
+    # single spaces, as bin/write_manifest.sh writes INTERVALS
+    intervals='${intervals}'
+    read -r -d '' -a regions <<< "\$intervals" || true
+    [ "\${#regions[@]}" -eq 0 ] || printf 'run\\tintervals\\t%s\\n' "\${regions[*]}" >> "\$S/run_manifest.tsv"
+    # The steps this run selected (the bash runner records none), so og
+    # summary collect lists a selected step that wrote nothing as
+    # "selected, no result"
+    tools='${tools}'
+    [ -z "\$tools" ] || printf 'run\\ttools\\t%s\\n' "\$tools" >> "\$S/run_manifest.tsv"
+    # An exome (--model_type WES), so og summary collect reads mosdepth's
+    # on-target mean depth; no row for a whole genome, as the bash runner
+    # writes none
+    model_type='${model_type}'
+    [ -z "\$model_type" ] || printf 'run\\tmodel_type\\t%s\\n' "\$model_type" >> "\$S/run_manifest.tsv"
     find layout | sort
 
     og report render \\
@@ -181,6 +197,7 @@ process HTML_REPORT {
         --sample ${id} \\
         --sample-dir "\$S" \\
         --json summary.json \\
+        ${run_id} \\
         --declared-sex "${meta.sex ?: ''}" \\
         -o ${id}_report.html \\
         --search-index ${id}_search_index.json \\
@@ -191,8 +208,13 @@ process HTML_REPORT {
     """
 
     stub:
+    def sf_setting = meta.secondary_findings == false ? 'false' : 'true'
     """
-    touch ${meta.id}_report.html summary.json ${meta.id}_search_index.json ${meta.id}_charts.json
+    ${report_layout(meta)}
+    printf 'secondary_findings=%s\\n' '${sf_setting}' > ${meta.id}_report.html
+    printf '{"run_id":"%s","sections":{}}\\n' '${meta.run_id}' > summary.json
+    printf '{}\\n' > ${meta.id}_search_index.json
+    printf '{}\\n' > ${meta.id}_charts.json
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

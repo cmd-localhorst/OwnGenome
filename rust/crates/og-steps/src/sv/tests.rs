@@ -1672,3 +1672,93 @@ fn cc_pinned_end_uses_the_last_end() {
 fn cc_pinned_end_treats_minus_one_as_missing() {
     cc_pinned_end_records(9..10);
 }
+
+#[cfg(unix)]
+#[test]
+fn survivor_prep_does_not_follow_part_symlink() {
+    let d = std::env::temp_dir().join(format!("og-sp-sym-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let invcf = d.join("in.vcf");
+    let outvcf = d.join("out.vcf");
+    let victim = d.join("victim.txt");
+    std::fs::write(
+        &invcf,
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\nchr1\t1000\tid1\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=2000;SVLEN=-1000\tGT\t0/1\n",
+    )
+    .unwrap();
+    std::fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, d.join("out.vcf.part")).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = super::survivor_prep::cli(
+        &[
+            "--caller".into(),
+            "manta".into(),
+            invcf.to_string_lossy().into_owned(),
+            outvcf.to_string_lossy().into_owned(),
+        ],
+        &mut out,
+        &mut err,
+    );
+    let victim_after = std::fs::read_to_string(&victim).unwrap();
+    let is_sym = std::fs::symlink_metadata(&outvcf)
+        .unwrap()
+        .file_type()
+        .is_symlink();
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+    assert_eq!(victim_after, "keep");
+    assert!(!is_sym, "output must be a regular file, not a symlink");
+}
+
+#[cfg(unix)]
+#[test]
+fn consensus_check_does_not_follow_part_symlink() {
+    let d = std::env::temp_dir().join(format!("og-cc-sym-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let a = d.join("a.vcf");
+    let b = d.join("b.vcf");
+    let list = d.join("callers.txt");
+    let merged = d.join("merged.vcf");
+    let outvcf = d.join("out.vcf");
+    let victim = d.join("victim.txt");
+    std::fs::write(
+        &a,
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tmanta\nchr1\t1000\tmanta:1\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=2000;SVLEN=-1000\tGT\t0/1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &b,
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tdelly\nchr1\t1000\tdelly:1\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=2000;SVLEN=-1000\tGT\t0/1\n",
+    )
+    .unwrap();
+    std::fs::write(&list, format!("{}\n{}\n", a.display(), b.display())).unwrap();
+    std::fs::write(
+        &merged,
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tmanta\tdelly\nchr1\t1000\tmanta:1\tN\t<DEL>\t.\tPASS\tSUPP=2;SUPP_VEC=11;SVTYPE=DEL;END=2000;SVLEN=-1000\tGT:ID\t0/1:manta:1\t0/1:delly:1\n",
+    )
+    .unwrap();
+    std::fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, d.join("out.vcf.part")).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = super::consensus_check::cli(
+        &[
+            "--callers".into(),
+            list.to_string_lossy().into_owned(),
+            merged.to_string_lossy().into_owned(),
+            outvcf.to_string_lossy().into_owned(),
+        ],
+        &mut out,
+        &mut err,
+    );
+    let victim_after = std::fs::read_to_string(&victim).unwrap();
+    let is_sym = std::fs::symlink_metadata(&outvcf)
+        .unwrap()
+        .file_type()
+        .is_symlink();
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+    assert_eq!(victim_after, "keep");
+    assert!(!is_sym, "output must be a regular file, not a symlink");
+}

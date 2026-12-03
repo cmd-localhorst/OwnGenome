@@ -79,13 +79,14 @@ docker run --rm \
 # Step 4: run PharmCAT on the rewritten copy, with the outside calls of step 3
 # (or step 36's file when step 20 did not run) when that file is not empty;
 # without it, leave out the second -v and -po. -w /tmp gives the jar a
-# writable working directory for its own log (see below).
+# writable working directory for its own log (see below). -Xmx2816m keeps
+# the heap at three quarters of the 4 GB container less 256 MiB.
 docker run --rm \
   --cpus 2 --memory 4g -w /tmp \
   -v ${GENOME_DIR}/${SAMPLE}/vcf:/data \
   -v ${GENOME_DIR}/${SAMPLE}/vcf/${SAMPLE}.pharmcat_outside_calls.tsv:/outside_calls.tsv:ro \
   "${PHARMCAT_IMAGE}" \
-  java -jar /pharmcat/pharmcat.jar \
+  java -Xmx2816m -jar /pharmcat/pharmcat.jar \
     -vcf /data/${SAMPLE}.pharmcat_input.vcf \
     -po /outside_calls.tsv \
     -o /data/ \

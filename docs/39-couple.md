@@ -127,7 +127,7 @@ bin/og couple genes --table assets/carrier_genes.tsv \
   --gtf gencode.v50.basic.annotation.gtf.gz --par-bed assets/par_grch38.bed --out new_carrier_genes.tsv
 ```
 
-with `en_product6.xml` and `en_product9_ages.xml` from https://www.orphadata.com/data/xml/ and the GENCODE GTF of the release in `GENCODE_RELEASE` (`scripts/lib/common.sh`). It stops when a hand-written gene has no GENCODE gene line (give the current HGNC symbol), and when an Orphadata file has no root element or ends before its root closes (a cut-off download). The header of the new file names the releases.
+with `en_product6.xml` and `en_product9_ages.xml` from https://www.orphadata.com/data/xml/ and the GENCODE GTF of the release in `GENCODE_RELEASE` in `versions.env`. It stops when a hand-written gene has no GENCODE gene line (give the current HGNC symbol), and when an Orphadata file has no root element or ends before its root closes (a cut-off download). The header of the new file names the releases.
 
 ## Testing
 

@@ -444,7 +444,10 @@ pub fn decide(
         if let (Some(rb), Some(ab)) = (one(&r.ref_), one(&r.alt)) {
             let Some((name, function)) = a.snv.get(&(r.pos, rb, ab)) else {
                 let at_named = named.contains(&r.pos) || a.other.contains(&r.pos);
-                if at_named && r.filter == "PASS" && r.af.is_none_or(|af| af >= min_af) {
+                if at_named
+                    && r.filter == "PASS"
+                    && r.af.is_none_or(|af| af.is_nan() || af >= min_af)
+                {
                     held.push(Held::UnnamedChange { shown });
                 }
                 continue;
@@ -792,5 +795,21 @@ mod tests {
         assert_eq!(snv_name("m.961T>del"), None);
         assert_eq!(name_pos("m.961T>del").map(|p| p.0), Some(961));
         assert_eq!(name_pos("Reference"), None);
+    }
+
+    #[test]
+    fn unnamed_pass_snv_with_nan_af_at_named_position_is_held_back() {
+        let a = alleles();
+        let mut depth = HashMap::new();
+        for p in [827, 961, 1095, 1555] {
+            depth.insert(p, 500);
+        }
+        let recs = vec![rec(1555, "A", "C", Some(f64::NAN))];
+        let (call, lines) = decide(&recs, 1, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call, None, "lines: {lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("held back:")),
+            "expected held back line, got {lines:?}"
+        );
     }
 }

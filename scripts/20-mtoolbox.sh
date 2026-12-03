@@ -73,7 +73,7 @@ echo "[2/8] Checking sequence dictionary..."
 if [ ! -f "$REF_DICT" ]; then
   echo "  Creating sequence dictionary..."
   # The dictionary goes next to the FASTA, so its directory is writable here.
-  run_in --rw "$(dirname "$REF_FASTA")" --cpus 2 --memory 4g \
+  run_in --rw "$(dirname "$REF_FASTA")" --cpus 2 --memory 4g -e JAVA_TOOL_OPTIONS="$(jvm_opts 4g)" \
     "$GATK_IMAGE" \
     gatk CreateSequenceDictionary \
       -R "${REF_FASTA_C}" \
@@ -83,7 +83,7 @@ else
 fi
 
 echo "[3/8] Running Mutect2 in mitochondrial mode..."
-run_in --cpus 4 --memory 8g \
+run_in --cpus 4 --memory 8g -e JAVA_TOOL_OPTIONS="$(jvm_opts 8g)" \
   "$GATK_IMAGE" \
   gatk Mutect2 \
     -R "${REF_FASTA_C}" \
@@ -121,7 +121,7 @@ shifted_pass() {
   # is yours, only plain files you can remove. The Nextflow MITO_VARIANTS
   # runs as root for the same reason.
   # shellcheck disable=SC2016  # expanded inside the container
-  run_in --root --cpus 4 --memory 8g "$GATK_IMAGE" bash -c '
+  run_in --root --cpus 4 --memory 8g -e JAVA_TOOL_OPTIONS="$(jvm_opts 8g)" "$GATK_IMAGE" bash -c '
     set -euo pipefail
     d=$1
     t=$(mktemp -d)
@@ -151,7 +151,7 @@ shifted_pass() {
       echo "  The chrM reads are not paired (under 90% kept): the rotated pass needs read pairs" >&2
       exit 1
     fi
-    gatk --java-options -Xmx4g BwaSpark -I "$t/paired.sam" -R "$d/chrM_shifted.fasta" \
+    gatk BwaSpark -I "$t/paired.sam" -R "$d/chrM_shifted.fasta" \
       --bwa-mem-index-image "$d/chrM_shifted.img" --spark-master "local[4]" -O "$t/aligned.bam"
     gatk SortSam -I "$t/aligned.bam" -O "$t/sorted.bam" --SORT_ORDER coordinate --CREATE_INDEX true
     gatk Mutect2 -R "$d/chrM_shifted.fasta" -I "$t/sorted.bam" -L "$d/control.intervals" \
@@ -173,7 +173,7 @@ else
 fi
 
 echo "[4/8] Filtering variants..."
-run_in --cpus 2 --memory 4g \
+run_in --cpus 2 --memory 4g -e JAVA_TOOL_OPTIONS="$(jvm_opts 4g)" \
   "$GATK_IMAGE" \
   gatk FilterMutectCalls \
     -R "${REF_FASTA_C}" \
@@ -206,7 +206,7 @@ else
   echo "  WARNING: no mosdepth output (run scripts/16b-mosdepth.sh first) and no AUTOSOMAL_COVERAGE:"
   echo "  the NuMT filter runs with the default depth 0 and marks nothing; the annotation table says so."
 fi
-run_in --cpus 2 --memory 4g \
+run_in --cpus 2 --memory 4g -e JAVA_TOOL_OPTIONS="$(jvm_opts 4g)" \
   "$GATK_IMAGE" \
   gatk NuMTFilterTool \
     -R "${REF_FASTA_C}" \
@@ -249,7 +249,8 @@ printf '%s\t%s\n' "/genome/${SAMPLE}/mito/${SAMPLE}_chrM.bam" "$SAMPLE" > "${EK_
 # shellcheck disable=SC2016  # expanded inside the container
 run_in --cpus 2 --memory 4g "$EKLIPSE_IMAGE" bash -c '
   EK=$(command -v eKLIPse.py)
-  python3 "$EK" -in "$1/input.tsv" -ref "$(dirname "$EK")/data/NC_012920.1.gb" -out "$1/out" -tmp "$1/tmp" -thread 2
+  ref="$(dirname "$EK")/data/NC_012920.1.gb"
+  python3 "$EK" -in "$1/input.tsv" -ref "$ref" -out "$1/out" -tmp "$1/tmp" -thread 2
 ' _ "/genome/${SAMPLE}/mito/eklipse"
 # eKLIPse stops with exit 1 on an error (set -e stops here then). Should it
 # still leave no table, there is none (the old one went at the start) and the

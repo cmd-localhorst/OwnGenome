@@ -15,7 +15,7 @@
 # unknown with the reason.
 . "$(dirname "$0")/lib.sh"
 
-COLS=$'GENE\tCHROM\tPOS_1\tREF_1\tALT_1\tPOS_2\tREF_2\tALT_2\tDISTANCE\tPHASE\tCIS_READS\tTRANS_READS\tPHASE_NOTE'
+COLS=$'GENE\tCHROM\tPOS_1\tREF_1\tALT_1\tPOS_2\tREF_2\tALT_2\tDISTANCE\tPHASE\tCIS_READS\tTRANS_READS\tPHASE_NOTE\tPGP_READ_PHASE_V1'
 # pair FILE GENE: "PHASE CIS_READS TRANS_READS" of the gene's pair.
 pair() { awk -F'\t' -v g="$2" '$1 == g {print $10, $11, $12; exit}' "$1" 2>/dev/null; }
 # cell FILE POS COLUMN: the value of COLUMN in the row of POS.
@@ -47,6 +47,8 @@ CH="${GENOME_DIR}/CHPH/slivar/CHPH_compound_hets.tsv"
 cat "$P" "$CH" 2>/dev/null
 check_eq "step 31: the pairs table's header" "$(head -1 "$P" 2>/dev/null)" "$COLS"
 check_eq "step 31: three pairs" "$(tail -n +2 "$P" 2>/dev/null | wc -l | tr -d ' ')" 3
+check_eq "step 31: each pair names the sample in PGP_READ_PHASE_V1" \
+  "$(awk -F'\t' 'NR > 1 {print $14}' "$P" 2>/dev/null | sort -u)" CHPH
 check_eq "step 31: GENEC (SNV and deletion 3 bp apart, one copy) is cis on 22 reads" "$(pair "$P" GENEC)" "cis 22 0"
 check_eq "step 31: GENET (400 bp apart, seen only across mates) is trans on 20 read pairs" "$(pair "$P" GENET)" "trans 0 20"
 check_eq "step 31: GENEF (50 kb apart) is unknown" "$(pair "$P" GENEF)" "unknown 0 0"
@@ -66,8 +68,9 @@ check_eq "control CHPS: GENEC with the deletion on the other copy reads trans" \
 # --- the fixture sample of case 42 and MANEQ without a BAM --------------------
 H="${GENOME_DIR}/${SAMPLE}/slivar/${SAMPLE}_compound_het_pairs.tsv"
 check_eq "${SAMPLE} (case 42): step 31 wrote the pairs table" "$(head -1 "$H" 2>/dev/null)" "$COLS"
+# shellcheck disable=SC2016  # awk program
 check_eq "${SAMPLE}: every pair is trans, cis or unknown" \
-  "$(awk -F'\t' 'NR > 1 && $10 !~ /^(trans|cis|unknown)$/' "$H" 2>/dev/null | wc -l | tr -d ' ')" 0
+  "$(awk_count "$H" -F'\t' 'NR > 1 && $10 !~ /^(trans|cis|unknown)$/')" 0
 M="${GENOME_DIR}/MANEQ/slivar/MANEQ_compound_het_pairs.tsv"
 if [ -s "$M" ]; then
   check_eq "MANEQ (no BAM): the GENEH pair is unknown, with the reason" \

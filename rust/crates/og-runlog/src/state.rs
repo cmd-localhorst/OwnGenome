@@ -583,6 +583,8 @@ mod tests {
             status: status.into(),
             start,
             end: start.map(|s| s + 10.0),
+            attempt: None,
+            hash: None,
         }
     }
 

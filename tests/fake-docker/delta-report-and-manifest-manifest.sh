@@ -17,7 +17,7 @@ mkdir -p "${GENOME_DIR}/sample1"
 M="${GENOME_DIR}/sample1/run_manifest.tsv"
 PANEL_NAME=$(awk -F= '$1 == "PGSC_PANEL" {gsub(/"/, "", $2); print $2}' "${REPO_ROOT}/versions.env")
 # shellcheck disable=SC2016  # the dollar signs are sed text, nothing expands
-HLA_REL=$(sed -n 's/^HLA_DB_RELEASE=\${HLA_DB_RELEASE:-\([0-9.]*\)}.*/\1/p' "${REPO_ROOT}/scripts/lib/common.sh")
+HLA_REL=$(sed -n 's/^HLA_DB_RELEASE="\(.*\)"$/\1/p' "${REPO_ROOT}/versions.env")
 [ -n "$PANEL_NAME" ] && [ -n "$HLA_REL" ] || fail "could not read PGSC_PANEL (${PANEL_NAME}) or HLA_DB_RELEASE (${HLA_REL})"
 row() { awk -F'\t' -v k="$1" '$1 == "data" && $2 == k {print $3}' "$M"; }
 manifest() { run_expect 0 "$1" env "${@:2}" bash "${REPO_ROOT}/bin/write_manifest.sh" sample1 test; }

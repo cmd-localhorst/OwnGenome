@@ -660,12 +660,11 @@ impl Demo<'_> {
         let src = run.folder(&self.live.root);
         let dst = out.join("runs").join(name);
         let files = runs::run_files(name, Some(&src));
-        let (base, events) = self.live.base_state(run);
-        let state = self.live.base_json(&base, events.len());
+        let (base, _) = self.live.base_state(run);
         let mut results = plugins::results_body(&self.live, run, &results::FNS)?;
         let result = fields(&mut results)?;
         result.insert("generated_utc".into(), s(&checked.to_string()));
-        if self.live.gated(name, &src, &state, None) {
+        if self.live.gated(name, &src, &base, None) {
             result.insert(
                 "saved_attention".into(),
                 self.live.attention(&src).0.unwrap_or(Value::Null),
@@ -712,16 +711,27 @@ impl Demo<'_> {
             &dst.join("report.html"),
             name,
         )?;
+        // A page for each finding's id and for each id its sources gave it
+        // before (`aliases`), so an older link to the demo still opens it.
+        // An id is written once: a page never takes another finding's place.
+        let mut written = std::collections::HashSet::new();
         for finding in items(get(&results, "findings")) {
-            let id = string(get(finding, "id"))
-                .filter(|id| plugins::valid_finding_id(id))
-                .ok_or("a demo finding has an invalid id")?;
-            let html =
-                pages::finding_page(&self.live.cfg.assets, name, id).map_err(|e| e.to_string())?;
-            put(
-                &dst.join("finding").join(id).join("index.html"),
-                &page(html, "../../../../"),
-            )?;
+            let ids = std::iter::once(get(finding, "id"))
+                .chain(items(get(finding, "aliases")).iter().map(Some));
+            for id in ids {
+                let id = string(id)
+                    .filter(|id| plugins::valid_finding_id(id))
+                    .ok_or("a demo finding has an invalid id")?;
+                if !written.insert(id.to_owned()) {
+                    continue;
+                }
+                let html = pages::finding_page(&self.live.cfg.assets, name, id)
+                    .map_err(|e| e.to_string())?;
+                put(
+                    &dst.join("finding").join(id).join("index.html"),
+                    &page(html, "../../../../"),
+                )?;
+            }
         }
         put(&dst.join("viewer/index.html"), &page(
             "<!doctype html>\n<html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\">\

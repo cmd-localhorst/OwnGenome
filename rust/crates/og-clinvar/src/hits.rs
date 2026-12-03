@@ -97,6 +97,9 @@ pub fn hits(mut input: impl BufRead, out: &mut impl Write) -> io::Result<()> {
         if line.last() == Some(&b'\n') {
             line.pop();
         }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
         if line.starts_with(b"##PGP_CALL_FLOOR=") {
             floor.read_line(&line);
         } else if !line.starts_with(b"#") {
@@ -133,6 +136,20 @@ mod tests {
         assert_eq!(
             r("c\t1\t.\tC\tT\t.\t.\tGENEINFO=A:1||:3\tGT:DP\t1/1:x"),
             "0\tc\t1\tC\tT\thom\tA,\t.\t.\t.\t.\t.\tno"
+        );
+    }
+
+    #[test]
+    fn crlf_vcf_preserves_last_format_field_for_low_confidence() {
+        let vcf = "##fileformat=VCFv4.2\r\n\
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\r\n\
+chr1\t10\t5\tC\tT\t.\tPASS\tGENEINFO=A:1;CLNSIG=Pathogenic;CLNREVSTAT=reviewed_by_expert_panel\tGT:GQ:DP\t0/1:40:4\r\n";
+        let mut out = Vec::new();
+        hits(vcf.as_bytes(), &mut out).unwrap();
+        let line = String::from_utf8(out).unwrap();
+        assert_eq!(
+            line.trim_end_matches('\n'),
+            "3\tchr1\t10\tC\tT\thet\tA\tPathogenic\treviewed by expert panel\t.\t4\t40\tyes"
         );
     }
 }

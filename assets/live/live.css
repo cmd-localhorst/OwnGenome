@@ -66,6 +66,7 @@ main[tabindex="-1"] { scroll-margin-top: 64px; }
 .crumbs #run-name, .crumbs .here { color: var(--ink); }
 .links { margin-left: auto; display: flex; gap: 18px; white-space: nowrap; font-size: 13px; color: var(--ink-3); align-items: center; }
 .links a { color: var(--ink-2); }
+.links [data-report-pending] { white-space: normal; }
 .search-slot + .links { margin-left: 0; }
 .logout { margin: 0 0 0 auto; }
 .logout button { padding: 7px 12px; }

@@ -4,9 +4,9 @@
 #     gVCF, male) with --tools prs, under an extra config whose
 #     docker.runOptions adds --cpu-shares 300 and a label and whose
 #     process.containerOptions adds another label. The images.config PRS
-#     writes for pgsc_calc must carry both after -u and --network none (and
-#     the sex mount), without a word of the outer --user root:root or
-#     -u $(id -u):$(id -g), and Docker's create
+#     writes for pgsc_calc must carry both after --network none and the sex
+#     mount, preserve the earlier user flags, and append the caller's user.
+#     Docker's create
 #     events must show pgsc_calc's own containers (its pgscatalog images)
 #     with both labels.
 #   - Nextflow, the same row stubbed under the docker profile alone: every
@@ -80,11 +80,16 @@ printf 'sample,vcf,vcf_index,gvcf,gvcf_index,sex\n%s,%s,%s,%s,%s,male\n' "$P" \
   "${D}/vcf/${P}.vcf.gz" "${D}/vcf/${P}.vcf.gz.tbi" "${D}/vcf/${P}.g.vcf.gz" "${D}/vcf/${P}.g.vcf.gz.tbi" > "$SHEET"
 # The outer flags: a low-priority share and a label each way. A user's
 # --user root:root, the common -u $(id -u):$(id -g) (the last -u, so the
-# outer tasks run as the caller) and --network none, as a config could
-# carry, must not reach pgsc_calc, not one word of them.
+# outer tasks run as the caller) are forwarded. PRS replaces the inherited
+# networking and appends the caller's user.
 cat > "${CASE_TMP}/outer.config" <<'NFCONF'
 docker.runOptions = '--user root:root -u $(id -u):$(id -g) --cpu-shares 300 --label pgp.runopts=e2e'
-process.containerOptions = '--network none --label pgp.containeropts=e2e'
+process {
+    containerOptions = '--network none --label pgp.containeropts=e2e'
+    withName: 'PRS' {
+        containerOptions = '--label pgp.containeropts=e2e'
+    }
+}
 NFCONF
 
 # Every container created during the run: image, then the two labels.
@@ -121,18 +126,19 @@ HASH=$(awk -F'\t' 'NR == 1 {for (i = 1; i <= NF; i++) c[$i] = i; next}
   { n = $c["name"]; sub(/ \(.*/, "", n); sub(/.*:/, "", n); if (n == "PRS") {print $c["hash"]; exit} }' "${TRACE:-/dev/null}" 2>/dev/null)
 CONFIG=$(find "$WORK/${HASH%%/*}" -maxdepth 2 -path "${WORK}/${HASH:-none}*/images.config" 2>/dev/null | head -n 1)
 echo "PRS task ${HASH:-none}: $(grep '^docker' "${CONFIG:-/dev/null}" 2>/dev/null)"
-# runopts_ok FILE: -u and --network none, the sex mount, then the outer flags
-# with their user and network flags dropped.
+# runopts_ok FILE: one network flag, the sex mount, forwarded options, and
+# the caller's final user flag.
 runopts_ok() {
-  grep -Eq "^docker\.runOptions = '-u [0-9]+:[0-9]+ --network none -v \"[^\"]+/sex:[^\"]+/sex:ro\" --cpu-shares 300 --label pgp\.runopts=e2e --label pgp\.containeropts=e2e'\$" "$1"
+  local old_users='--user root:root -u \$\(id -u\):\$\(id -g\)'
+  grep -Eq "^docker\.runOptions = '--network none -v \"[^\"]+/sex:[^\"]+/sex:ro\" ${old_users} --cpu-shares 300 --label pgp\.runopts=e2e --label pgp\.containeropts=e2e --user $(id -u):$(id -g)'\$" "$1"
 }
-check "pgsc_calc's docker.runOptions carries the outer flags after -u and --network none" runopts_ok "${CONFIG:-/dev/null}"
-sed "s/^docker\.runOptions = .*/docker.runOptions = '-u 1001:118 --network none -v \"\/w\/sex:\/w\/sex:ro\"'/" "${CONFIG:-/dev/null}" > "${CASE_TMP}/main.config"
-check "control: the line before this package (no outer flags) is refused" refused runopts_ok "${CASE_TMP}/main.config"
+check "pgsc_calc's docker.runOptions carries the outer flags and appends the caller" runopts_ok "${CONFIG:-/dev/null}"
+sed "s/^docker\.runOptions = .*/docker.runOptions = '--network none --user 1001:118'/" "${CONFIG:-/dev/null}" > "${CASE_TMP}/main.config"
+check "control: the line without outer flags is refused" refused runopts_ok "${CASE_TMP}/main.config"
 sed "s/'\$/ --user root:root'/" "${CONFIG:-/dev/null}" > "${CASE_TMP}/root.config"
-check "control: a line that keeps the outer --user root:root is refused" refused runopts_ok "${CASE_TMP}/root.config"
+check "control: a line with a later root override is refused" refused runopts_ok "${CASE_TMP}/root.config"
 sed "s/ --cpu-shares 300/ -g) --cpu-shares 300/" "${CONFIG:-/dev/null}" > "${CASE_TMP}/split.config"
-check "control: a line with a stray word of the outer -u \$(id -u):\$(id -g) is refused" refused runopts_ok "${CASE_TMP}/split.config"
+check "control: a line with a split user value is refused" refused runopts_ok "${CASE_TMP}/split.config"
 
 # Docker's view: pgsc_calc's containers got both labels.
 echo "containers created: $(wc -l < "$EVENTS" | tr -d ' '); events errors: $(head -c 300 "${CASE_TMP}/events.err")"

@@ -31,19 +31,6 @@ fn obj(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-/// The release of `HLA_DB_RELEASE`'s default in `scripts/lib/common.sh`.
-fn hla_release(ctx: &Ctx) -> Result<String, String> {
-    let text = read(&ctx.asset("scripts/lib/common.sh"))?;
-    text.lines()
-        .find_map(|l| {
-            let rest = l.trim().strip_prefix("HLA_DB_RELEASE=${HLA_DB_RELEASE:-")?;
-            let (release, _) = rest.split_once('}')?;
-            (!release.is_empty() && release.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
-                .then(|| release.to_owned())
-        })
-        .ok_or_else(|| "HLA_DB_RELEASE is not in scripts/lib/common.sh".to_owned())
-}
-
 /// The tag of an image line of `versions.env` (PHARMCAT_IMAGE -> 3.4.0).
 fn image_tag(ctx: &Ctx, var: &str) -> Result<String, String> {
     let image = versions_env(&ctx.repo, var)?;
@@ -118,7 +105,7 @@ pub fn pgx(ctx: &Ctx, _rng: &mut Rng) -> Result<(), String> {
         &ctx.genome_dir.join("t1k_idx/hlaidx/hla.dat"),
         &format!(
             "ID   HLA00001; standard; DNA; HUM; 3503 BP.\nDT   15/07/2025 (Rel. {}, Created)\n",
-            hla_release(ctx)?
+            versions_env(&ctx.repo, "HLA_DB_RELEASE")?
         ),
     )?;
 

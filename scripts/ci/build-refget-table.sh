@@ -31,7 +31,7 @@ PART=$(mktemp "${OUT}.XXXXXX")
 
 md5_of() { if command -v md5sum >/dev/null; then md5sum | cut -d' ' -f1; else md5 -q; fi; }
 
-curl -sfL --retry 3 "${BASE}/GCF_000001405.26_GRCh38_assembly_report.txt" -o "${WORK}/report.txt"
+curl -sfL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "${BASE}/GCF_000001405.26_GRCh38_assembly_report.txt" -o "${WORK}/report.txt"
 {
   echo "# assets/ownhealth/grch38_refget.tsv: the GA4GH refget identifier and MD5 of each GRCh38 chromosome."
   echo "# og facts writes VRS identifiers on these sequences. Written by scripts/ci/build-refget-table.sh from"
@@ -41,7 +41,7 @@ curl -sfL --retry 3 "${BASE}/GCF_000001405.26_GRCh38_assembly_report.txt" -o "${
   for c in ${CHROMS:-1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 X Y MT}; do
     if [ "$c" = MT ]; then url=${STRUCT}/non-nuclear/assembled_chromosomes/FASTA/chrMT.fna.gz; name=chrM
     else url=${STRUCT}/Primary_Assembly/assembled_chromosomes/FASTA/chr${c}.fna.gz; name=chr${c}; fi
-    curl -sfL --retry 3 "$url" -o "${WORK}/chr.fna.gz"
+    curl -sfL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "$url" -o "${WORK}/chr.fna.gz"
     gzip -dc "${WORK}/chr.fna.gz" | grep -v '^>' | tr -d '\n' | LC_ALL=C tr '[:lower:]' '[:upper:]' > "${WORK}/seq"
     acc=$(gzip -dc "${WORK}/chr.fna.gz" | sed -n '1s/^>\([^ ]*\).*/\1/p')
     len=$(awk -F'\t' -v a="$acc" '$7 == a {print $9}' "${WORK}/report.txt")

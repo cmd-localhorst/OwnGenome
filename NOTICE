@@ -93,6 +93,13 @@ tests/fixtures/consumer_export/sites.tsv.gz
     licence (assets/licences/23andme2vcf-LICENSE.txt); NCBI dbSNP b157, no
     restriction on use (tests/fixtures/consumer_export/README.md).
 
+tests/parity/inputs/str-catalog/STRchive-disease-loci-v2.28.0.hg38.expansionhunter.json.gz
+tests/parity/inputs/str-catalog/STRchive-loci-v2.28.0.json.gz
+    STRchive v2.28.0 release files (Hiatt et al. 2025,
+    https://github.com/dashnowlab/STRchive), under CC BY 4.0
+    (https://creativecommons.org/licenses/by/4.0/). The only change is gzip
+    compression; each file decompresses to the sha256 pinned in versions.env.
+
 tests/fixtures/pharmcat/report-3.2.0.json
 tests/fixtures/pharmcat/report-3.4.0.json
 tests/fixtures/pharmcat/pharmcat-docs-example.json

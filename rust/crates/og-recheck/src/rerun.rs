@@ -169,6 +169,7 @@ pub const SWITCHES: &[&str] = &[
     "NXF_WORK",
     "NXF_HOME",
     "NXF_OFFLINE",
+    "OWNGENOME_STALL_GRACE_SECONDS",
 ];
 
 /// The names of `meta switches` that are also in [`SWITCHES`].
@@ -424,7 +425,7 @@ pub fn rerun(
         ));
     };
     let switches = meta.get("switches").cloned().unwrap_or_default();
-    let Some(call) = parse_call(&cmd, &switches) else {
+    let Some(mut call) = parse_call(&cmd, &switches) else {
         return Ok(Rerun::Refused(
             2,
             "the command in logs/run_status.tsv is not a run-all.sh call as run-all.sh records it \
@@ -441,6 +442,24 @@ pub fn rerun(
                 call.dir
             ),
         ));
+    }
+    // A standalone CPSR run can change the preference after run-all.sh
+    // recorded this command. Replay uses the sample's current choice.
+    if let Some(enabled) = og_runlog::files::saved_secondary_findings(sample_dir)? {
+        let setting = if enabled { "true" } else { "false" };
+        call.env
+            .retain(|(name, _)| name != "CPSR_SECONDARY_FINDINGS");
+        call.env
+            .push(("CPSR_SECONDARY_FINDINGS".into(), setting.into()));
+        let mut value_next = false;
+        for arg in &mut call.args {
+            if value_next {
+                *arg = setting.into();
+            } else if arg.starts_with("--cpsr_secondary_findings=") {
+                *arg = format!("--cpsr_secondary_findings={setting}");
+            }
+            value_next = arg == "--cpsr_secondary_findings";
+        }
     }
     let started = now_utc();
     // After --refresh-clinvar the new file is installed, so it is rerun-ready.

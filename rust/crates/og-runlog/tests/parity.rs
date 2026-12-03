@@ -1,35 +1,30 @@
 //! `og run` against the Python it replaces, case by case, on the same
 //! files. The command lines of `bin/run_state.py`, `bin/run_headroom.py` and
-//! `bin/run_delta.py` are gone from the checkout, so their oracle is the
-//! last commit that had them ([`ORACLE`]), materialised once per test run
-//! with `git show` (fetched when a shallow checkout lacks it, as
-//! `scripts/ci/oracle-diff.sh` does). `og run eta` is held to the answers of
+//! `bin/run_delta.py` left the checkout at 630292bd; what they answered on
+//! each case (exit code, stdout, stderr and the files they wrote at `--out`)
+//! is frozen in `tests/rust/vectors/runlog.jsonl.gz`, recorded once from those
+//! tools themselves (see `tests/rust/vectors/README.md`). Paths in an answer
+//! are written as `{TMP:<name>}` (the folder [`tmp`] made for `<name>`) and
+//! `{REPO}`, and are put back from the case's own arguments.
+//! `og run eta` is held to the answers of
 //! `run_eta.estimate`, the module function the Python live server called,
 //! frozen in `tests/vectors/run_eta` from the last `bin/run_eta.py` before
 //! the module went with that server: the estimate and the step history it
 //! wrote, on the catalogue of that day (`steps.tsv` there), with the box's
 //! CPU count, which the history records, as `BOX_CPUS`.
-//! Outputs must agree byte for byte, except `generated_utc` (the clock), the
-//! disk numbers of `headroom` (free space moves between two calls) and the
-//! host memory line where Python can read the RAM and og cannot (not Linux).
+//! Outputs must agree byte for byte, except `generated_utc` (the clock), and
+//! the disk and host memory lines of `headroom`, which describe the machine
+//! the answers were recorded on.
+//! Case state-6 reads the live demo weblog and the catalogue its answer was
+//! recorded on, frozen in `tests/vectors/run_state_live`.
 //! `og run state` says its one sentence on stderr where the Python said it on
-//! stdout.
-//!
-//! The Python is `OG_PYTHON`, else `python3`; it must be 3.9 or newer. A
-//! missing Python, or an oracle that cannot be materialised, fails the test:
-//! a parity test that skips proves nothing.
+//! stdout. A case whose answer is missing fails: its input changed.
 
 use jiff::tz::TimeZone;
 use og_runlog::cli::{Env, run};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-/// The last commit with the Python command lines (`main()`) of the four
-/// `bin/run_*.py` tools.
-const ORACLE: &str = "630292bd1aef8cb94bbed604e8961a98facdb47d";
 
 const TZ: &str = "Europe/Madrid";
 /// 2026-01-03 12:00:00 UTC: after every fixture time.
@@ -47,6 +42,14 @@ fn steps() -> String {
         .join("assets/steps.tsv")
         .to_string_lossy()
         .into_owned()
+}
+
+fn tmp_prefix() -> String {
+    format!(
+        "{}/og-runlog-parity-{}-",
+        std::env::temp_dir().canonicalize().unwrap().display(),
+        std::process::id()
+    )
 }
 
 fn tmp(name: &str) -> PathBuf {
@@ -80,66 +83,79 @@ struct Out {
     stderr: String,
 }
 
-fn git(args: &[&str]) -> std::process::Output {
-    Command::new("git")
-        .arg("-C")
-        .arg(repo())
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("cannot run git: {e}"))
+/// `text` with each `{TMP:<name>}` that a path in `args` names written back
+/// as that folder, and `{REPO}` as the repository.
+fn denorm(text: &str, args: &[&str]) -> String {
+    let pre = tmp_prefix();
+    let mut out = text.to_owned();
+    for arg in args {
+        let mut rest = *arg;
+        while let Some(i) = rest.find(&pre) {
+            let tail = &rest[i + pre.len()..];
+            let end = tail
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .unwrap_or(tail.len());
+            let (name, _) = tail[..end].rsplit_once('-').unwrap();
+            out = out.replace(
+                &format!("{{TMP:{name}}}"),
+                &format!("{pre}{}", &tail[..end]),
+            );
+            rest = &tail[end..];
+        }
+    }
+    out.replace("{REPO}", &repo().display().to_string())
 }
 
-/// `bin/run_*.py` as they were at [`ORACLE`], beside today's
-/// `assets/steps.tsv` (their default catalogue), in a folder of its own.
-fn oracle_bin() -> &'static Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let have = git(&["cat-file", "-e", &format!("{ORACLE}^{{commit}}")]);
-        if !have.status.success() {
-            let f = git(&["fetch", "-q", "--depth=1", "origin", ORACLE]);
+/// What the Python tool `<tool>.py` of 630292bd answered on case `label`
+/// (run with `args`, in the zone [`TZ`]), with the files it wrote at its
+/// `--out` written again where `args` put them.
+fn py(label: &str, tool: &str, args: &[&str]) -> Out {
+    use pycompat::json::Value;
+    use std::collections::HashMap;
+    use std::io::BufRead;
+    static TABLE: std::sync::LazyLock<HashMap<String, Value>> = std::sync::LazyLock::new(|| {
+        let mut table = HashMap::new();
+        for line in og_io::open(repo().join("tests/rust/vectors/runlog.jsonl.gz"))
+            .unwrap()
+            .lines()
+        {
+            let line = line.unwrap();
+            let Value::Array(row) = pycompat::json::loads(&line).unwrap() else {
+                panic!("runlog: {line}");
+            };
+            let [Value::Str(label), answer]: [Value; 2] = row.try_into().unwrap() else {
+                panic!("runlog: {line}");
+            };
             assert!(
-                f.status.success(),
-                "commit {ORACLE} is not here and could not be fetched: {}",
-                String::from_utf8_lossy(&f.stderr)
+                table.insert(label, answer).is_none(),
+                "runlog: a label twice"
             );
         }
-        let root = tmp("oracle");
-        fs::create_dir_all(root.join("bin")).unwrap();
-        fs::create_dir_all(root.join("assets")).unwrap();
-        for tool in ["run_state", "run_eta", "run_headroom", "run_delta"] {
-            let o = git(&["show", &format!("{ORACLE}:bin/{tool}.py")]);
-            assert!(
-                o.status.success(),
-                "git show {ORACLE}:bin/{tool}.py: {}",
-                String::from_utf8_lossy(&o.stderr)
-            );
-            fs::write(root.join("bin").join(format!("{tool}.py")), o.stdout).unwrap();
-        }
-        fs::copy(
-            repo().join("assets/steps.tsv"),
-            root.join("assets/steps.tsv"),
-        )
-        .unwrap();
-        root.join("bin")
-    })
-}
-
-/// The Python tool `<tool>.py` of [`ORACLE`] with `args`, in the zone [`TZ`].
-fn py(tool: &str, args: &[&str]) -> Out {
-    let exe = std::env::var("OG_PYTHON").unwrap_or_else(|_| "python3".into());
-    let o = Command::new(&exe)
-        .arg(oracle_bin().join(format!("{tool}.py")))
-        .args(args)
-        .env("TZ", TZ)
-        .env_remove("PGP_BOX")
-        .env_remove("OWNGENOME_DISK_WARN_PERCENT")
-        .env_remove("OWNGENOME_MEM_WARN_PERCENT")
-        .output()
-        .unwrap_or_else(|e| panic!("cannot run the Python oracle {exe}: {e}; set OG_PYTHON"));
+        table
+    });
+    let Some(Value::Object(answer)) = TABLE.get(label) else {
+        panic!("no committed {tool}.py answer in runlog.jsonl.gz for {label:?}");
+    };
+    let text = |key: &str| match answer.get(key) {
+        Some(Value::Str(s)) => denorm(s, args),
+        other => panic!("{label}: {key} is {other:?}"),
+    };
+    let Some(Value::Int(code)) = answer.get("code") else {
+        panic!("{label}: no code");
+    };
+    let Some(Value::Object(files)) = answer.get("files") else {
+        panic!("{label}: no files");
+    };
+    for (path, content) in files {
+        let Value::Str(content) = content else {
+            panic!("{label}: {path} is not text");
+        };
+        fs::write(denorm(path, args), denorm(content, args)).unwrap();
+    }
     Out {
-        code: o.status.code().unwrap_or(-1),
-        stdout: String::from_utf8(o.stdout).unwrap(),
-        stderr: String::from_utf8(o.stderr).unwrap(),
+        code: i32::try_from(*code).unwrap(),
+        stdout: text("stdout"),
+        stderr: text("stderr"),
     }
 }
 
@@ -242,12 +258,16 @@ fn state_case(dir: &Path) -> (PathBuf, PathBuf) {
     (s, events)
 }
 
-fn state_parity(sample: &str, dir: &Path, extra: &[&str]) {
-    let st = steps();
+fn state_parity(label: &str, sample: &str, dir: &Path, extra: &[&str]) {
+    state_parity_on(label, sample, dir, extra, &steps());
+}
+
+/// [`state_parity`] on the catalogue `st`.
+fn state_parity_on(label: &str, sample: &str, dir: &Path, extra: &[&str], st: &str) {
     let py_out = dir.join("py.json");
     let og_out = dir.join("og.json");
     let d = dir.to_string_lossy().into_owned();
-    let mut base = vec!["--sample", sample, "--sample-dir", &d, "--steps", &st];
+    let mut base = vec!["--sample", sample, "--sample-dir", &d, "--steps", st];
     base.extend_from_slice(extra);
     let po = py_out.to_string_lossy().into_owned();
     let oo = og_out.to_string_lossy().into_owned();
@@ -256,7 +276,7 @@ fn state_parity(sample: &str, dir: &Path, extra: &[&str]) {
     let mut oa = vec!["state"];
     oa.extend(base);
     oa.extend(["--out", &oo]);
-    let (p, o) = (py("run_state", &pa), og(&oa));
+    let (p, o) = (py(label, "run_state", &pa), og(&oa));
     assert_eq!((p.code, o.code), (0, 0), "{}{}", p.stderr, o.stderr);
     // og writes the file and says so on stderr; the Python said it on
     // stdout. Same sentence, and nothing on og's stdout (docs/rust.md,
@@ -278,9 +298,14 @@ fn state_parity(sample: &str, dir: &Path, extra: &[&str]) {
 fn state_a_run_going() {
     let dir = tmp("state");
     let (s, events) = state_case(&dir);
-    state_parity("S1", &s, &["--events", &events.to_string_lossy()]);
+    state_parity(
+        "state-1",
+        "S1",
+        &s,
+        &["--events", &events.to_string_lossy()],
+    );
     // Without the messages, from the trace alone.
-    state_parity("S1", &s, &[]);
+    state_parity("state-2", "S1", &s, &[]);
 }
 
 #[test]
@@ -297,27 +322,34 @@ fn state_a_run_that_ended() {
     let mut rs = fs::read_to_string(s.join("logs/run_status.tsv")).unwrap();
     rs.push_str("meta\tfinished_utc\t2026-01-03 05:12:00 UTC\n");
     fs::write(s.join("logs/run_status.tsv"), rs).unwrap();
-    state_parity("S1", &s, &[]);
+    state_parity("state-3", "S1", &s, &[]);
     // A run with no run-all.sh file: the process table alone says it ended.
     fs::remove_file(s.join("logs/run_status.tsv")).unwrap();
-    state_parity("S1", &s, &[]);
+    state_parity("state-4", "S1", &s, &[]);
 }
 
 #[test]
 fn state_not_started_and_the_live_fixture() {
     let dir = tmp("state-empty");
     fs::create_dir_all(dir.join("S9")).unwrap();
-    state_parity("S9", &dir.join("S9"), &[]);
+    state_parity("state-5", "S9", &dir.join("S9"), &[]);
     let live = tmp("state-live");
     copy_dir(
         &repo().join("tests/fixtures/live/DEMO-001"),
         &live.join("DEMO-001"),
     );
-    let ev = repo().join("tests/fixtures/live/demo-001.weblog.jsonl");
-    state_parity(
+    // The weblog and the catalogue the answer was recorded on, frozen in
+    // tests/vectors/run_state_live: the live fixture and assets/steps.tsv
+    // change with the pipeline's processes (og dev demo-events writes the
+    // fixture from the catalogue).
+    let frozen = repo().join("rust/crates/og-runlog/tests/vectors/run_state_live");
+    let ev = frozen.join("demo-001.weblog.jsonl");
+    state_parity_on(
+        "state-6",
         "DEMO-001",
         &live.join("DEMO-001"),
         &["--events", &ev.to_string_lossy()],
+        &frozen.join("steps.tsv").to_string_lossy(),
     );
     let ops = tmp("state-ops");
     fs::create_dir_all(ops.join("OPS-001/logs")).unwrap();
@@ -328,6 +360,7 @@ fn state_not_started_and_the_live_fixture() {
     .unwrap();
     let ev = repo().join("tests/fixtures/live/ops/events.jsonl");
     state_parity(
+        "state-7",
         "OPS-001",
         &ops.join("OPS-001"),
         &["--events", &ev.to_string_lossy()],
@@ -473,17 +506,41 @@ fn eta_hours_left_of_a_run_going() {
 
 // ---- og run headroom ---------------------------------------------------
 
-/// Lines with the numbers of each disk line and, off Linux, the host
-/// memory line masked.
-fn mask_host(text: &str) -> String {
+/// Lines with the machine in them masked: each disk line's measure and its
+/// warning (how full and how big the disk is), and the host's memory size.
+/// The memory line keeps `max_memory`, and keeps its warning only for a
+/// `max_memory` of a terabyte or more, which is above any machine the
+/// answers were recorded on, when og measured this host below a terabyte
+/// (`small_host`, from [`small_host`]). Otherwise whether the warning shows
+/// depends on the machine.
+fn mask_host(text: &str, small_host: bool) -> String {
     text.lines()
         .map(|l| {
             if l.starts_with("disk ") {
-                l.chars()
-                    .map(|c| if c.is_ascii_digit() { '#' } else { c })
-                    .collect()
-            } else if l.starts_with("memory host:") && !cfg!(target_os = "linux") {
-                "memory host: MASKED".to_owned()
+                // `disk <folders>: <use and size> (<note>); WARN: ...`: keep
+                // the folders and the note, mask the rest.
+                let line = l
+                    .split_once("; WARN: at or above ")
+                    .map_or(l, |(line, _)| line);
+                let (folders, rest) = line.split_once(": ").unwrap_or((line, ""));
+                let note = rest.find(" (").map_or("", |i| &rest[i..]);
+                format!("{folders}: MASKED{note}")
+            } else if let Some(rest) = l.strip_prefix("memory host: ") {
+                // `memory host: <size>[, max_memory <size>][; WARN: ...]`.
+                let (head, warn) = rest
+                    .split_once("; WARN: ")
+                    .map_or((rest, None), |(h, w)| (h, Some(w)));
+                let max = head.split_once(", max_memory ").map(|x| x.1);
+                let mut out = "memory host: MASKED".to_owned();
+                if let Some(m) = max {
+                    out += ", max_memory ";
+                    out += m;
+                    if let Some(w) = warn.filter(|_| small_host && m.ends_with(" TB")) {
+                        out += "; WARN: ";
+                        out += w;
+                    }
+                }
+                out
             } else {
                 l.to_owned()
             }
@@ -492,17 +549,60 @@ fn mask_host(text: &str) -> String {
         .join("\n")
 }
 
-fn headroom_parity(args: &[&str]) {
+/// Whether og's headroom answer measured this host below a terabyte (its
+/// sizes go up to TB): only then is a `max_memory` of a terabyte or more
+/// sure to warn. og reads the host memory on Linux only and says `unknown`
+/// elsewhere, where it cannot warn; a host of a terabyte or more may hold
+/// the `max_memory` asked for.
+fn small_host(og_stdout: &str) -> bool {
+    og_stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("memory host: "))
+        .map(|r| r.split([',', ';']).next().unwrap_or(r))
+        .is_some_and(|h| h != "unknown" && !h.ends_with(" TB"))
+}
+
+#[test]
+fn the_terabyte_warning_is_compared_only_on_a_host_below_a_terabyte() {
+    assert!(small_host(
+        "memory host: 15.6 GB, max_memory 2.0 TB; WARN: x\n"
+    ));
+    assert!(small_host("disk /w: 1 GB\nmemory host: 512.0 GB\n"));
+    // A host of a terabyte or more, or one og cannot measure: not compared.
+    assert!(!small_host(
+        "memory host: 1.0 TB, max_memory 2.0 TB; WARN: x\n"
+    ));
+    assert!(!small_host("memory host: 2.0 TB, max_memory 1.5 TB\n"));
+    assert!(!small_host("memory host: unknown, max_memory 2.0 TB\n"));
+    assert!(!small_host("no memory line\n"));
+    // So the answer of a host with 2 TB, with no warning, matches the one
+    // recorded on a smaller machine, which warned.
+    let recorded =
+        "memory host: 15.6 GB, max_memory 2.0 TB; WARN: max_memory is above the host's memory";
+    let big = "memory host: 2.0 TB, max_memory 2.0 TB";
+    assert_eq!(
+        mask_host(recorded, small_host(big)),
+        mask_host(big, small_host(big))
+    );
+}
+
+fn headroom_parity(label: &str, args: &[&str]) -> String {
     let st = steps();
     let mut oa = vec!["headroom", "--steps", &st];
     oa.extend_from_slice(args);
-    let (p, o) = (py("run_headroom", args), og(&oa));
+    let (p, o) = (py(label, "run_headroom", args), og(&oa));
     assert_eq!(p.code, o.code, "{}{}", p.stderr, o.stderr);
     if p.code == 0 {
+        assert!(
+            !o.stdout.contains("memory host: unknown") || !cfg!(target_os = "linux"),
+            "og reads the host memory on Linux: {}",
+            o.stdout
+        );
+        let small = small_host(&o.stdout);
         same(
             "headroom lines",
-            &mask_host(&p.stdout),
-            &mask_host(&o.stdout),
+            &mask_host(&p.stdout, small),
+            &mask_host(&o.stdout, small),
         );
     } else {
         let last = |e: &str| {
@@ -514,6 +614,7 @@ fn headroom_parity(args: &[&str]) {
         };
         assert_eq!(last(&p.stderr), last(&o.stderr), "{}{}", p.stderr, o.stderr);
     }
+    o.stdout
 }
 
 #[test]
@@ -526,26 +627,51 @@ fn headroom_tasks_hosts_and_disks() {
             .into_owned(),
         fx.join("events.jsonl").to_string_lossy().into_owned(),
     );
-    headroom_parity(&["--trace", &tr, "--trace", &tr0]);
-    headroom_parity(&["--events", &ev, "--max-memory", "64.GB"]);
-    headroom_parity(&[
-        "--events",
-        &ev,
-        "--trace",
-        &tr,
-        "--mem-warn-percent",
-        "95",
-        "--max-memory",
-        "1 TB",
-    ]);
+    let _ = headroom_parity("headroom-1", &["--trace", &tr, "--trace", &tr0]);
+    let _ = headroom_parity("headroom-2", &["--events", &ev, "--max-memory", "64.GB"]);
+    let _ = headroom_parity(
+        "headroom-3",
+        &[
+            "--events",
+            &ev,
+            "--trace",
+            &tr,
+            "--mem-warn-percent",
+            "95",
+            "--max-memory",
+            "1 TB",
+        ],
+    );
     let d = tmp("headroom");
     let (w, r) = (
         d.join("work").to_string_lossy().into_owned(),
         d.join("not/yet").to_string_lossy().into_owned(),
     );
     fs::create_dir_all(&w).unwrap();
-    headroom_parity(&["--work-dir", &w, "--outdir", &r, "--disk-warn-percent", "1"]);
-    headroom_parity(&["--work-dir", &w, "--disk-warn-percent", "100"]);
+    // The warning masked above, on a disk at or above 1%. df rounds its
+    // capacity up, so 2% or more is surely at or above 1%.
+    let at1 = headroom_parity(
+        "headroom-4",
+        &["--work-dir", &w, "--outdir", &r, "--disk-warn-percent", "1"],
+    );
+    let df = std::process::Command::new("df")
+        .arg("-P")
+        .arg(&w)
+        .output()
+        .unwrap();
+    let used: u32 = String::from_utf8_lossy(&df.stdout)
+        .lines()
+        .nth(1)
+        .and_then(|l| l.split_whitespace().nth(4))
+        .and_then(|c| c.trim_end_matches('%').parse().ok())
+        .expect("df -P capacity");
+    if used >= 2 {
+        assert!(at1.contains("; WARN: at or above 1%\n"), "{at1}");
+    }
+    let _ = headroom_parity(
+        "headroom-5",
+        &["--work-dir", &w, "--disk-warn-percent", "100"],
+    );
     // The weblog metadata names the folders: a relative outdir is under
     // the launch folder.
     let ops = d.join("ops.jsonl");
@@ -562,11 +688,14 @@ fn headroom_tasks_hosts_and_disks() {
             ),
     )
     .unwrap();
-    headroom_parity(&["--events", &ops.to_string_lossy()]);
-    headroom_parity(&[]);
+    let _ = headroom_parity("headroom-6", &["--events", &ops.to_string_lossy()]);
+    let _ = headroom_parity("headroom-7", &[]);
     for bad in ["0", "101", "x", "nan"] {
-        headroom_parity(&["--disk-warn-percent", bad]);
-        headroom_parity(&["--mem-warn-percent", bad]);
+        let _ = headroom_parity(
+            &format!("headroom-disk-{bad}"),
+            &["--disk-warn-percent", bad],
+        );
+        let _ = headroom_parity(&format!("headroom-mem-{bad}"), &["--mem-warn-percent", bad]);
     }
 }
 
@@ -643,6 +772,7 @@ fn delta_every_kind_of_change() {
         prev.to_string_lossy().into_owned(),
     );
     delta_parity(
+        "delta-1",
         &d,
         &[
             "--sample",
@@ -657,6 +787,7 @@ fn delta_every_kind_of_change() {
     );
     // The same run again: no change. No previous run. An old re-check.
     delta_parity(
+        "delta-2",
         &d,
         &[
             "--sample",
@@ -672,6 +803,7 @@ fn delta_every_kind_of_change() {
     fs::copy(&cur, prev.join("summary.json")).unwrap();
     fs::copy(&man, prev.join("run_manifest.tsv")).unwrap();
     delta_parity(
+        "delta-3",
         &d,
         &[
             "--sample",
@@ -684,15 +816,20 @@ fn delta_every_kind_of_change() {
             &p,
         ],
     );
-    delta_parity(&d, &["--sample", "S1", "--summary", &c, "--manifest", &m]);
+    delta_parity(
+        "delta-4",
+        &d,
+        &["--sample", "S1", "--summary", &c, "--manifest", &m],
+    );
     fs::write(&man, "run\twritten_utc\t2026-01-04 10:00:00 UTC\n").unwrap();
-    delta_parity(&d, &["--sample", "S1", "--summary", &c]);
+    delta_parity("delta-5", &d, &["--sample", "S1", "--summary", &c]);
     // A summary that cannot be read exits 2.
     let bad = d.join("bad.json");
     fs::write(&bad, "{").unwrap();
     let out = d.join("x").to_string_lossy().into_owned();
     let (pb, ob) = (
         py(
+            "delta-unreadable",
             "run_delta",
             &[
                 "--sample",
@@ -721,7 +858,7 @@ fn delta_every_kind_of_change() {
     );
 }
 
-fn delta_parity(d: &Path, args: &[&str]) {
+fn delta_parity(label: &str, d: &Path, args: &[&str]) {
     let (po, oo) = (
         d.join("py_delta").to_string_lossy().into_owned(),
         d.join("og_delta").to_string_lossy().into_owned(),
@@ -731,7 +868,7 @@ fn delta_parity(d: &Path, args: &[&str]) {
     let mut oa = vec!["delta"];
     oa.extend_from_slice(args);
     oa.extend(["--out", &oo]);
-    let (p, o) = (py("run_delta", &pa), og(&oa));
+    let (p, o) = (py(label, "run_delta", &pa), og(&oa));
     assert_eq!((p.code, o.code), (0, 0), "{}{}", p.stderr, o.stderr);
     // og words a reason that names inputs as a guess; the oracle states
     // it as a fact. Map og's wording back so the rest stays byte for byte.
@@ -747,32 +884,26 @@ fn delta_parity(d: &Path, args: &[&str]) {
 }
 
 /// The history lock is the one `run_eta.py` and `flock(1)` take: while
-/// another process holds `<history>.lock`, og waits for it.
+/// another open file holds `<history>.lock`, og waits for it.
 #[test]
 fn eta_waits_for_the_history_lock() {
-    use std::io::{BufRead, BufReader};
     let d = eta_outdir("eta-lock");
     let lock = d.join("pipeline_info/step_history/held.tsv.lock");
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
-    let exe = std::env::var("OG_PYTHON").unwrap_or_else(|_| "python3".into());
-    let mut holder = Command::new(&exe)
-        .args([
-            "-c",
-            "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(1.5)",
-        ])
-        .arg(&lock)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
+    let held = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(&lock)
         .unwrap();
-    let mut line = String::new();
-    BufReader::new(holder.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert_eq!(line, "held\n");
+    held.lock().unwrap();
     let t = std::time::Instant::now();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        held.unlock().unwrap();
+    });
     let o = og_eta(&d, None, 8, "held");
     let waited = t.elapsed();
-    holder.wait().unwrap();
+    holder.join().unwrap();
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert!(
         waited >= std::time::Duration::from_millis(1000),

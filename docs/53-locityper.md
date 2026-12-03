@@ -65,7 +65,7 @@ With `run-all.sh`: `TOOLS=...,locityper`. It is opt-in, so a run lists step 53 o
 
 ## How the table is made
 
-`og locityper report` reads `gt/loci/<locus>/res.json.gz` and writes one row per locus. A locus Locityper did not finish reads "not called", with Locityper's exit code when it stopped.
+`og locityper report` reads `gt/loci/<locus>/res.json.gz` and writes one row per locus. A locus Locityper did not finish reads "not called", with Locityper's exit code when it stopped. The Nextflow `LOCITYPER` task requests 32 GiB on its first attempt. If it exits with 137 or 143, Nextflow doubles the memory for one retry, up to `--max_memory`. The standalone script gives the container 24 GiB by default. Set `LOCITYPER_MEM` in GiB to change the limit. It writes the exit code to the table if Locityper stops.
 
 The filter is the one the authors used for their HLA and KIR benchmark (Zenodo 15879519, README): a call passes with no Locityper warning, a weighted distance of 30 or less, and fewer than 1000 or fewer than 20% unexplained reads. A call whose result gives no read counts fails it, and its `total_reads` and `unexplained_reads` read `.`. The weighted distance is the edit distance from the call to the other likely genotypes, weighted by their probability: a high value means the reads fit very different genotypes about as well.
 
@@ -109,6 +109,7 @@ The fixture's three loci took about 5 minutes to build and 8 minutes to augment 
 - A second opinion, not a diagnosis, and not used by PharmCAT or any other step.
 - A fail does not make the primary call wrong, and a pass does not make it right: look at both and at the reads.
 - The panel is 232 people. A haplotype not in it can only be called as its nearest panel haplotype.
+- When Locityper is killed (exit 137, as for memory, or 143), `scripts/53-locityper.sh` still writes the table, with the loci it did not finish as "not called", and then exits with that code and an `ERROR` line, so you, or a script that runs it, see the step fail. After an exit 137, run it again with a higher `LOCITYPER_MEM` (in GiB, at most what the container engine has). `run-all.sh` does not run this script: it runs step 53 as the Nextflow `LOCITYPER` task, which retries such a kill once with twice the memory, up to `--max_memory`.
 
 ## Sources
 

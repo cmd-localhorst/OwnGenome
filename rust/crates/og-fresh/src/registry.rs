@@ -16,7 +16,7 @@ pub struct Image {
 }
 
 /// `quay.io/biocontainers/x:1--h_0` is (quay.io, biocontainers/x,
-/// 1--h_0); `python:3.11.17@sha256:ab` is (docker.io, library/python,
+/// 1--h_0); `python:3.11.17@sha256:ab` is an image on Docker Hub with a repository,
 /// 3.11.17, sha256:ab): a tag pinned to a digest keeps its tag; `a/b@sha256:ab`
 /// has no tag; a reference with neither is `latest`.
 pub fn split_image(image: &str) -> Image {

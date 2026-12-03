@@ -43,7 +43,7 @@ Not all ClinVar classifications are equally reliable. Each entry has a **review 
 - The `CLNSIG` field confirms the classification
 
 **What to expect:**
-- 0-10 pathogenic/likely pathogenic hits is typical for a 30X WGS
+- A handful of pathogenic/likely pathogenic hits is typical for a 30X WGS. This is a rough guide, not a measured range: the count depends on your ancestry, the ClinVar release, read depth and the caller, and step 6 counts records of every review status. Read each hit, not the count
 - Most pathogenic hits are **carrier status** (heterozygous) for recessive conditions — you carry one copy but aren't affected
 - A heterozygous pathogenic variant in a recessive gene (like GJB2 for hearing loss) means you're a **carrier**, not affected
 - A homozygous pathogenic variant, or a heterozygous variant in a dominant gene, needs attention
@@ -53,7 +53,11 @@ Not all ClinVar classifications are equally reliable. Each entry has a **review 
 - **Two** pathogenic variants in the same recessive gene (one from each parent)
 - Any variant in cancer predisposition genes (BRCA1, BRCA2, MLH1, MSH2, etc.)
 
-**When "no hit" means less:** no hit in a gene says nothing when the reads could not see the gene. The Quality chapter lists the hard-to-read genes this genome did not read ([step 16b](../16b-mosdepth.md#gene-callability)). A gene can be on that list even when most of it was read: one of its coding exons had fewer than 90% of its bases at 10 reads of mapping quality 20. The text and HTML reports list it with the other genes not read, with the share of its whole body. `summary.json` marks it `exon not read` and names that exon (`worst_exon`, as `GENE:exonN`). A pathogenic variant in that exon could be missed, so a ClinVar screen with no hit there is not a clean result for that gene.
+**When "no hit" means less:** no hit in a gene says nothing when the reads could not see the gene. The Quality chapter lists the hard-to-read genes this genome did not read ([step 16b](../16b-mosdepth.md#gene-callability)). A gene can be on that list even when most of it was read: one of its coding exons had fewer than 90% of its bases at 10 reads of mapping quality 20. The text and HTML reports list it with the other genes not read and name that exon with its own share, as in `GENE (95.0%; exon GENE:exon3 not read, 41.0%)`. `summary.json` marks it `exon not read` and names that exon (`worst_exon`, as `GENE:exonN`). Each share prints at one decimal, so a gene at 89.88% reads 89.9%, never the 90% a gene needs; the share counts every base of the gene, introns included, and the card says whether this run checked the exons. A gene that a step of its own calls (Parascopy, pypgx, the copy-number engine) is listed apart; when that step gave no result in this run, the report says so (`owner step 35 not run`) and counts it, so the gene does not read as answered. A pathogenic variant in that exon could be missed, so a ClinVar screen with no hit there is not a clean result for that gene.
+
+### Conflicting records to review
+
+ClinVar calls a record conflicting when labs disagree about it. When at least one lab calls it pathogenic or likely pathogenic, step 6 lists the ones you carry in their own table ([step 6](../06-clinvar-screen.md#conflicting-records-some-labs-call-pathogenic)). Both reports and the live page show them under "Conflicting classifications with a P/LP submission: review, not counted": the gene, the variant, the genotype, how many labs gave each class (for example `Pathogenic(2), Uncertain_significance(1)`), the stars, the condition and the call quality. They are not in the P/LP count, the stars, the secondary findings, the carrier list or the couple screen, and the live page makes no finding of them. Take each one to a clinician or a genetic counsellor. When setup did not build the subset, the list reads `not checked: run setup.sh --refresh clinvar`, never 0.
 
 
 ---

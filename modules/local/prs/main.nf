@@ -156,7 +156,7 @@ process PRS {
     // input_kind: gvcf when vcf is PRS_SCORE_SITES' output, vcf for the
     // sample's variants-only VCF. scores: PRS_PREPARE's, of the sample's set.
     tuple val(meta), path(vcf, stageAs: 'target/*'), val(input_kind), path(scores, stageAs: 'pgs')
-    path(panel)          // [] without an ancestry panel
+    path(panel, stageAs: 'ancestry-panel.tar.zst')  // [] without an ancestry panel
 
     output:
     tuple val(meta), path("pgsc_calc"), val(input_kind), emit: results
@@ -170,7 +170,7 @@ process PRS {
     // Absolute: the task runs in its own work folder, where a relative
     // --pgsc_calc would name nothing.
     def pipeline = params.pgsc_calc ? "${file(params.pgsc_calc).toAbsolutePath()}/main.nf" : 'pgsc_calc-src/main.nf'
-    def ancestry = panel ? "--run_ancestry \$(readlink -f ${panel})" : ''
+    def ancestry = panel ? '--run_ancestry "$(readlink -f -- ancestry-panel.tar.zst)"' : ''
     // PRS_PREPARE kept the strand-ambiguous rows of the scores that passed
     // its strand check; pgsc_calc keeps them too. WGS only, as step 25: the
     // genotypes must come from the sample's gVCF.
@@ -189,19 +189,11 @@ process PRS {
     // docker.runOptions (a process reads the run's config only through
     // nextflow.Global) and this process's containerOptions (the
     // process.containerOptions of docs/hardware-requirements.md's shared-host
-    // config). The task script drops their user and network flags. Quoted for
-    // the shell.
-    // >>> user flag (tests/test_prs_runopts.sh applies this pattern)
-    // Each user flag goes here first, with its whole value: -u VALUE, -uVALUE,
-    // -u=VALUE, --user VALUE or --user=VALUE, where VALUE is a run of plain
-    // characters, quoted strings, and $(...) or `...` substitutions, which
-    // can hold spaces. The task script splits the options into words, so it
-    // would drop only the first word of such a value: a config's
-    // -u $(id -u):$(id -g) handed pgsc_calc a stray -g).
-    def user_flag = '(?<!\\S)(?:-u(?:=|\\s+)?|--user(?:=|\\s+))(?:\\$\\((?:[^()]|\\([^()]*\\))*\\)|`[^`]*`|\\x22[^\\x22]*\\x22|\\x27[^\\x27]*\\x27|\\$(?!\\()|[^\\s\\x22\\x27`$])+(?!\\S)'
-    // <<< user flag
+    // config). The task rejects network settings before passing these to pgsc_calc.
     def outer_docker = [(nextflow.Global.session?.config?.docker as Map)?.runOptions, task.containerOptions]
-        .findAll { o -> o }.join(' ').replaceAll(user_flag, ' ').replace("'", "'\\''")
+        .findAll { o -> o }.join(' ').replace("'", "'\\''")
+    // An entry workflow outside this checkout can import PRS without its bin on PATH.
+    def docker_options_check = "${moduleDir}/../../../bin/docker_run_options".replace("'", "'\\''")
     // The sex for pgsc_calc's plink2 (--update-sex: the VCF's sample name, 1
     // male or 2 female), added to the ext.args its conf/modules.config gives
     // PLINK2_VCF at this release; the folder is mounted into its containers.
@@ -244,36 +236,36 @@ process PRS {
     # inside pgsc_calc, which would repeat the same limit: a memory kill
     # ends pgsc_calc, and this task's retry doubles the memory. Not
     # maxRetries = 0: Nextflow reads 0 as its default, one retry.
-    FORMAT_LINE="    withName: 'FORMAT_SCOREFILES' { cpus = 1; memory = '${task.memory.toGiga()}.GB'; errorStrategy = 'finish' }"
-    printf '%s\\n' 'process {' ${labels} "\$SEX_LINE" "\$FORMAT_LINE" '}' > images.config
+    # 'terminate', never 'finish', for every task of pgsc_calc (its own
+    # default is 'finish' for an exit it does not retry): with 'finish'
+    # Nextflow waits for the pending tasks, and in pgsc_calc's ancestry
+    # branch one that ends minutes later leaves a dataflow operator that
+    # never ends, so pgsc_calc never exits and this task never ends.
+    # 'terminate' kills the pending tasks and exits at once
+    # (tests/e2e/t3-run-fixes-2-1-prs-kill-ends.sh). The generic line covers
+    # the tasks that take pgsc_calc's default. A process that sets
+    # errorStrategy itself (MATCH_VARIANTS and PLINK2_SCORE set 'finish' at
+    # v2.3.0) outranks it, so OWN_LINE names those in a withName line,
+    # found in the pgsc_calc copy this task runs.
+    ${offline}
+    # >>> own errorStrategy (tests/test_pgsc_error_strategy.sh runs this block)
+    OWN_LINE=\$(bash '${moduleDir}/pgsc_error_override.sh' "\$(dirname '${pipeline}')")
+    # <<< own errorStrategy
+    ERROR_LINE="    errorStrategy = { task.exitStatus in ((130..145) + 104) ? 'retry' : 'terminate' }"
+    FORMAT_LINE="    withName: 'FORMAT_SCOREFILES' { cpus = 1; memory = '${task.memory.toGiga()}.GB'; errorStrategy = 'terminate' }"
+    printf '%s\\n' 'process {' "\$ERROR_LINE" ${labels} "\$SEX_LINE" "\$FORMAT_LINE" "\$OWN_LINE" '}' > images.config
     OUTER_DOCKER='${outer_docker}'
+    DOCKER_OPTIONS_CHECK='${docker_options_check}'
     # >>> outer docker flags (tests/test_prs_runopts.sh runs this block)
-    # pgsc_calc's containers run as this user, with no network and the sex
-    # folder mounted, then with every other flag of the outer run's: its
-    # user (-u, --user) and network (--net, --network) flags are dropped, so
-    # the ones here stay. A quote or a backslash is escaped for the config's
-    # quoted string.
-    outer_flags() {
-        local o skip=false out=''
-        local -a w=()
-        read -r -a w <<< "\$1"
-        for o in \${w[@]+"\${w[@]}"}; do
-            if \$skip; then skip=false; continue; fi
-            case "\$o" in
-                -u|--user|--net|--network) skip=true ;;
-                -u?*|--user=*|--net=*|--network=*) ;;
-                *) out="\$out \$o" ;;
-            esac
-        done
-        printf '%s' "\${out# }"
-    }
-    EXTRA=\$(outer_flags "\$OUTER_DOCKER")
+    "\$DOCKER_OPTIONS_CHECK" prs "\$OUTER_DOCKER"
+    # Preserve the option source in the nested config's single-quoted string.
+    EXTRA=\$OUTER_DOCKER
     EXTRA=\${EXTRA//\\\\/\\\\\\\\}
     EXTRA=\${EXTRA//\\'/\\\\\\'}
-    printf "docker.runOptions = '%s'\\n" "-u \$(id -u):\$(id -g) --network none\$MOUNT\${EXTRA:+ \$EXTRA}" >> images.config
+    EXTRA=\${EXTRA//\$'\\n'/\\\\n}
+    printf "docker.runOptions = '%s'\\n" "--network none\$MOUNT\${EXTRA:+ \$EXTRA} --user \$(id -u):\$(id -g)" >> images.config
     # <<< outer docker flags
     cat images.config
-    ${offline}
     rc=0
     mkdir -p pgsc_calc
     if [ "\$(gzip -dc "\$VCF" | grep -vc '^#' || true)" -eq 0 ]; then

@@ -14,7 +14,7 @@
 #      request a proxy forwarded (403);
 #   5. it logs each request on stderr and closes each connection;
 #   6. a reversed locus stops it with exit 2 before it serves;
-#   7. it needs no python3: every run has a python3 that fails first on PATH.
+#   7. the viewer runs with a failing interpreter first on PATH.
 # Needs curl and the network once (igv.js). Without og the test is skipped
 # with a note; with OG_REQUIRED set, the skip is a failure.
 set -euo pipefail
@@ -50,10 +50,11 @@ printf 'chr1\t3000\t6\t60\t61\n' > "${G}/reference/synthetic.fasta.fai"
 : > "${G}/S/sv_merged/S_sv_consensus.vcf.gz"
 PORT=$((20000 + RANDOM % 20000))
 
-# A python3 that fails, first on PATH: the viewer must not need one.
+# Give the viewer a failing interpreter first on PATH.
 NOPY="${WORK}/nopy"
 mkdir -p "$NOPY"
-printf '#!/bin/sh\necho "python3 was called: $*" >&2\nexit 127\n' > "${NOPY}/python3"
+NOPY_STUB='#!/bin/sh\necho "python3 was called: $*" >&2\nexit 127\n'
+printf '%b' "$NOPY_STUB" > "${NOPY}/python3"
 chmod 755 "${NOPY}/python3"
 
 view() {

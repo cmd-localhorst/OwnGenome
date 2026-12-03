@@ -35,9 +35,9 @@
 #      The E2E workflow sets OG_ARCHES=x86_64 and OG_DARWIN_ARCHES= for the
 #      one binary its runners run; a release and Guard build all four.
 #
-# The source stamp hashes two git object IDs: rust/'s tree as it is on
-# disk and the blob of assets/imprinted_regions.tsv. The latter is embedded
-# at compile time, so an edit to it must also make a binary stale. The
+# The source stamp hashes rust/'s tree as it is on disk and the blobs of
+# the embedded assets (EMBEDDED_ASSETS). They are embedded at compile time,
+# so an edit to any of them must also make a binary stale. The
 # legacy tree-hash verb and og-tree-hash:<hash>; stamp keep their format.
 # Checks read the stamp without executing a binary for another platform.
 set -euo pipefail
@@ -90,20 +90,28 @@ rust_tree_hash() {
   [ "$rc" -eq 0 ] || return 1
 }
 
-# Hash the two source object IDs without writing to the checkout's object
+# Embedded assets compiled into og via include_str!: every file here must be
+# bind-mounted into OG_BUILDER and hashed into the source stamp.
+EMBEDDED_ASSETS=(
+  assets/imprinted_regions.tsv
+  assets/acmg_sf.tsv
+  assets/cpsr_acmg_primary.txt
+)
+
+# Hash the source object IDs without writing to the checkout's object
 # store. Both committed and uncommitted table edits change the stamp.
-source_hash() { printf '%s\n%s\n' "$1" "$2" | git -C "$ROOT" hash-object --stdin; }
+source_hash() { printf '%s\n' "$@" | git -C "$ROOT" hash-object --stdin; }
 tree_hash() {
-  local rust asset
+  local rust assets
   rust=$(rust_tree_hash) || return $?
-  asset=$(git -C "$ROOT" hash-object -- assets/imprinted_regions.tsv) || return 1
-  source_hash "$rust" "$asset"
+  assets=$(git -C "$ROOT" hash-object -- "${EMBEDDED_ASSETS[@]}") || return 1
+  source_hash "$rust" "$assets"
 }
 committed_hash() {
-  local rust asset
+  local rust assets
   rust=$(git -C "$ROOT" rev-parse HEAD:rust) || return 1
-  asset=$(git -C "$ROOT" rev-parse HEAD:assets/imprinted_regions.tsv) || return 1
-  source_hash "$rust" "$asset"
+  assets=$(git -C "$ROOT" rev-parse "${EMBEDDED_ASSETS[@]/#/HEAD:}") || return 1
+  source_hash "$rust" "$assets"
 }
 
 # embedded FILE: the hash stamped into a binary, or "unknown".
@@ -210,11 +218,15 @@ build() {
   # Two cargo runs, because the feature set is per run: Linux with BAM (the
   # default features), macOS without it (zig links against the image's
   # macOS SDK).
+  local asset_mounts=()
+  for a in "${EMBEDDED_ASSETS[@]}"; do
+    asset_mounts+=(-v "${ROOT}/${a}:/${a}:ro")
+  done
   zigbuild() {
     "$ENGINE" run --rm --user "$(id -u):$(id -g)" \
       -e HOME=/cache/home -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target -e OG_TREE_HASH="$hash" \
       -v "${ROOT}/rust:/src:ro" \
-      -v "${ROOT}/assets/imprinted_regions.tsv:/assets/imprinted_regions.tsv:ro" -v "${cache}:/cache" -w /src "$OG_BUILDER" \
+      "${asset_mounts[@]}" -v "${cache}:/cache" -w /src "$OG_BUILDER" \
       cargo zigbuild --release --locked -p og "$@"
   }
   zigbuild "${targets[@]}" || return
@@ -321,9 +333,21 @@ install() {
   build
 }
 
+# These references are read at runtime. Keep the binary build independent
+# of the files' contents, while requiring a complete release checkout.
+require_runtime_assets() {
+  local asset
+  for asset in assets/par_grch38.bed bin/cn_loci.tsv; do
+    if [ ! -r "${ROOT}/${asset}" ] || [ ! -s "${ROOT}/${asset}" ]; then
+      echo "ERROR: required runtime asset ${asset} is missing, empty or unreadable. Restore it from this release's checkout before building or installing og." >&2
+      return 1
+    fi
+  done
+}
+
 case "${1:-}" in
-  install) install ;;
-  build) build ;;
+  install) require_runtime_assets && install ;;
+  build) require_runtime_assets && build ;;
   check) shift; check "$@" ;;
   tree-hash) tree_hash ;;
   built) built ;;

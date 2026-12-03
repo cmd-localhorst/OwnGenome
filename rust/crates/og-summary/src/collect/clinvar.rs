@@ -12,7 +12,7 @@
 
 use super::text::{self, ReadError, digits, format_map, gt_of, info_map, py_max};
 use indexmap::IndexMap;
-use og_clinvar::{ReviewStatus, combined_note, half_call, zygosity};
+use og_clinvar::{ReviewStatus, combined_note, zygosity};
 use pycompat::json::Value;
 use std::collections::HashMap;
 
@@ -82,6 +82,21 @@ pub struct HitsVcf {
 
 impl HitsVcf {
     pub fn read(path: String, rel: String) -> HitsVcf {
+        let mut rows = text::EvidenceRows::default();
+        let mut hits = Self::read_with_rows(path, rel, &mut rows);
+        if hits.read.is_ok()
+            && let Some(reason) = rows.diagnostic()
+        {
+            hits.read = Err(format!("{}: {reason}", crate::basename(&hits.path)));
+        }
+        hits
+    }
+
+    pub(super) fn read_with_rows(
+        path: String,
+        rel: String,
+        rows: &mut text::EvidenceRows,
+    ) -> HitsVcf {
         let mut floor = Floor::default();
         let mut header = true;
         let mut recs: Vec<Vec<String>> = Vec::new();
@@ -90,8 +105,11 @@ impl HitsVcf {
             if header && l.starts_with("##PGP_CALL_FLOOR=") {
                 floor_values(l, false, &mut floor);
             }
-            if !l.starts_with('#') {
-                recs.push(l.split('\t').map(str::to_owned).collect());
+            if !l.starts_with('#')
+                && !l.is_empty()
+                && let Some(fields) = rows.row(text::vcf_fields(l))
+            {
+                recs.push(fields.into_iter().map(str::to_owned).collect());
             }
         })
         .map(|()| (floor, recs))
@@ -219,6 +237,9 @@ impl Hit {
     /// `clinvar_row`: an error is the collector's note (a POS that is no
     /// integer).
     pub fn parse(r: &[String], floor: Floor) -> Result<Hit, String> {
+        if r.len() < 8 {
+            return Err("a ClinVar hit has fewer than eight VCF fields".into());
+        }
         let info = if r.len() > 7 {
             info_map(&r[7])
         } else {
@@ -340,38 +361,6 @@ impl Hit {
             put(&mut m, "cdna", c.clone());
         }
         Value::Object(m)
-    }
-}
-
-/// A hit's genotype as the carrier list words it.
-pub fn carrier_genotype(gt: &str, hit: &Hit) -> String {
-    if half_call(gt.as_bytes()) {
-        hit.genotype.clone()
-    } else {
-        let (copies, ploidy) = allele_copies(gt);
-        zygosity_word(copies, ploidy).to_owned()
-    }
-}
-
-/// `(alt copies, ploidy)` of a GT: a missing allele is a copy not called,
-/// not a missing copy, so the half of a split call is never hemizygous.
-pub fn allele_copies(gt: &str) -> (usize, usize) {
-    let a: Vec<&str> = gt.split(['/', '|']).filter(|x| !x.is_empty()).collect();
-    (
-        a.iter().filter(|x| !matches!(**x, "0" | ".")).count(),
-        a.len(),
-    )
-}
-
-pub fn zygosity_word(copies: usize, ploidy: usize) -> &'static str {
-    if copies == 0 {
-        "unknown"
-    } else if ploidy == 1 {
-        "hemizygous"
-    } else if copies >= 2 {
-        "hom"
-    } else {
-        "het"
     }
 }
 
@@ -516,13 +505,16 @@ fn cdna_scan(path: &str) -> Result<Value, String> {
 }
 
 /// `clinvar_deep_intronic`: one row per always-report site.
-fn deep_intronic(path: &str) -> Result<Value, String> {
+fn deep_intronic(path: &str, hide: bool) -> Result<Value, String> {
     let rows = text::rows(path).map_err(|e| match e {
         ReadError::Os(_) => e.unreadable(path),
         ReadError::Other(n) => n,
     })?;
     let mut out = Vec::new();
     for r in &rows {
+        if hide && text::cell(r, "gene").is_some_and(crate::secondary_findings::hides) {
+            continue;
+        }
         let Some(pos) = digits(text::cell(r, "pos")) else {
             continue;
         };
@@ -553,7 +545,7 @@ fn deep_intronic(path: &str) -> Result<Value, String> {
 /// that some labs call pathogenic. A first line `# not checked: ...` (no
 /// subset was installed) gives `checked` false with that note and a null
 /// count, so it never reads as zero records.
-fn conflicting(path: &str) -> Result<Value, String> {
+fn conflicting(path: &str, hide: bool) -> Result<Value, String> {
     let lines = text::lines(path).map_err(|e| e.unreadable(path))?;
     let note = lines
         .first()
@@ -567,6 +559,9 @@ fn conflicting(path: &str) -> Result<Value, String> {
     let mut rows = Vec::new();
     for r in pycompat::csv::DictReader::new(body, '\t', pycompat::csv::Quoting::Minimal) {
         let r = r.map_err(|e| format!("{}: {e}", e.exception()))?;
+        if hide && text::cell(&r, "gene").is_some_and(crate::secondary_findings::hides) {
+            continue;
+        }
         let Some(pos) = digits(text::cell(&r, "pos")) else {
             continue;
         };
@@ -637,7 +632,7 @@ mod conflicting_tests {
                 "{HEAD}chr22\t100\tC\tT\thet\tNF2\t9900101\t1\tcriteria provided, conflicting classifications\tPathogenic(2), Uncertain_significance(1)\t2\tNeurofibromatosis, type 2\tMONDO:MONDO:0007039,OMIM:101000\t30\t20\tyes\n"
             ),
         );
-        let Value::Object(v) = conflicting(&p).unwrap() else {
+        let Value::Object(v) = conflicting(&p, false).unwrap() else {
             panic!("not an object")
         };
         assert_eq!(v["checked"], Value::Bool(true));
@@ -665,7 +660,7 @@ mod conflicting_tests {
         );
         assert_eq!(r["low_confidence"], Value::Bool(true));
         let p = write("empty.tsv", HEAD);
-        let Value::Object(v) = conflicting(&p).unwrap() else {
+        let Value::Object(v) = conflicting(&p, false).unwrap() else {
             panic!("not an object")
         };
         assert_eq!(v["count"], Value::Int(0));
@@ -677,7 +672,7 @@ mod conflicting_tests {
             "skip.tsv",
             &format!("# not checked: run setup.sh --refresh clinvar\n{HEAD}"),
         );
-        let Value::Object(v) = conflicting(&p).unwrap() else {
+        let Value::Object(v) = conflicting(&p, false).unwrap() else {
             panic!("not an object")
         };
         assert_eq!(v["checked"], Value::Bool(false));
@@ -860,12 +855,22 @@ impl ClinVar {
         side: &dyn Fn(&str) -> Option<(String, String)>,
         s: &str,
     ) -> Result<ClinVar, String> {
+        Self::read_with_visibility(hits, dir, side, s, false)
+    }
+
+    pub(super) fn read_with_visibility(
+        hits: &HitsVcf,
+        dir: &str,
+        side: &dyn Fn(&str) -> Option<(String, String)>,
+        s: &str,
+        hide: bool,
+    ) -> Result<ClinVar, String> {
         let (floor, recs) = match &hits.read {
             Ok((f, r)) => (*f, r),
             Err(e) => return Err(e.clone()),
         };
         let mut rows = Vec::new();
-        for r in recs.iter().filter(|r| r.len() >= 8) {
+        for r in recs {
             rows.push(Hit::parse(r, floor)?);
         }
         rows.sort_by(|a, b| {
@@ -893,11 +898,11 @@ impl ClinVar {
             None => None,
         };
         let deep_intronic = match side(&format!("clinvar/{s}_clinvar_deep_intronic.tsv")) {
-            Some((p, _)) => Some(deep_intronic(&p)?),
+            Some((p, _)) => Some(deep_intronic(&p, hide)?),
             None => None,
         };
         let conflicting = match side(&format!("clinvar/{s}_clinvar_conflicting.tsv")) {
-            Some((p, _)) => Some(conflicting(&p)?),
+            Some((p, _)) => Some(conflicting(&p, hide)?),
             None => None,
         };
         Ok(ClinVar {
@@ -1025,17 +1030,6 @@ mod tests {
         let mut f = Floor::default();
         floor_values("##PGP_CALL_FLOOR=XGQ=5,DP=7", true, &mut f);
         assert_eq!(f, Floor { gq: 30, dp: 7 });
-    }
-
-    #[test]
-    fn copies_and_words() {
-        assert_eq!(allele_copies("0/1"), (1, 2));
-        assert_eq!(allele_copies("1|1"), (2, 2));
-        assert_eq!(allele_copies("1"), (1, 1));
-        assert_eq!(allele_copies("1/."), (1, 2));
-        assert_eq!(allele_copies(""), (0, 0));
-        assert_eq!(zygosity_word(1, 1), "hemizygous");
-        assert_eq!(zygosity_word(0, 2), "unknown");
     }
 
     #[test]

@@ -171,6 +171,17 @@ pub fn norm_diplotype(diplotype: &str) -> Vec<String> {
     alleles
 }
 
+/// True when any of PharmCAT's diplotype labels for `c` (falling back to
+/// `c.diplotype` when `labels` is empty) matches `other` after normalization.
+fn matches_call(c: &GeneCall, other: &str) -> bool {
+    let target = norm_diplotype(other);
+    if c.labels.is_empty() {
+        norm_diplotype(&c.diplotype) == target
+    } else {
+        c.labels.iter().any(|l| norm_diplotype(l) == target)
+    }
+}
+
 /// One row of the PharmCAT/pypgx comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comparison {
@@ -227,7 +238,7 @@ pub fn compare(calls: &[GeneCall], pypgx: &HashMap<String, PypgxCall>) -> Vec<Co
             (false, false) => continue,
             (false, true) => ("pypgx only", "pypgx only"),
             (true, false) => ("PharmCAT only", "PharmCAT only"),
-            (true, true) if norm_diplotype(&pc_dip) == norm_diplotype(&pg_dip) => ("Yes", "both"),
+            (true, true) if c.is_some_and(|c| matches_call(c, &pg_dip)) => ("Yes", "both"),
             (true, true) => ("No", "both"),
         };
         rows.push(Comparison {
@@ -326,7 +337,7 @@ pub fn unconfirm_outside(calls: &mut [GeneCall], rows: &[ConsensusRow]) -> Vec<u
     for (i, c) in calls.iter_mut().enumerate() {
         let confirmed = passed
             .get(c.gene.as_str())
-            .is_some_and(|p| norm_diplotype(p) == norm_diplotype(&c.diplotype));
+            .is_some_and(|p| matches_call(c, p));
         if c.outside && c.called && STEP36_GENES.contains(&c.gene.as_str()) && !confirmed {
             c.called = false;
             c.phenotype = "outside call not confirmed by step 36".to_owned();
@@ -821,5 +832,64 @@ mod tests {
         for gt in ["0/1", "1|0", "0/.", "./0", "0", "", ".", "./."] {
             assert!(!both_copies(gt), "{gt}");
         }
+    }
+
+    #[test]
+    fn compare_matches_when_pharmcat_has_multiple_same_phenotype_diplotypes() {
+        let call = GeneCall {
+            gene: "CYP2C19".to_owned(),
+            outside: false,
+            diplotype: "*1/*2 (1 of 2 possible)".to_owned(),
+            phenotype: "Intermediate Metabolizer".to_owned(),
+            called: true,
+            labels: vec!["*1/*2".to_owned(), "*1/*2A".to_owned()],
+            phenotypes: vec!["Intermediate Metabolizer".to_owned()],
+            note: None,
+            scores: Vec::new(),
+            unread: Vec::new(),
+        };
+        let mut pypgx = HashMap::new();
+        pypgx.insert(
+            "CYP2C19".to_owned(),
+            PypgxCall {
+                diplotype: "*1/*2".to_owned(),
+                phenotype: "Intermediate Metabolizer".to_owned(),
+            },
+        );
+        let rows = compare(std::slice::from_ref(&call), &pypgx);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].matched, "Yes");
+        assert_eq!(rows[0].called_by, "both");
+
+        pypgx.get_mut("CYP2C19").unwrap().diplotype = "*1/*3".to_owned();
+        let rows = compare(&[call], &pypgx);
+        assert_eq!(rows[0].matched, "No");
+    }
+
+    #[test]
+    fn unconfirm_outside_keeps_confirmed_multi_label_call() {
+        let mut calls = vec![GeneCall {
+            gene: "CYP2D6".to_owned(),
+            outside: true,
+            diplotype: "*1/*2 (1 of 2 possible)".to_owned(),
+            phenotype: "Normal Metabolizer".to_owned(),
+            called: true,
+            labels: vec!["*1/*2".to_owned(), "*1/*2A".to_owned()],
+            phenotypes: vec!["Normal Metabolizer".to_owned()],
+            note: None,
+            scores: Vec::new(),
+            unread: Vec::new(),
+        }];
+        let rows = vec![ConsensusRow {
+            gene: "CYP2D6".to_owned(),
+            passed: true,
+            result: "*1/*2".to_owned(),
+            reason: "confirmed".to_owned(),
+            evidence: None,
+        }];
+        let stale = unconfirm_outside(&mut calls, &rows);
+        assert!(stale.is_empty());
+        assert!(calls[0].called);
+        assert_eq!(calls[0].phenotype, "Normal Metabolizer");
     }
 }

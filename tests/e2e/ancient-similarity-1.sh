@@ -43,7 +43,7 @@ REAL="${CASE_TMP}/aadr"
 mkdir -p "$REAL"
 for e in ANNO:anno IND:ind SNP:snp; do
   id_var="AADR_${e%%:*}_ID" md5_var="AADR_${e%%:*}_MD5"
-  curl -fsSL --retry 3 -o "${REAL}/aadr.${e#*:}" "https://dataverse.harvard.edu/api/access/datafile/${!id_var}"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${REAL}/aadr.${e#*:}" "https://dataverse.harvard.edu/api/access/datafile/${!id_var}"
   check_eq "AADR ${AADR_VERSION} .${e#*:}: the md5 versions.env pins" "$(md5sum "${REAL}/aadr.${e#*:}" | cut -d' ' -f1)" "${!md5_var}"
 done
 "${REPO}/bin/og" ancient select --anno "${REAL}/aadr.anno" --ind "${REAL}/aadr.ind" \
@@ -64,7 +64,7 @@ mkdir -p "$SRC" "$(dirname "$CHAIN")"
 check_ge "synthetic panel: sites in the fixture's slices" "$(wc -l < "${SRC}/aadr.snp" | tr -d ' ')" 1000
 echo "+ ANCIENT_SOURCE_DIR=... ANCIENT_CHAIN=... scripts/setup.sh --ancient-panel"
 T0=$(date +%s)
-ANCIENT_SOURCE_DIR="$SRC" ANCIENT_CHAIN="$CHAIN" "${REPO}/scripts/setup.sh" --ancient-panel "$G" 2>&1 | tee "$STEP_LOG"
+ANCIENT_SOURCE_DIR="$SRC" ANCIENT_CHAIN="$CHAIN" "${REPO}/bin/og" setup install --ancient-panel "$G" 2>&1 | tee "$STEP_LOG"
 check_eq "setup.sh --ancient-panel exits 0" "${PIPESTATUS[0]}" 0
 echo "setup.sh --ancient-panel (synthetic): $(( $(date +%s) - T0 )) s" >> "$E2E_NOTES"
 check "the panel is finished (DONE)" test -s "${PANEL}/DONE"

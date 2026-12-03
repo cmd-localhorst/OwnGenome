@@ -12,7 +12,7 @@
 ##contig=<ID=chr10,length=133797422>
 ##contig=<ID=chr19,length=58617616>
 ##contig=<ID=chrX,length=156040895>
-##INFO=<ID=PGX_REFBLOCK,Number=0,Type=Flag,Description="0/0 written by pgx_refblock_fill.py: reference blocks cover the whole REF span">
+##INFO=<ID=PGX_REFBLOCK,Number=0,Type=Flag,Description="0/0 written by og pgx refblock-fill: reference blocks cover the whole REF span">
 #CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	REFBLOCKS
 chr1	97450020	.	N	.	0	.	.	GT:GQ:MIN_DP	0/0:50:31
 chr1	97450021	.	N	.	0	.	.	GT:GQ:MIN_DP	0/0:50:31

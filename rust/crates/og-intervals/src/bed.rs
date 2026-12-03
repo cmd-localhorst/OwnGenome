@@ -78,9 +78,9 @@ impl Rows {
             else {
                 continue;
             };
-            if ["#", "track", "browser"]
-                .iter()
-                .any(|p| text.starts_with(p))
+            if text.starts_with('#')
+                || ((text.starts_with("track") || text.starts_with("browser"))
+                    && matches!(seq, "track" | "browser"))
             {
                 continue;
             }
@@ -193,5 +193,16 @@ mod tests {
         let r = read("").unwrap();
         assert_eq!(r.total(), 0);
         assert!(r.merged("s1").is_empty());
+    }
+
+    #[test]
+    fn keeps_contigs_starting_with_track_or_browser() {
+        let r = read(
+            "track1\t10\t20\nbrowser_chr\t30\t40\ntrack name=foo\nbrowser position chr1:1-2\n",
+        )
+        .unwrap();
+        assert_eq!(r.total(), 2);
+        assert_eq!(r.merged("track1"), &[(10, 20)]);
+        assert_eq!(r.merged("browser_chr"), &[(30, 40)]);
     }
 }

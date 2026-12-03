@@ -14,7 +14,7 @@ install() {
     . "${REPO}/scripts/lib/common.sh"
     install_data_file hla_dat && install_data_file gencode_genes )
 }
-# The pin: HLA_DB_RELEASE's default in common.sh.
+# The pin: HLA_DB_RELEASE in versions.env.
 PIN=$( unset HLA_DB_RELEASE
        # shellcheck source=../../scripts/lib/common.sh
        . "${REPO}/scripts/lib/common.sh"

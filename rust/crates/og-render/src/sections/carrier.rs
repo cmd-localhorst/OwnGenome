@@ -12,11 +12,22 @@ use crate::{html, text};
 
 const TITLE: &str = "Carrier List (this sample)";
 
-fn hemi(x: &D<'_>) -> Result<String, Malformed> {
-    Ok(match x.opt("hemizygous")? {
-        Some(h) => format!(" ({})", h.text()?),
-        None => String::new(),
-    })
+fn marks(x: &D<'_>) -> Result<String, Malformed> {
+    let mut out = String::new();
+    if x.flag("low_confidence")? {
+        out += "; low-confidence call: check the reads";
+    }
+    if let Some((meaning, witness)) = og_summary::collect::phase::interpretation(x.v) {
+        out += &format!("; {meaning}");
+        if !witness.is_empty() {
+            out += &format!(" ({})", witness.join(" and "));
+        }
+    }
+    let evidence = two_hits::evidence_notes(x)?;
+    if !evidence.is_empty() {
+        out += &format!(" ({evidence})");
+    }
+    Ok(out)
 }
 
 /// The list's lines, the same in both reports.
@@ -34,6 +45,10 @@ pub fn lines(c: &D<'_>) -> Result<Vec<String>, Malformed> {
         Some(b) => b.items()?,
         None => Vec::new(),
     };
+    let uncertain = match c.opt("uncertain")? {
+        Some(rows) => rows.items()?,
+        None => Vec::new(),
+    };
     let set_aside = c.at("set_aside")?;
     let mut head = format!(
         "Carrier list ({} genes): {} finding(s)",
@@ -41,50 +56,36 @@ pub fn lines(c: &D<'_>) -> Result<Vec<String>, Malformed> {
         carriers.len()
     );
     if !both.is_empty() {
-        head += &format!(", {} with no unchanged copy", both.len());
+        head += &format!(", {} listed separately", both.len());
+    }
+    if !uncertain.is_empty() {
+        head += &format!(", {} requiring confirmation", uncertain.len());
     }
     if set_aside.truthy() {
         head += &format!(", {} set aside", set_aside.len()?);
     }
     let mut out = vec![head];
-    for x in &carriers {
+    for x in carriers.iter().chain(&uncertain).chain(&both) {
         out.push(format!(
-            "{} ({}; {}): {} {}{}, ClinVar {}",
+            "{} ({}; {}): {} {}, ClinVar {}{}",
             x.s("gene")?,
             x.s("condition")?,
             x.s("inheritance")?,
             x.s("variant")?,
             x.s("genotype")?,
-            hemi(x)?,
-            x.s("significance")?
-        ));
-    }
-    for x in &both {
-        let copies = if x.at("genotype")?.is("hom") {
-            "two changed copies"
-        } else {
-            "the only copy changed"
-        };
-        out.push(format!(
-            "{} ({}; {}): {} {}{}, ClinVar {}: {copies}, not the pattern of a carrier",
-            x.s("gene")?,
-            x.s("condition")?,
-            x.s("inheritance")?,
-            x.s("variant")?,
-            x.s("genotype")?,
-            hemi(x)?,
-            x.s("significance")?
+            x.s("significance")?,
+            marks(x)?
         ));
     }
     for x in set_aside.items()? {
         out.push(format!(
-            "Set aside: {} {} {}{}: {} is a {} allele, not a carrier finding on its own",
+            "Set aside: {} {} {}: {} is a {} allele, shown separately{}",
             x.s("gene")?,
             x.s("variant")?,
             x.s("genotype")?,
-            hemi(&x)?,
             x.s("name")?,
-            x.s("kind")?
+            x.s("kind")?,
+            marks(&x)?
         ));
     }
     out.extend(two_hits::lines(c.get("two_hits")?.as_ref())?);

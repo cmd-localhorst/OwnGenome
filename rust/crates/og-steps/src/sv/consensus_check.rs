@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs::File;
 use std::io::{self, BufRead, BufWriter, Write};
 
 use og_filters::args::{self, ArgError, Spec};
@@ -759,14 +758,11 @@ fn run(list: &str, input: &str, out_path: &str, stdout: &mut dyn Write) -> Resul
     if out_path == "-" {
         return check(reader, input, &callers, &mut BufWriter::new(stdout));
     }
-    let part = format!("{out_path}.part");
-    let file = File::create(&part).map_err(|e| Error::Write(part.clone(), e))?;
-    let mut w = BufWriter::new(file);
-    let counts = check(reader, input, &callers, &mut w).inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })?;
-    drop(w);
-    std::fs::rename(&part, out_path).map_err(|e| Error::Write(out_path.to_owned(), e))?;
+    let mut file =
+        og_io::AtomicFile::create(out_path).map_err(|e| Error::Write(out_path.to_owned(), e))?;
+    let counts = check(reader, input, &callers, &mut file)?;
+    file.commit()
+        .map_err(|e| Error::Write(out_path.to_owned(), e))?;
     Ok(counts)
 }
 

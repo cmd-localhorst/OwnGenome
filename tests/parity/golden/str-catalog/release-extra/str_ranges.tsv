@@ -1,4 +1,4 @@
-# STRchive pinned repeat ranges, one row per ExpansionHunter locus (bin/strchive_convert.py)
+# STRchive pinned repeat ranges, one row per ExpansionHunter locus (og str catalog)
 locus	source_id	normal_max	intermediate_min	intermediate_max	pathogenic_min	no_thresholds
 VWA1	HMNR7_VWA1					STRchive gives no pathogenic size
 DAB1	SCA37_DAB1	30			31	

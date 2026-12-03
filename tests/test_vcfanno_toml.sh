@@ -36,3 +36,8 @@ extract_annotations "${1:-$ROOT/scripts/30-vcfanno.sh}" > "$TMP/bash.toml"
 extract_annotations "${2:-$ROOT/modules/local/vcfanno/main.nf}" > "$TMP/nextflow.toml"
 diff -u "$TMP/bash.toml" "$TMP/nextflow.toml"
 echo "Step 30 and Nextflow configure the same vcfanno tracks and operations."
+
+# Genuine headerless rows are still accepted with a positional-match notice.
+printf 'chr1\t303\tA\tG\t0.9\n' | gzip -c > "$TMP/headerless.tsv.gz"
+"$ROOT/bin/check_revel_header.sh" "$TMP/headerless.tsv.gz" > "$TMP/notice"
+grep -q 'has no .*header line' "$TMP/notice"

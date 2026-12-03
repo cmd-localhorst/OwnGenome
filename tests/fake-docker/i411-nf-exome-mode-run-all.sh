@@ -28,6 +28,15 @@ seed_sample "$G" sample1
 use_output_hook
 BED="${CASE_WORK}/capture.bed"
 printf 'chr1\t1000\t2000\n' > "$BED"
+manifest="${G}/sample1/run_manifest.tsv"
+model() { awk -F'\t' '$1 == "run" && $2 == "model_type" { print $3 }' "$manifest"; }
+model_fail=0
+require_model() {
+  if [ "$(model)" != "$2" ]; then
+    printf "MODEL FAIL: %s got '%s', expected '%s'\n" "$1" "$(model)" "$2"
+    model_fail=1
+  fi
+}
 NOT_RUN='skipped (not run: exome)'
 
 # The --tools names an exome leaves out, as workflows/exome.nf lists them, and their steps.
@@ -47,6 +56,7 @@ not_run_steps() { awk -F'\t' -v w="$NOT_RUN" '$1 == "step" && $3 == w {print $2}
 # --- 1. an exome with every tool of the list ------------------------------------------------
 ALL=$(IFS=,; echo "${LIST[*]}"),manta,delly,survivor_merge,mosdepth
 run_expect 0 wes env TOOLS="$ALL" "${SCRIPTS}/run-all.sh" sample1 male --model_type WES --capture_bed "$BED"
+require_model 'fresh WES' WES
 NFLINE=$(last_nf)
 grep -qF -- "--model_type WES --capture_bed $(printf '%q' "$BED")" <<< "$NFLINE" || fail "nextflow was not given the exome options: ${NFLINE}"
 TL=$(tools_of "$NFLINE")
@@ -70,6 +80,7 @@ for t in manta delly survivor_merge mosdepth; do [[ ",${TL}," == *",${t},"* ]] |
 
 # --- 2. an exome where CNVpytor was one of the merge's two callers ----------------------------
 run_expect 0 wes-two env TOOLS=manta,cnvpytor,survivor_merge,mosdepth "${SCRIPTS}/run-all.sh" sample1 male --model_type=WES --capture_bed "$BED"
+require_model 'equals-form WES' WES
 TL=$(tools_of "$(last_nf)")
 for s in 18 22; do [ "$(row "$s")" = "$NOT_RUN" ] || fail "WES, Manta and CNVpytor: step ${s} reads '$(row "$s")', want '${NOT_RUN}'"; done
 [ "$(row 04)" = ok ] || fail "WES, Manta and CNVpytor: Manta reads '$(row 04)', want ok"
@@ -86,10 +97,19 @@ for t in roh telomere_hunter; do [[ ",${TL}," != *",${t},"* ]] || fail "WES, def
 [ "$(row 22)" = ok ] || fail "WES, default: survivor_merge reads '$(row 22)', want ok"
 
 # --- 4. the control: a whole genome ----------------------------------------------------------
+printf 'run\tmodel_type\tWES\n' > "$manifest"
 run_expect 0 wgs env TOOLS=roh,telomere_hunter,manta,delly,survivor_merge,mosdepth "${SCRIPTS}/run-all.sh" sample1 male
+require_model 'default WGS after WES' ''
 TL=$(tools_of "$(last_nf)")
 for s in 10 11 16 22; do [ "$(row "$s")" = ok ] || fail "WGS: step ${s} reads '$(row "$s")', want ok"; done
 [ "$TL" = roh,mosdepth,telomere_hunter,manta,delly,survivor_merge ] || fail "WGS: --tools is '${TL}'"
 [ -z "$(not_run_steps)" ] || fail "WGS: steps read '${NOT_RUN}': $(not_run_steps)"
 output_lacks wgs 'not run: exome'
+# An interval filename can contain text that looks like an option.
+intervals="${CASE_WORK}/capture:--model_type=WES.bed"
+cp "$BED" "$intervals"
+run_expect 0 wgs-interval env TOOLS=mosdepth "${SCRIPTS}/run-all.sh" sample1 male --intervals "$intervals"
+require_model 'default WGS with option-shaped interval filename' ''
+grep -qF -- "--intervals $(printf '%q' "$intervals")" <<< "$(last_nf)" || fail "nextflow was not given the interval filename"
 echo "PASS: run-all.sh records an exome's dropped steps as skipped (not run: exome), never ok"
+[ "$model_fail" -eq 0 ]

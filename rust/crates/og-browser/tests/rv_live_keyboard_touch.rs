@@ -37,7 +37,7 @@ use std::time::Duration;
 
 const RUN: &str = "DEMO-001";
 /// A finding of the demo with a page of its own.
-const FINDING: &str = "clinvar-demoa-chr2-47403191-c-t";
+const FINDING: &str = "variant-2-47403191-c-t";
 /// The step of the timeline check 3 taps.
 const CYRIUS: &str = "21";
 /// The least height a finger can hit, in CSS px.

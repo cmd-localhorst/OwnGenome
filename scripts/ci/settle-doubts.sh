@@ -111,14 +111,14 @@ row 3 "Do the two model directories hardcoded in scripts/03e-clair3.sh exist in 
 # The index step 02a writes, so the same BWAMEM2_IMAGE (versions.env).
 in_g "$BWAMEM2_IMAGE" bwa-mem2 index reference/GRCh38_no_alt_analysis_set.fasta > "${LOGS}/q4_index.log" 2>&1
 IDX_FILES=$(cd "${G}/reference" && ls GRCh38_no_alt_analysis_set.fasta.* | tr '\n' ' ')
-"${REPO}/scripts/04a-tiddit.sh" "$SAMPLE" > "${LOGS}/q4.log" 2>&1; RC=$?
+TIDDIT_MEM=8 "${REPO}/scripts/04a-tiddit.sh" "$SAMPLE" > "${LOGS}/q4.log" 2>&1; RC=$?
 ASM=$(grep -m1 -E 'BWA index detected|No BWA index' "${LOGS}/q4.log")
 ERR=$(grep -E '^[A-Za-z]+Error|Exception' "${LOGS}/q4.log" | tail -n 1)
 # Control: the same run with the BWA-MEM2 index moved away (--skip_assembly).
 mkdir -p "${G}/bwamem2-aside"
 mv "${G}/reference/GRCh38_no_alt_analysis_set.fasta.bwt.2bit.64" "${G}/bwamem2-aside/"
 in_g "$BCFTOOLS_IMAGE" rm -rf "${SAMPLE}/sv_tiddit"   # written by root inside the container
-"${REPO}/scripts/04a-tiddit.sh" "$SAMPLE" > "${LOGS}/q4_control.log" 2>&1; RCC=$?
+TIDDIT_MEM=8 "${REPO}/scripts/04a-tiddit.sh" "$SAMPLE" > "${LOGS}/q4_control.log" 2>&1; RCC=$?
 SVC=$(in_g "$BCFTOOLS_IMAGE" bcftools view -H "${SAMPLE}/sv_tiddit/${SAMPLE}_sv.vcf.gz" 2>/dev/null | wc -l | tr -d ' ')
 row 4 "What does TIDDIT do when only the BWA-MEM2 index exists: crash, or run without assembly?" \
   "bwa-mem2 index ref.fasta; scripts/04a-tiddit.sh (chr20+chrM reference); then again without the .bwt.2bit.64 file" \

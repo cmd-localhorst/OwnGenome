@@ -104,10 +104,12 @@ run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" --cpus 1 --memory 1g "$OG_IMAGE" \
     --terms "$(cpath "${P}_terms.tsv")" ${ARGS[@]+"${ARGS[@]}"}
 echo "[2/3] Exomiser..."
 # The image's entrypoint is bash; its exomiser wrapper starts Java with JAVA_OPTS.
+# The heap is what scripts/lib/jvm-heap.sh allows in the EXOMISER_MEM container.
+EXOMISER_XMX=$(jvm_opts "${MEM}g")
 # Exomiser reads its data folder and versions from these variables (its
 # installation docs) and needs no network.
 run_in --cpus "$THREADS" --memory "${MEM}g" --entrypoint /usr/local/bin/exomiser \
-  -e JAVA_OPTS="-Xmx$((MEM * 3 / 4))g" -e EXOMISER_DATA_DIRECTORY="$(cpath "$DATA")" \
+  -e JAVA_OPTS="$EXOMISER_XMX" -e EXOMISER_DATA_DIRECTORY="$(cpath "$DATA")" \
   -e "EXOMISER_$(echo "$ASSEMBLY" | tr "[:lower:]" "[:upper:]")_DATA_VERSION=${VERSION}" -e EXOMISER_PHENOTYPE_DATA_VERSION="$VERSION" \
   "$EXOMISER_IMAGE" analyse --analysis "${O}/${SAMPLE}_analysis.yml"
 [ -f "${P}.variants.tsv" ] || { echo "ERROR: Exomiser wrote no ${P}.variants.tsv" >&2; exit 1; }

@@ -143,30 +143,51 @@ fn built() -> &'static Built {
         ] {
             let path = dir.join(&name);
             if !(path.exists() && sha256(&path) == env(var)) {
-                let part = dir.join(format!("{name}.part"));
-                let url = format!(
-                    "https://github.com/dashnowlab/STRchive/releases/download/{rel}/{name}"
-                );
-                let o = Command::new("curl")
-                    .args([
-                        "-sSLf",
-                        "--retry",
-                        "3",
-                        "--retry-delay",
-                        "5",
-                        "--max-time",
-                        "120",
-                        "-o",
-                    ])
-                    .arg(&part)
-                    .arg(&url)
-                    .output()
-                    .unwrap();
-                assert!(
-                    o.status.success(),
-                    "curl {url}: {}",
-                    String::from_utf8_lossy(&o.stderr)
-                );
+                let part = dir.join(format!("{name}.part.{}.tmp", std::process::id()));
+                let fixture = repo()
+                    .join("tests/parity/inputs/str-catalog")
+                    .join(format!("{name}.gz"));
+                if fixture.is_file() {
+                    let file = std::fs::File::create(&part).unwrap();
+                    let status = Command::new("gzip")
+                        .args(["-dc"])
+                        .arg(&fixture)
+                        .stdout(file)
+                        .status()
+                        .unwrap();
+                    assert!(
+                        status.success(),
+                        "gzip -dc {} exited {status}",
+                        fixture.display()
+                    );
+                } else {
+                    let url = format!(
+                        "https://github.com/dashnowlab/STRchive/releases/download/{rel}/{name}"
+                    );
+                    let o = Command::new("curl")
+                        .args([
+                            "-fsSL",
+                            "--retry",
+                            "5",
+                            "--retry-all-errors",
+                            "--retry-delay",
+                            "10",
+                            "--connect-timeout",
+                            "30",
+                            "--max-time",
+                            "120",
+                            "-o",
+                        ])
+                        .arg(&part)
+                        .arg(&url)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        o.status.success(),
+                        "curl {url} failed after 5 retries (upstream outage or network error): {}",
+                        String::from_utf8_lossy(&o.stderr)
+                    );
+                }
                 std::fs::rename(&part, &path).unwrap();
             }
             assert_eq!(

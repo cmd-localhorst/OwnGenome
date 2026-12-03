@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Check shell source that Nextflow places on a Docker command line.
+set -euo pipefail
+
+options=${2-}
+case "${1:?Usage: docker_run_options prs|guard OPTIONS}" in
+  prs)
+    network="(^|[^[:alnum:]_-])--net(work)?([=[:space:]'\"]|$)"
+    if [[ "$options" =~ $network ]]; then
+      echo 'ERROR: Remove network settings from docker.runOptions and PRS containerOptions. OwnGenome sets --network none.' >&2
+      exit 2
+    fi
+    ;;
+  guard) ;;
+  *)
+    printf "ERROR: Unknown docker_run_options subcommand '%s'. Expected prs or guard.\n" "$1" >&2
+    exit 2
+    ;;
+esac
+
+if [[ "$options" == *'#'* ]]; then
+  echo 'ERROR: Remove any # from the Docker options. A shell comment can hide the caller --user.' >&2
+  exit 2
+fi
+trailing=${options##*[!\\]}
+if (( ${#trailing} % 2 )); then
+  echo 'ERROR: Remove the trailing backslash from the Docker options. It can escape the separator before the caller --user.' >&2
+  exit 2
+fi

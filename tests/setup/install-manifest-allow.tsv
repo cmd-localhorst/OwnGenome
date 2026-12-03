@@ -1,0 +1,22 @@
+path	mode	component	reason	cannot_compare
+tools/cyrius-*/**/__pycache__/*.pyc	skip	cyrius	pip compiles each module as it installs it, and a .pyc's header holds the time pip wrote the .py beside it, so each install writes other bytes	no mode reads a .pyc; the .py it is compiled from is compared byte for byte
+tools/cyrius-*/__pycache__/*.pyc	skip	cyrius	pip compiles each module as it installs it, and a .pyc's header holds the time pip wrote the .py beside it, so each install writes other bytes	no mode reads a .pyc; the .py it is compiled from is compared byte for byte
+reference/pypgx-bundle/.git/index	skip	pypgx-data	git's index holds the change time of each file the clone checked out	it is git's cache of the files' stat times; every file it lists is compared byte for byte
+reference/pypgx-bundle/.git/logs/HEAD	skip	pypgx-data	git logs the time of the clone in it	its one line is the clone's time; the commit the clone checked out is compared in .git/HEAD
+reference/locityper-*/counts.jf	jellyfish	locityper-data	Jellyfish records the host, directory, and time. Compare the counts and the rest of the header.	-
+reference/locityper-*/build.log	locityper-log	locityper-data	Locityper records wall-clock and elapsed time. Compare its commands, warnings, locus counts and other messages.	-
+clinvar/clinvar_*chr.vcf.gz	vcf	refresh-clinvar	bcftools annotate and view write the time of each run into their ##bcftools_annotateCommand and ##bcftools_viewCommand header lines	-
+# The Exomiser rows go by name ending: a row whose last segment could match a stamp is refused, and the zips hold no stamp.
+reference/exomiser-*/**.db	perm	exomiser-data	og unpacks the Exomiser zips itself under setup's umask 077, so the files and folders are the owner's alone (600 and 700); og setup unzip in a container ran under its umask 022 and left them readable by all (644 and 755). Exomiser runs as the same user, so it reads them either way	-
+reference/exomiser-*/**.mv	perm	exomiser-data	the same umask difference as reference/exomiser-*/**.db	-
+reference/exomiser-*/**.ser	perm	exomiser-data	the same umask difference as reference/exomiser-*/**.db	-
+reference/exomiser-*/**.obo	perm	exomiser-data	the same umask difference as reference/exomiser-*/**.db	-
+reference/exomiser-*/**.out	perm	exomiser-data	the same umask difference as reference/exomiser-*/**.db	-
+reference/exomiser-*/**phenotype.txt	perm	exomiser-data	the same umask difference as reference/exomiser-*/**.db	-
+reference/exomiser-*/**_hg38	perm	exomiser-data	the same umask difference as reference/exomiser-*/**.db	-
+reference/exomiser-*/**_phenotype	perm	exomiser-data	the same umask difference as reference/exomiser-*/**.db	-
+reference/exomiser-*/**/phenix	perm	exomiser-data	the same umask difference as reference/exomiser-*/**.db	-
+reference/exomiser-*/**/out	perm	exomiser-data	the same umask difference as reference/exomiser-*/**.db	-
+clinvar/clinvar_*chr.vcf.gz.tbi	index	refresh-clinvar	the header lines with a time change the size of the compressed header block, so every offset after it moves; the index of the same records holds the same names and must fit its file	-
+reference/ancestry_fine/*/panel/chr*.vcf.gz	vcf	ancestry-fine-panel	bcftools view, annotate and +prune write the time of each run into their ##bcftools_viewCommand, ##bcftools_annotateCommand and ##bcftools_plugin_pruneCommand header lines	-
+reference/ancestry_fine/*/panel/chr*.vcf.gz.tbi	index	ancestry-fine-panel	the header lines with a time change the size of the compressed header block, so every offset after it moves; the index of the same records holds the same names and must fit its file	-

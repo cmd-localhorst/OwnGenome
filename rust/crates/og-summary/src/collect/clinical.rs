@@ -8,7 +8,9 @@
 
 use super::acmg::{self, ClinicalVcf};
 use super::clinvar::obj;
+use super::phase::Context;
 use super::text::{self, cell, digits};
+use crate::secondary_findings::{VcfGenes, hides};
 use indexmap::IndexMap;
 use pycompat::csv::DictRow;
 use pycompat::json::Value;
@@ -19,6 +21,18 @@ pub const COMPHET_TRANS_SHOWN: usize = 20;
 
 fn rows_or_note(path: &str) -> Result<Vec<DictRow>, String> {
     text::rows(path).map_err(|e| e.note())
+}
+
+fn visible_rows(path: &str, gene_columns: &[&str], hide: bool) -> Result<Vec<DictRow>, String> {
+    let mut rows = rows_or_note(path)?;
+    if hide {
+        rows.retain(|row| {
+            !gene_columns
+                .iter()
+                .any(|key| cell(row, key).is_some_and(hides))
+        });
+    }
+    Ok(rows)
 }
 
 fn int(n: usize) -> Value {
@@ -35,8 +49,17 @@ impl Clinical {
     pub fn read(
         table: Option<&str>,
         vcf: Option<&Result<ClinicalVcf, String>>,
-        tier: &acmg::Inputs,
+        tier: Option<&acmg::Inputs>,
     ) -> Result<Clinical, String> {
+        Self::read_with_context(table, vcf, tier, &Context::default())
+    }
+
+    pub(super) fn read_with_context(
+        table: Option<&str>,
+        vcf: Option<&Result<ClinicalVcf, String>>,
+        tier: Option<&acmg::Inputs>,
+        context: &Context,
+    ) -> Result<Self, String> {
         let Some(table) = table else {
             // The Nextflow report: the record count only (one record per
             // variant, as in the table).
@@ -45,12 +68,13 @@ impl Clinical {
                 Some(Err(e)) => return Err(e.clone()),
                 None => return Ok(Clinical(Value::Null)),
             };
-            return Ok(Clinical(obj([
-                ("variants", int(v.records)),
-                ("acmg_sf", acmg::acmg_sf(tier)?),
-            ])));
+            let mut data = IndexMap::from([("variants".to_owned(), int(v.records))]);
+            if let Some(tier) = tier {
+                data.insert("acmg_sf".into(), acmg::acmg_sf_with_context(tier, context)?);
+            }
+            return Ok(Clinical(Value::Object(data)));
         };
-        let rows = rows_or_note(table)?;
+        let rows = visible_rows(table, &["GENE"], tier.is_none())?;
         let mut by: IndexMap<String, usize> = IndexMap::new();
         for r in &rows {
             let k = cell(r, "IMPACT").filter(|v| !v.is_empty()).unwrap_or(".");
@@ -68,7 +92,9 @@ impl Clinical {
             Value::Object(by.into_iter().map(|(k, v)| (k, int(v))).collect()),
         );
         m.insert("genes".into(), int(genes.len()));
-        m.insert("acmg_sf".into(), acmg::acmg_sf(tier)?);
+        if let Some(tier) = tier {
+            m.insert("acmg_sf".into(), acmg::acmg_sf_with_context(tier, context)?);
+        }
         // Step 23's tier and call check columns; an older table has neither.
         if let Some(r) = rows.first() {
             if r.get("FREQ_TIER").is_some() {
@@ -101,23 +127,33 @@ pub struct Slivar(pub Value);
 impl Slivar {
     /// `sec_slivar` with step 31's summary table (`table`) or, for the
     /// Nextflow report, its prioritized VCF (`vcf`); full paths.
-    pub fn read(table: Option<&str>, vcf: Option<&str>, s: &str) -> Result<Slivar, String> {
+    pub fn read(
+        table: Option<&str>,
+        vcf: Option<&str>,
+        s: &str,
+        hide: bool,
+    ) -> Result<Slivar, String> {
         let mut m: IndexMap<String, Value> = IndexMap::new();
         let Some(p) = table else {
             let Some(v) = vcf else {
                 return Ok(Slivar(Value::Null));
             };
             let mut n = 0;
-            text::each_line(v, |l| n += usize::from(!l.starts_with('#')))
-                .map_err(|e| e.unreadable(v))?;
+            let mut genes = VcfGenes::default();
+            text::each_line(v, |l| {
+                let hidden = hide && genes.hides(l);
+                n += usize::from(!l.starts_with('#') && !hidden);
+            })
+            .map_err(|e| e.unreadable(v))?;
             m.insert("prioritized".into(), int(n));
             comphet_phase(
                 &crate::join(text::dirname(v), &format!("{s}_compound_het_pairs.tsv")),
                 &mut m,
+                hide,
             )?;
             return Ok(Slivar(Value::Object(m)));
         };
-        let rows = rows_or_note(p)?;
+        let rows = visible_rows(p, &["SYMBOL", "GENE"], hide)?;
         m.insert("prioritized".into(), int(rows.len()));
         // Step 31's frequency tier: prioritized for the compound-het search, not rare.
         if rows.first().is_some_and(|r| r.get("FREQ_TIER").is_some()) {
@@ -130,7 +166,7 @@ impl Slivar {
         let dir = text::dirname(p);
         let ch = crate::join(dir, &format!("{s}_compound_hets.tsv"));
         if crate::is_file(&ch) {
-            let c = rows_or_note(&ch)?;
+            let c = visible_rows(&ch, &["GENE"], hide)?;
             let genes: std::collections::HashSet<&str> = c
                 .iter()
                 .filter_map(|r| cell(r, "GENE"))
@@ -142,6 +178,7 @@ impl Slivar {
         comphet_phase(
             &crate::join(dir, &format!("{s}_compound_het_pairs.tsv")),
             &mut m,
+            hide,
         )?;
         Ok(Slivar(Value::Object(m)))
     }
@@ -154,11 +191,11 @@ impl Slivar {
 /// Step 31's pairs table: the pairs by phase from the reads, and the trans
 /// ones (both copies of the gene hit) by name. A run from before the table
 /// adds none of these keys.
-fn comphet_phase(path: &str, m: &mut IndexMap<String, Value>) -> Result<(), String> {
+fn comphet_phase(path: &str, m: &mut IndexMap<String, Value>, hide: bool) -> Result<(), String> {
     if !crate::is_file(path) {
         return Ok(());
     }
-    let rows = rows_or_note(path)?;
+    let rows = visible_rows(path, &["GENE"], hide)?;
     let phase = obj(["trans", "cis", "unknown"].map(|k| {
         (
             k,

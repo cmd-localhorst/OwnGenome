@@ -278,7 +278,8 @@ process COMPHET_PHASE {
     script:
     def reads = bam ? "--bam ${bam}" : "--skip 'no BAM for this sample in the samplesheet'"
     """
-    og comphet phase --vcf ${vcf} --out ${meta.id}_compound_het_pairs.tsv ${reads}
+    og comphet phase --vcf ${vcf} --out read_pairs.tsv ${reads}
+    awk -v sample="${meta.id}" 'BEGIN { OFS="\\t" } NR == 1 { print \$0, "PGP_READ_PHASE_V1"; next } { print \$0, sample }' read_pairs.tsv > ${meta.id}_compound_het_pairs.tsv
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

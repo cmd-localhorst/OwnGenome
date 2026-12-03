@@ -26,9 +26,14 @@ use std::io::{self, BufRead, Write};
 
 use crate::TextLines;
 
-/// The two header lines the rewrite declares. The script name in them is
-/// kept: the file they go into is a stable output.
+/// The two INFO declarations written by this command.
 const NEW_INFO: [&str; 2] = [
+    "##INFO=<ID=ORIG_SVLEN,Number=1,Type=Integer,Description=\"SVLEN before og sv svlen-fix set it to the net length change len(ALT)-len(REF)\">",
+    "##INFO=<ID=ORIG_END,Number=1,Type=Integer,Description=\"END before og sv svlen-fix set it to POS-1+len(REF)-len(ALT) for a net deletion, so AnnotSV reads the net length\">",
+];
+
+/// Declarations from older VCFs that get the current descriptions on read.
+const LEGACY_INFO: [&str; 2] = [
     "##INFO=<ID=ORIG_SVLEN,Number=1,Type=Integer,Description=\"SVLEN before sv_svlen_fix.py set it to the net length change len(ALT)-len(REF)\">",
     "##INFO=<ID=ORIG_END,Number=1,Type=Integer,Description=\"END before sv_svlen_fix.py set it to POS-1+len(REF)-len(ALT) for a net deletion, so AnnotSV reads the net length\">",
 ];
@@ -164,10 +169,16 @@ pub fn run<R: BufRead>(mut lines: TextLines<R>, mut out: impl Write) -> Result<u
                     }
                 }
             }
-            for (h, was) in NEW_INFO.iter().zip(seen.iter_mut()) {
-                *was |= body == *h;
+            if let Some((i, header)) = NEW_INFO
+                .iter()
+                .enumerate()
+                .find(|(i, header)| body == **header || body == LEGACY_INFO[*i])
+            {
+                seen[i] = true;
+                write!(out, "{header}{}", &line[body.len()..])?;
+            } else {
+                out.write_all(line.as_bytes())?;
             }
-            out.write_all(line.as_bytes())?;
             continue;
         }
         let fields: Vec<&str> = body.split('\t').collect();

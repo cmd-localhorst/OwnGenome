@@ -202,6 +202,7 @@ pub fn collect(input: &Input) -> Result<Value, String> {
         generated_utc: time::utc_minute(now).unwrap_or_default(),
         run: folder.run,
         manifest: folder.manifest,
+        secondary_findings: folder.secondary_findings,
         declared_sex,
         sections,
         cyp2d6,
@@ -462,6 +463,9 @@ fn new_since(dir: &Path, cur: &Value) -> Option<Value> {
     let prev_dir = delta::newest_history(dir)?;
     let bytes = std::fs::read(prev_dir.join("summary.json")).ok()?;
     let prev = pycompat::json::loads(std::str::from_utf8(&bytes).ok()?).ok()?;
+    if crate::secondary_findings::filtered(&prev) != crate::secondary_findings::filtered(cur) {
+        return None;
+    }
     let prev_manifest = files::read_manifest(Some(&prev_dir.join("run_manifest.tsv"))).ok()?;
     let manifest = files::read_manifest(Some(&dir.join("run_manifest.tsv"))).ok()?;
     let changes = delta::compare(&prev, &prev_manifest, cur, &manifest).ok()?;

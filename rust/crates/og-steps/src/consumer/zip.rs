@@ -263,6 +263,7 @@ pub fn read_all(b: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         let method = u16_at(b, p + 10)?;
         let crc = u32_at(b, p + 16)?;
         let size = at(u32_at(b, p + 20)?);
+        let usize_ = at(u32_at(b, p + 24)?);
         let name_len = usize::from(u16_at(b, p + 28)?);
         let extra_len = usize::from(u16_at(b, p + 30)?);
         let comment_len = usize::from(u16_at(b, p + 32)?);
@@ -283,12 +284,26 @@ pub fn read_all(b: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
             .get(data_at..data_at.saturating_add(size))
             .ok_or_else(|| format!("member {name} runs past the end of the file"))?;
         let content = match method {
-            0 => raw.to_vec(),
+            0 => {
+                if raw.len() != usize_ {
+                    return Err(format!(
+                        "member {name}: uncompressed size does not match directory"
+                    ));
+                }
+                raw.to_vec()
+            }
             8 => {
+                let limit = (usize_ as u64).saturating_add(1);
                 let mut v = Vec::new();
                 DeflateDecoder::new(raw)
+                    .take(limit)
                     .read_to_end(&mut v)
                     .map_err(|e| format!("member {name}: {e}"))?;
+                if v.len() != usize_ {
+                    return Err(format!(
+                        "member {name}: uncompressed size does not match directory"
+                    ));
+                }
                 v
             }
             m => return Err(format!("member {name}: compression method {m}")),
@@ -409,5 +424,23 @@ mod tests {
         z[central + 16] ^= 1;
         assert!(read_all(&z).unwrap_err().contains("CRC-32"));
         assert!(read_all(b"not a zip").is_err());
+    }
+
+    #[test]
+    fn read_all_rejects_deflate_exceeding_declared_size() {
+        let mut z = Vec::new();
+        let big = vec![0u8; 65_536];
+        write_one(&mut z, "x.txt", &big, DosDate::parse("2026-01-01").unwrap()).unwrap();
+        let central = z
+            .windows(4)
+            .position(|w| w == CENTRAL.to_le_bytes())
+            .unwrap();
+        // Lie about uncompressed size in central directory (10 instead of 65536),
+        // keeping the CRC-32 of the 65536 zero bytes intact.
+        z[central + 24..central + 28].copy_from_slice(&10u32.to_le_bytes());
+        assert!(
+            read_all(&z).is_err(),
+            "read_all inflated past the declared uncompressed size"
+        );
     }
 }

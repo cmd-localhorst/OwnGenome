@@ -96,7 +96,6 @@
       {
        "gene": "MYBPC3",
        "variant": "chr11:47332000 G>A",
-       "genotype": "het",
        "consequence": "splice_donor_variant,intron_variant",
        "transcript": "ANY",
        "frequency": "rare",
@@ -107,6 +106,13 @@
        "gq": null,
        "dp": null,
        "ad": null,
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "rule": "All P and LP",
        "rule_note": null,
        "severity": null
@@ -114,7 +120,6 @@
       {
        "gene": "MSH2",
        "variant": "chr2:47414000 A>AT",
-       "genotype": "het",
        "consequence": "frameshift_variant",
        "transcript": "CANONICAL",
        "frequency": "rare",
@@ -124,6 +129,13 @@
        "gq": 50,
        "dp": 30,
        "ad": "28,2",
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "rule": "All P and LP",
        "rule_note": "A deletion of the 3' end of EPCAM silences MSH2 and counts as an MSH2 finding.",
        "severity": null
@@ -141,16 +153,40 @@
       {
        "gene": "MUTYH",
        "variant": "chr1:45332000 G>A",
+       "consequence": "stop_gained",
+       "transcript": "MANE",
+       "frequency": "rare",
+       "frequency_unknown": false,
+       "weak_call": false,
+       "call_note": null,
+       "gq": 40,
+       "dp": 30,
+       "ad": "15,15",
        "genotype": "het",
        "source": "HIGH impact",
-       "reason": "one heterozygous variant; MUTYH is reported with P and LP (2 variants)"
+       "reason": "MUTYH is reported for P and LP (2 variants)"
       },
       {
        "gene": "HFE",
        "variant": "chr6:26093000 C>T",
-       "genotype": "hom",
+       "consequence": "stop_gained",
+       "transcript": "CANONICAL",
+       "frequency": "unknown",
+       "frequency_unknown": true,
+       "weak_call": true,
+       "call_note": "GQ 12 < 20; DP 5 < 8; alt reads 0.57 of the depth on a homozygous call",
+       "gq": 12,
+       "dp": 5,
+       "ad": "3,4",
+       "genotype": "unknown",
+       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unphased",
+        "witness": []
+       },
        "source": "HIGH impact",
-       "reason": "HFE is reported only for: HFE p.C282Y homozygotes only"
+       "reason": "two variants found, phase not determined; confirm with clinical testing"
       }
      ],
      "two_hit_note": null

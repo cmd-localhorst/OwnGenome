@@ -120,10 +120,7 @@ fn tsv<R: AsRef<str>>(header: &[&str], rows: impl IntoIterator<Item = Vec<R>>) -
 
 /// Writes `body` to `path` whole, through a temporary file and a rename.
 fn write_atomic(path: &str, body: &[u8]) -> Result<(), Error> {
-    let fail = |e: io::Error| Error(format!("cannot write {path}: {e}"));
-    let mut f = og_io::AtomicFile::create(path).map_err(fail)?;
-    f.write_all(body).map_err(fail)?;
-    f.commit().map_err(fail)
+    og_io::write_atomic(path, body).map_err(|e| Error(format!("cannot write {path}: {e}")))
 }
 
 /// Runs the report: writes the table and the evidence, and returns the rows

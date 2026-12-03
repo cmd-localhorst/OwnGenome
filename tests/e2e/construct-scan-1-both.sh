@@ -20,7 +20,7 @@
 #      CLINVAR_CDNA_CHECK the same scan table, and HTML_REPORT shows both.
 . "$(dirname "$0")/lib.sh"
 
-GENCODE_RELEASE=$(sed -n 's/^GENCODE_RELEASE=//p' "${REPO}/scripts/lib/common.sh")
+GENCODE_RELEASE=$(sed -n 's/^GENCODE_RELEASE="\(.*\)"$/\1/p' "${REPO}/versions.env")
 EXONS="${GENOME_DIR}/reference/gencode.v${GENCODE_RELEASE}.basic.exons.bed"
 trap 'rm -f "$EXONS"' EXIT
 CHR=$(planted chrom)
@@ -118,7 +118,8 @@ check_eq "one always-report row per site of the default list" "$(awk 'NR > 1' "$
 check_eq "the rows are the list's sites, in its order" \
   "$(awk -F'\t' 'NR > 1 {print $5 ":" $6}' "$DEEP" 2>/dev/null | paste -sd, -)" \
   "$(awk -F'\t' '!/^#/ && $1 != "chrom" {print $5 ":" $6}' "$LIST" | paste -sd, -)"
-check_eq "every row has a call and a detail" "$(awk -F'\t' 'NR > 1 && ($8 == "" || $9 == "")' "$DEEP" 2>/dev/null | wc -l | tr -d ' ')" 0
+# shellcheck disable=SC2016  # awk program
+check_eq "every row has a call and a detail" "$(awk_count "$DEEP" -F'\t' 'NR > 1 && ($8 == "" || $9 == "")')" 0
 "${REPO}/bin/og" report render --sample "$T" --sample-dir "${GENOME_DIR}/${T}" --json "${CASE_TMP}/t.json" \
   -o "${CASE_TMP}/t.txt" -o "${CASE_TMP}/t.html"
 check "the text report has the always-report list" has "Known deep intronic sites \(always reported\)" "$(cat "${CASE_TMP}/t.txt" 2>/dev/null)"
@@ -137,8 +138,9 @@ ln "${GENOME_DIR}/${SAMPLE}/aligned/${SAMPLE}_sorted.bam" "${GENOME_DIR}/${R}/al
 ln "${GENOME_DIR}/${SAMPLE}/aligned/${SAMPLE}_sorted.bam.bai" "${GENOME_DIR}/${R}/aligned/${R}_sorted.bam.bai"
 CLINVAR_ALWAYS_REPORT="$SITES" run_step 06-clinvar-screen.sh "$R"
 check_step_exit 06-clinvar-screen.sh
+# shellcheck disable=SC2016  # awk program
 check_eq "control: the genomic reads alone list no locus" \
-  "$(awk -F'\t' '!/^#/ && $1 != "chrom"' "${GENOME_DIR}/${R}/clinvar/${R}_clinvar_cdna_scan.tsv" 2>/dev/null | wc -l | tr -d ' ')" 0
+  "$(awk_count "${GENOME_DIR}/${R}/clinvar/${R}_clinvar_cdna_scan.tsv" -F'\t' '!/^#/ && $1 != "chrom"')" 0
 check "control: the scan did read the exons" has '^# cdna_scan: read 3 exon regions on 1 contigs; 0 loci listed$' \
   "$(head -n 1 "${GENOME_DIR}/${R}/clinvar/${R}_clinvar_cdna_scan.tsv" 2>/dev/null)"
 DEEP="${GENOME_DIR}/${R}/clinvar/${R}_clinvar_deep_intronic.tsv"

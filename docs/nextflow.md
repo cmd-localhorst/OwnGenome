@@ -166,7 +166,7 @@ sample1,results/variant_calling/deepvariant/sample1/sample1.deepvariant.vcf.gz,r
 
 | Profile | Description |
 |---------|-------------|
-| `docker` | Run with Docker containers (default for local). Every container runs with `--network none`, and as you (`-u` with your UID and GID, `HOME=/tmp`), as the step scripts do. `CPSR`, `CNVPYTOR` and `MITO_VARIANTS` run as root, with `HOME=/root`: PCGR has not been shown to run unprivileged, CNVpytor copies its resources into its image, and the BwaSpark of `MITO_VARIANTS`'s shifted-reference pass needs a passwd entry for its uid (its module sets `--user 0:0`, and it gives its work directory back itself, also when it fails). Nextflow (`docker.fixOwnership`) gives their work files back to you; a file they write outside their work directory stays root's. A task can write beside its inputs under `GENOME_DIR`: the step scripts mount `GENOME_DIR` read-only, but Nextflow mounts the folders of a task's inputs read-write. |
+| `docker` | Run with Docker containers (default for local). Every container runs with `--network none`, and as you (`-u` with your UID and GID, `HOME=/tmp`), as the step scripts do. `CNVPYTOR` and `MITO_VARIANTS` run as root, with `HOME=/root`: CNVpytor copies its resources into its image, and the BwaSpark of `MITO_VARIANTS`'s shifted-reference pass needs a passwd entry for its uid (its module sets `--user 0:0`, and it gives its work directory back itself, also when it fails). Each of them gives its work files back to you when its script ends, also when it fails or one of its programs is killed for memory (a kill of the whole container leaves them root's); Nextflow's `docker.fixOwnership` does it only after a task that succeeds, and only in an image whose `chown` knows GNU's `--from`. A file they write outside their work directory stays root's. A task can write beside its inputs under `GENOME_DIR`: the step scripts mount `GENOME_DIR` read-only, but Nextflow mounts the folders of a task's inputs read-write. |
 | `singularity` | Singularity/Apptainer. **Untested.** One module writes inside its image and needs a writable container: `cnvpytor` (copies resources into its `site-packages`). This profile does not cut the network. |
 | `test` | Minimal test with reduced resources |
 | `test_full` | Full-size test with real WGS data |
@@ -207,8 +207,10 @@ results/
 │   ├── indexcov/           # goleft indexcov coverage plots and .ped (rows with a BAM)
 │   ├── <sample>_sex_check.tsv  # the sex indexcov infers, with CNchrX and CNchrY
 │   ├── qc/                 # <sample>_sample_qc.tsv: somalier's sex, FREEMIX, same person as (sample_qc);
-│   │                       #   somalier/ and verifybamid2/ hold each tool's own files;
+│   │                       #   somalier/ and verifybamid2/ hold each tool's own files (somalier/: also its
+│   │                       #   own somalier relate tables);
 │   │                       #   <sample>_read_count.tsv: reads in and primary records in the BAM (ALIGN_MINIMAP2)
+│   ├── multiqc/            # MultiQC report of the sample (reads mosdepth: needs a BAM; a VCF-only run logs the skip)
 │   ├── pharmcat/           # PharmCAT PGx reports (HTML + JSON)
 │   ├── clinvar/            # ClinVar pathogenic variant screen: hits as VCF and TSV, and the cDNA read check of each hit
 │   ├── pypgx/              # pypgx star allele calling (optional)
@@ -269,19 +271,19 @@ results/
 │   └── *_report.html       # Summary HTML report (published to sample root): QC, ClinVar, PharmCAT, CPIC,
 │                           #   CPSR, clinical filter (with its ACMG SF tier), slivar, ROH, mito haplogroup and haplocheck,
 │                           #   Y haplogroup and every other step that ran; "Not run" for a tool not selected
-├── somalier/               # somalier relate over every sample of the run: samples, pairs, HTML (sample_qc)
+├── somalier/               # somalier relate over every sample of a run of two or more: samples, pairs, HTML (sample_qc)
 ├── family/                 # --pedigree (or <name>/ with --family_name): family_plan.tsv, pedigree.tsv,
 │                           #   family.vcf.gz (joint call), relationships.tsv, somalier/, family.phased.vcf.gz,
 │                           #   <child>_inheritance.tsv.gz, de_novo.tsv, compound_het.tsv, family_report.md;
 │                           #   ibd_pairs.tsv, ibd_segments.tsv and ibd_report.md with --ancestry_fine_panel (FAMILY_IBD_REPORT);
 │                           #   couple_<a>_<b>.tsv and .md for two partners (COUPLE_CARRIER)
-├── multiqc/                # MultiQC report across samples (reads mosdepth: needs a BAM; a VCF-only run logs the skip)
+├── multiqc/                # MultiQC report across the samples of a run of two or more (MULTIQC_COHORT)
 └── pipeline_info/
     ├── timeline_*.html
     ├── report_*.html
     ├── trace_*.txt       # one row per task: the 14 default columns, then process, tag, attempt, cpus,
     │                     #   memory, start, complete (trace.fields in nextflow.config)
-    ├── step_history/     # <box>.tsv: bin/run_eta.py's per-task history of this box, for the step times
+    ├── step_history/     # <box>.tsv: og run eta's per-task history of this box, for the step times
     │                     #   and the hours left (Where a Run Stands); no sample id, no path
     └── dag_*.svg
 ```
@@ -379,7 +381,7 @@ Scripts with no module, and why:
 | `02a-alignment-bwamem2.sh`, `03a-gatk-haplotypecaller.sh`, `03b-freebayes.sh`, `03c-strelka2-germline.sh`, `03d-octopus.sh`, `03e-clair3.sh` | alternative and legacy aligners and callers, kept for benchmarking: the pipeline aligns with minimap2 and calls with DeepVariant, and takes the VCF of any other caller in the `vcf` column |
 | `02b-alignment-longread.sh`, `04c-sniffles2.sh` | the long-read path: the samplesheet holds one short-read BAM per sample |
 | `04a-tiddit.sh` | an alternative to Manta; its local assembly needs the classic BWA index |
-| `04b-gridss.sh` | needs a 31 GB Java heap and the BWA index, more than the SV modules are sized for |
+| `04b-gridss.sh` | needs a 32 GB container (a 23.75 GiB Java heap) and the BWA index, more than the SV modules are sized for |
 | `14-imputation-prep.sh` | writes per-chromosome files for an upload to an imputation server, a manual step |
 | `29-mutect2-somatic.sh` | experimental tumor-only somatic calling |
 | `chip-to-vcf.sh` | turns consumer array data into a VCF: an input for the pipeline, not a step on one |
@@ -445,7 +447,7 @@ Every task script runs under `bash -euo pipefail` (`process.shell` in `conf/base
 
 With `-profile docker` every container runs with `--network none` (`process.containerOptions` in `nextflow.config`). The steps read only their inputs, so a tool that tries to download something at run time fails instead of fetching an unpinned file. The `singularity` profile does not cut the network.
 
-One process runs on the host instead of in a container: `PRS` starts pgsc_calc, a Nextflow pipeline of its own that starts its own containers. It gets the images of `versions.env` through `conf/containers.config` (`ext.pipeline_images`, written by `scripts/ci/gen-containers-config.sh`), and gives every one of its containers `-u` with your ids and `--network none`, followed by the run's own `docker.runOptions` and the `PRS` process's `containerOptions` less their user and network flags ([step 25](25-prs.md#what-the-script-does-internally)). With `--pgsc_calc <genome_dir>/tools/pgsc_calc-<release>` (setup.sh installs it with its nf-schema plugin) it runs offline; without, the task first fetches GitHub's archive of the pinned release, checked against `PGSC_CALC_SHA256`, and Nextflow the plugin.
+One process runs on the host instead of in a container: `PRS` starts pgsc_calc, a Nextflow pipeline of its own that starts its own containers. It gets the images of `versions.env` through `conf/containers.config` (`ext.pipeline_images`, written by `scripts/ci/gen-containers-config.sh`), and passes the run's `docker.runOptions` and the `PRS` process's `containerOptions` to those containers. It refuses inherited network flags, sets `--network none`, and appends `--user` with your IDs ([step 25](25-prs.md#what-the-script-does-internally)). With `--pgsc_calc <genome_dir>/tools/pgsc_calc-<release>` (setup.sh installs it with its nf-schema plugin) it runs offline; without, the task first fetches GitHub's archive of the pinned release, checked against `PGSC_CALC_SHA256`, and Nextflow the plugin.
 
 ### Cyrius, opt-in
 

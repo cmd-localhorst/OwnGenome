@@ -2,7 +2,8 @@
 # The STRchive catalog of steps 09 and 9b: setup.sh installs it, step 09 runs
 # on it by default, step 9b grades with the catalog step 09 ran on, and
 # EH_CATALOG=bundled keeps the call of before. The fake download serves the
-# two real STRchive files of versions.env, which this case fetches itself.
+# two real STRchive files of versions.env, from the checked-in copies under
+# tests/parity/inputs/str-catalog (a download only when none matches).
 # setup.sh converts them with og str catalog, which a hook runs for real on
 # the host (bin/og; the Guard fake-docker job builds it into bin/.og).
 # setup.sh's og check wants both Linux builds, so the case puts a stand-in
@@ -46,10 +47,17 @@ SERVED="${CASE_WORK}/served" BAD="${CASE_WORK}/served-bad"
 mkdir -p "$SERVED" "$BAD"
 # The real curl, not the fake one first on PATH.
 REAL_CURL=$(PATH=${PATH#"${REPO_ROOT}/scripts/ci/fake-docker:"} command -v curl) || fail "no curl on the system PATH"
+# The checked-in copy of the pinned release (credited in NOTICE) when there is one, so a github.com
+# outage cannot fail this case; a download only when STRCHIVE_VERSION moved ahead of the copies.
+FIXDIR="${REPO_ROOT}/tests/parity/inputs/str-catalog"
 for name in "$EH_FILE" "$LOCI_FILE"; do
-  "$REAL_CURL" -fsSL --retry 2 --retry-delay 5 --max-time 60 -o "${SERVED}/${name}" \
-    "https://github.com/dashnowlab/STRchive/releases/download/${STRCHIVE_VERSION}/${name}" \
-    || echo "download of ${name} failed"
+  if [ -f "${FIXDIR}/${name}.gz" ]; then
+    gzip -dc "${FIXDIR}/${name}.gz" > "${SERVED}/${name}" || echo "could not unpack ${FIXDIR}/${name}.gz"
+  else
+    "$REAL_CURL" -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 120 -o "${SERVED}/${name}" \
+      "https://github.com/dashnowlab/STRchive/releases/download/${STRCHIVE_VERSION}/${name}" \
+      || echo "download of ${name} failed"
+  fi
 done
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 [ "$(sha "${SERVED}/${EH_FILE}")" = "$STRCHIVE_EH_SHA256" ] || fail "the served ${EH_FILE} is not the pinned file"
@@ -201,3 +209,17 @@ rm -f "${EH_DIR}/sample1_eh_stranger.vcf"
 : > "$FAKE_DOCKER_LOG"
 run_expect 0 stranger-after-bundled "${SCRIPTS}/09b-stranger.sh" sample1
 docker_log_has 'variant_catalog_grch38\.json' "after EH_CATALOG=bundled step 9b did not grade with Stranger's GRCh38 catalog"
+
+# The setup stamp is a handoff between the two installers. Both choices
+# must write identical bytes on independent installs from the pinned inputs.
+for extra in no yes; do
+  for side in direct og; do
+    rm -f "${DIR}/catalog.json" "${DIR}/str_ranges.tsv" "${DIR}/catalog.stamp"
+    install=("${REPO_ROOT}/bin/og" setup install)
+    [ "$side" != og ] || install=("${SCRIPTS}/setup.sh")
+    STR_EXTRA_LOCI="$extra" FAKE_DOWNLOAD_DIR="$SERVED" \
+      run_expect 0 "stamp-$side-$extra" "${install[@]}" --strchive-data "$GENOME_DIR"
+    cp "${DIR}/catalog.stamp" "${CASE_WORK}/stamp-$side-$extra"
+  done
+  cmp "${CASE_WORK}/stamp-direct-$extra" "${CASE_WORK}/stamp-og-$extra"
+done

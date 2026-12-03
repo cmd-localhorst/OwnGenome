@@ -325,6 +325,12 @@ pub fn json_of(s: &Summary, specs: &[Spec]) -> Result<Value, Malformed> {
     m.insert("generated_utc".into(), s.need("generated_utc")?.clone());
     let charts = specs.iter().map(Spec::to_value).collect();
     m.insert("charts".into(), Value::Array(charts));
+    if og_summary::secondary_findings::filtered(s.root()) {
+        m.insert(
+            og_summary::secondary_findings::FIELD.into(),
+            Value::Bool(false),
+        );
+    }
     Ok(Value::Object(m))
 }
 
@@ -355,7 +361,7 @@ fn parse(args: &[String]) -> Result<(String, Option<String>), String> {
 }
 
 /// `Sections: missing 28, ok 20`: the sections counted by state, as `og
-/// report render` and `bin/render_report.py` end.
+/// report render` ends (and `bin/render_report.py` ended).
 fn state_counts(s: &Summary) -> Result<String, Malformed> {
     let Some(Value::Object(secs)) = s.get("sections") else {
         return Err(Malformed("summary.sections is not an object".into()));
@@ -395,6 +401,7 @@ pub fn cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let run = || -> Result<String, String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
         let s = Summary::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+        crate::render::check_visibility(&path, None, s.root())?;
         if let Some(dest) = &dest {
             let v = json(&s).map_err(|e| format!("{path}: {e}"))?;
             let opts = Dump {

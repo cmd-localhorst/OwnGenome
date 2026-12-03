@@ -296,7 +296,7 @@ fn a_carrier_row_keeps_clinvar_condition() {
     let c = Carrier::read(ASSETS, &h, &no_deletions())
         .unwrap()
         .to_json();
-    let carriers = rows(&c, "carriers");
+    let carriers = rows(&c, "uncertain");
     let at = |pos: &str| {
         *carriers
             .iter()
@@ -316,6 +316,33 @@ fn a_carrier_row_keeps_clinvar_condition() {
     assert!(with.contains_key("condition"));
     let without = at(":117559600 ");
     assert!(!without.contains_key("clinvar_condition"), "{without:?}");
+}
+
+#[test]
+fn carrier_and_acmg_rows_agree_about_the_clinvar_condition() {
+    let hits = vec![
+        hit("chr10", 43_100_000, "RET", HIRSCHSPRUNG),
+        hit("chr10", 43_114_500, "RET", MEN2),
+        hit("chr7", 117_559_590, "CFTR", ";CLNDN=Cystic_fibrosis"),
+    ];
+    let sf = tier(ASSETS, hits.clone());
+    let c = Carrier::read(ASSETS, &Ok((Floor::default(), hits)), &no_deletions())
+        .unwrap()
+        .to_json();
+    let carriers = rows(&c, "uncertain");
+    for (pos, other) in [(43_100_000, true), (43_114_500, false)] {
+        let sf = sf_row(&sf, pos);
+        let carrier = carriers
+            .iter()
+            .find(|m| s(m, "variant") == s(sf, "variant"))
+            .unwrap();
+        assert_eq!(s(carrier, "clinvar_condition"), s(sf, "clinvar_condition"));
+        assert_eq!(mark(carrier), mark(sf));
+        assert_eq!(mark(carrier), Some(&Value::Bool(other)));
+    }
+    let cftr = carriers.iter().find(|m| s(m, "gene") == "CFTR").unwrap();
+    assert_eq!(s(cftr, "clinvar_condition"), "Cystic fibrosis");
+    assert!(mark(cftr).is_none(), "{cftr:?}");
 }
 
 #[test]
@@ -448,4 +475,220 @@ fn ids_without_a_name_are_kept_and_never_mark() {
     );
     assert!(m.contains_key("acmg_phenotype"), "{m:?}");
     assert_eq!(mark(m), Some(&Value::Bool(false)), "{m:?}");
+}
+
+#[test]
+fn cardiomyopathy_matches_the_listed_subtype_and_table_footnotes() {
+    let mut wrong = Vec::new();
+    for (gene, info, different) in [
+        ("MYH7", ";CLNDN=Dilated_cardiomyopathy_1S", false),
+        (
+            "MYH7",
+            ";CLNDN=Unknown_disease_name;CLNDISDB=OMIM:613426",
+            false,
+        ),
+        ("TNNT2", ";CLNDN=Hypertrophic_cardiomyopathy_2", false),
+        (
+            "TNNT2",
+            ";CLNDN=Unknown_disease_name;CLNDISDB=OMIM:115195",
+            false,
+        ),
+        (
+            "PRKAG2",
+            ";CLNDN=Unknown_disease_name;CLNDISDB=OMIM:261740",
+            false,
+        ),
+        (
+            "PRKAG2",
+            ";CLNDN=Unknown_disease_name;CLNDISDB=OMIM:194200",
+            false,
+        ),
+        (
+            "PRKAG2",
+            ";CLNDN=Lethal_congenital_glycogen_storage_disease_of_heart",
+            false,
+        ),
+        (
+            "PRKAG2",
+            ";CLNDN=Glycogen_storage_disease_of_heart,_lethal_congenital;CLNDISDB=OMIM:261740",
+            false,
+        ),
+        ("LMNA", ";CLNDN=Atrial_fibrillation", false),
+        (
+            "PKP2",
+            ";CLNDN=Left-dominant_arrhythmogenic_cardiomyopathy",
+            true,
+        ),
+        (
+            "PKP2",
+            ";CLNDN=Arrhythmogenic_left_ventricular_cardiomyopathy",
+            true,
+        ),
+        (
+            "PKP2",
+            ";CLNDN=Arrhythmogenic_cardiomyopathy|Dilated_cardiomyopathy",
+            true,
+        ),
+        ("TTN", ";CLNDN=Cardiomyopathy,_dilated,_1G", false),
+        ("TTN", ";CLNDN=Hypertrophic_cardiomyopathy", true),
+        ("TTN", ";CLNDN=Cardiomyopathy", false),
+        ("TTN", ";CLNDN=Familial_cardiomyopathy", false),
+        ("TTN", ";CLNDN=Primary_familial_cardiomyopathy", false),
+        (
+            "TTN",
+            ";CLNDN=Early-onset_myopathy_with_fatal_cardiomyopathy",
+            true,
+        ),
+        ("TNNI3", ";CLNDN=Restrictive_cardiomyopathy", true),
+        ("FLNC", ";CLNDN=Restrictive_cardiomyopathy", true),
+        (
+            "TTN",
+            ";CLNDN=Cardiomyopathy|Hypertrophic_cardiomyopathy",
+            true,
+        ),
+        ("TTN", ";CLNDN=Limb-girdle_muscular_dystrophy", true),
+        (
+            "MYBPC3",
+            ";CLNDN=Cardiomyopathy,_familial_hypertrophic,_4",
+            false,
+        ),
+        ("MYBPC3", ";CLNDN=Dilated_cardiomyopathy", true),
+        (
+            "MYBPC3",
+            ";CLNDN=Left_ventricular_noncompaction_cardiomyopathy",
+            true,
+        ),
+        (
+            "PKP2",
+            ";CLNDN=Arrhythmogenic_right_ventricular_dysplasia",
+            false,
+        ),
+        ("PKP2", ";CLNDN=Arrhythmogenic_cardiomyopathy", false),
+        ("PKP2", ";CLNDN=Dilated_cardiomyopathy", true),
+        ("DSP", ";CLNDN=Dilated_cardiomyopathy", false),
+        ("MYH7", ";CLNDN=Dilated_cardiomyopathy", false),
+        ("FLNC", ";CLNDN=Hypertrophic_cardiomyopathy", false),
+        ("TNNT2", ";CLNDN=Hypertrophic_cardiomyopathy", false),
+        ("PLN", ";CLNDN=Hypertrophic_cardiomyopathy", false),
+        (
+            "PLN",
+            ";CLNDN=Arrhythmogenic_right_ventricular_cardiomyopathy",
+            false,
+        ),
+        (
+            "LMNA",
+            ";CLNDN=Arrhythmogenic_right_ventricular_cardiomyopathy",
+            false,
+        ),
+        ("LMNA", ";CLNDN=Emery-Dreifuss_muscular_dystrophy", true),
+        ("SCN5A", ";CLNDN=Dilated_cardiomyopathy_1E", false),
+        (
+            "SCN5A",
+            ";CLNDN=Condition_of_uncertain_name;CLNDISDB=OMIM:601154",
+            false,
+        ),
+        ("SCN5A", ";CLNDN=Hypertrophic_cardiomyopathy", true),
+        ("PRKAG2", ";CLNDN=PRKAG2-related_cardiomyopathy", false),
+        ("PRKAG2", ";CLNDN=PRKAG2_syndrome", false),
+        (
+            "PRKAG2",
+            ";CLNDN=Condition_of_uncertain_name;CLNDISDB=MedGen:C6063050",
+            false,
+        ),
+        ("PRKAG2", ";CLNDN=Dilated_cardiomyopathy", true),
+        (
+            "TTN",
+            ";CLNDN=Hypertrophic_cardiomyopathy|Dilated_cardiomyopathy",
+            false,
+        ),
+        (
+            "TTN",
+            ";CLNDN=Condition_of_uncertain_name;CLNDISDB=OMIM:604145",
+            false,
+        ),
+    ] {
+        let (chrom, pos) = if gene == "TTN" {
+            // A synthetic site inside the high-PSI regions in the shipped rules.
+            ("chr2", 178_600_001)
+        } else {
+            ("chr1", 1_000_000)
+        };
+        let card = tier(ASSETS, vec![hit(chrom, pos, gene, info)]);
+        let observed = mark(sf_row(&card, pos)).cloned();
+        println!("CONDITION\t{gene}\t{info}\t{observed:?}");
+        if observed != Some(Value::Bool(different)) {
+            wrong.push(format!(
+                "{gene} {info}: expected {different}, got {observed:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn table_one_cardiomyopathy_rows_match_the_primary_name_and_id_independently() {
+    type ListedConditions<'a> = (&'a str, &'a [(&'a str, &'a str)]);
+    let groups: &[ListedConditions<'_>] = &[
+        (
+            "Arrhythmogenic_right_ventricular_cardiomyopathy",
+            &[
+                ("PKP2", "609040"),
+                ("DSP", "607450"),
+                ("DSC2", "610476"),
+                ("TMEM43", "604400"),
+                ("DSG2", "610193"),
+            ],
+        ),
+        (
+            "Dilated_cardiomyopathy",
+            &[
+                ("TNNT2", "601494"),
+                ("LMNA", "115200"),
+                ("FLNC", "617047"),
+                ("TTN", "604145"),
+                ("BAG3", "613881"),
+                ("DES", "604765"),
+                ("RBM20", "613172"),
+                ("TNNC1", "611879"),
+                ("PLN", "609909"),
+            ],
+        ),
+        (
+            "Hypertrophic_cardiomyopathy",
+            &[
+                ("MYH7", "192600"),
+                ("MYBPC3", "115197"),
+                ("TNNI3", "613690"),
+                ("TPM1", "115196"),
+                ("MYL3", "608751"),
+                ("ACTC1", "612098"),
+                ("PRKAG2", "600858"),
+                ("MYL2", "608758"),
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for &(disease, genes) in groups {
+        for &(gene, id) in genes {
+            let (chrom, pos) = if gene == "TTN" {
+                ("chr2", 178_600_001)
+            } else {
+                ("chr1", 1_000_000)
+            };
+            for info in [
+                format!(";CLNDN={disease}"),
+                format!(";CLNDN=Unknown_disease_name;CLNDISDB=OMIM:{id}"),
+            ] {
+                let card = tier(ASSETS, vec![hit(chrom, pos, gene, &info)]);
+                let observed = mark(sf_row(&card, pos));
+                println!("CONDITION\t{gene}\t{info}\t{observed:?}");
+                if observed != Some(&Value::Bool(false)) {
+                    wrong.push(format!(
+                        "{gene} {info}: expected a matching condition, got {observed:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -354,6 +354,26 @@ fn task(hash: &str, status: &str, exit: &str, peak: Option<i128>) -> TraceTask {
 }
 
 #[test]
+fn exit_3_jvm_oom_then_attempt_2_is_one_retry() {
+    let mut attempt1 = task("jv/1", "FAILED", "3", Some(7 * G));
+    attempt1.process = Some("MOCHA_CALL".into());
+    let mut attempt2 = task("jv/2", "COMPLETED", "0", Some(9 * G));
+    attempt2.process = Some("MOCHA_CALL".into());
+    attempt2.attempt = "2".into();
+    attempt2.memory_bytes = Some(16 * G);
+
+    let mut non_oom1 = task("no/1", "FAILED", "1", Some(2 * G));
+    non_oom1.process = Some("FASTP".into());
+    let mut non_oom2 = task("no/2", "COMPLETED", "0", Some(2 * G));
+    non_oom2.process = Some("FASTP".into());
+    non_oom2.attempt = "2".into();
+
+    let t = by_process(trace_memory(&[attempt1, attempt2, non_oom1, non_oom2]));
+    assert_eq!(t["MOCHA_CALL"].oom_retry, 1, "{t:?}");
+    assert_eq!(t["FASTP"].oom_retry, 0, "{t:?}");
+}
+
+#[test]
 fn a_running_row_after_a_finished_one_of_the_same_attempt_keeps_the_finished_ratio() {
     let rows = [
         task("ab/1", "COMPLETED", "0", Some(6 * G)),

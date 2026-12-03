@@ -876,13 +876,13 @@ fn report_only_reads_strings_and_nested_braces() {
     let d = nf_copy(&tmp);
     let config = d.join("nextflow.config");
     let text = fs::read_to_string(&config).unwrap();
-    let block = "withName: 'MITO_DELETIONS' {\n        errorStrategy = { task.exitStatus in [143,137,104,134,139,247] && task.attempt == 1 ? 'retry' : 'ignore' }";
+    let block = "withName: 'MITO_DELETIONS' {\n        errorStrategy = { task.exitStatus in [143,137,104,134,139,247,3] && task.attempt == 1 ? 'retry' : 'ignore' }";
     assert!(text.contains(block));
     fs::write(
         &config,
         text.replacen(
             block,
-            "withName: 'MITO_DELETIONS' {\n        errorStrategy = { def why = { it }; task.exitStatus in [143,137,104,134,139,247] && task.attempt == 1 ? 'retry' : 'ignore' }",
+            "withName: 'MITO_DELETIONS' {\n        errorStrategy = { def why = { it }; task.exitStatus in [143,137,104,134,139,247,3] && task.attempt == 1 ? 'retry' : 'ignore' }",
             1,
         ),
     )

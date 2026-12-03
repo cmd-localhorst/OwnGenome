@@ -23,7 +23,7 @@
 . "$(dirname "$0")/lib.sh"
 
 echo "+ scripts/setup.sh --parascopy-data"
-"${REPO}/scripts/setup.sh" --parascopy-data "$GENOME_DIR"
+"${REPO}/bin/og" setup install --parascopy-data "$GENOME_DIR"
 DATA="${GENOME_DIR}/reference/parascopy-${PARASCOPY_DATA_VERSION}"
 COMMITTED="$(awk -F'\t' '!/^#/ && $3 == "main" {print $1 ".gz"}' "${REPO}/assets/parascopy_models_v1.7.txt" | LC_ALL=C sort)"
 for pop in AFR AMR EAS EUR SAS; do

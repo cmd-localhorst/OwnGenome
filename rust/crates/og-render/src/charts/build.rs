@@ -713,13 +713,30 @@ fn mito(s: &Summary) -> Result<Option<Spec>, Malformed> {
             format!("m.{p}{}>{alt}", py(need(x, "ref", &sp_at)?)?),
             Value::Float(need_float(af, &format!("{sp_at}.af"))?),
         );
+        let origin_edge = get(x, "origin_edge", &sp_at)?.is_some_and(truthy);
+        let low_af = get(x, "low_af", &sp_at)?.is_some_and(truthy);
+        let mut flags = Vec::new();
+        if origin_edge {
+            flags.push("origin edge");
+        }
+        if low_af {
+            flags.push("low AF (<10%)");
+        }
         m.chrom = Some("chrM".into());
         m.pos = Some(py_int(pos, &format!("{sp_at}.pos"))?);
-        m.tone = Tone::Attention;
+        m.tone = if flags.is_empty() {
+            Tone::Attention
+        } else {
+            Tone::Muted
+        };
         m.anchor = Some("mito".into());
         m.locus = Some(format!("chrM:{p}"));
         m.kind = Some(MarkKind::Site);
-        m.detail = format!("allele fraction {}", py(af)?);
+        m.detail = if flags.is_empty() {
+            format!("allele fraction {}", py(af)?)
+        } else {
+            format!("allele fraction {} ({})", py(af)?, flags.join("; "))
+        };
         marks.push(m);
     }
     let missing = match (sites, get(d, "heteroplasmic", path)?.filter(|v| truthy(v))) {

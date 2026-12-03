@@ -21,10 +21,11 @@ name: Freshness
 # the `freshness` label, and this run edits the issue every month anyway.
 #
 # The run goes red when a lookup fails (an empty or failed answer is an
-# error, never "current"), a download link does not answer 200, or a PGS ID's
+# error, never "current"), a download link fails (anything but HTTP 200 or 206)
+# without an active dated exception for that exact URL and 5xx code, or a PGS ID's
 # label names another trait. The issue is written first, so it says why.
 #
-# Pull requests that touch scripts/, docs/ or assets/pgs_scores.tsv get the
+# Pull requests that touch scripts/, docs/, the source table or the PGS table get the
 # parts that fail fast: the download URLs the change adds, the PGS labels when
 # assets/pgs_scores.tsv or scripts/25-prs.sh changes, and a dry run of the
 # report when its own code or versions.env changes. The
@@ -87,8 +88,8 @@ concurrency:
 jobs:
   # Every pull request starts this workflow, so main can require its checks.
   # This job says whether a pull request touches scripts/, docs/,
-  # versions.env, assets/pgs_scores.tsv, the curated PGx tables,
-  # rust/crates/og-fresh/ or this file;
+  # versions.env, assets/data-sources.tsv, assets/pgs_scores.tsv, the curated PGx tables,
+  # the Rust crates that implement these checks, or this file;
   # when it does not, self-tests and pull-request are skipped, which GitHub
   # counts as passed.
   # Outside a pull request the answer is always run=true. A failed or missing
@@ -115,12 +116,18 @@ jobs:
         # Three dots: what the branch changed since it left main, as a paths
         # filter sees it, whatever main did meanwhile.
         run: |
+          set -euo pipefail
           if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           git diff --name-only "${BASE}...${HEAD_SHA}" > "${RUNNER_TEMP}/changed.txt"
           cat "${RUNNER_TEMP}/changed.txt"
-          if grep -qE '^(scripts|docs|rust/crates/og-fresh)/|^(versions\.env|assets/pgs_scores\.tsv|assets/pgx_(contraindications|inhibitors|genes)\.tsv|\.github/workflows/freshness\.yml)$' "${RUNNER_TEMP}/changed.txt"; then
+          if grep -E '^(scripts|docs|rust/crates/og-(dev|fresh|setup))/|^(versions\.env|assets/(data-sources|pgs_scores)\.tsv|assets/pgx_(contraindications|inhibitors|genes)\.tsv|\.github/workflows/freshness\.yml|rust/Cargo\.lock)$' "${RUNNER_TEMP}/changed.txt" >/dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
+            rc=$?
+            if [ "$rc" -ne 1 ]; then
+              echo "ERROR: could not match Freshness scope (grep exited $rc)" >&2
+              exit "$rc"
+            fi
             echo "Nothing the freshness checks read changed: they are skipped."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
@@ -140,28 +147,45 @@ jobs:
       - name: Install the toolchain rust/rust-toolchain.toml pins
         working-directory: rust
         run: |
+          set -euo pipefail
           channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          if [ -z "$channel" ]; then
+            echo "ERROR: could not read the pinned Rust toolchain" >&2
+            exit 1
+          fi
           rustup toolchain install "$channel" --profile minimal
           rustc --version
 
       - name: Build og
         working-directory: rust
-        run: cargo build --release --locked -p og --no-default-features
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p og --no-default-features
 
       - name: og dev freshness self-test (a bogus image, a missing tag and a bogus URL must exit non-zero; a planted PGx table row whose CPIC level moved must show as drift)
-        run: rust/target/release/og dev freshness --self-test
+        run: |
+          set -euo pipefail
+          rust/target/release/og dev freshness --self-test
 
-      # check-links.sh and check-pgs-labels.sh read with og dev versions
-      # expand and og dev pgs (rust/crates/og-dev), the og built above.
-      - name: check-links.sh self-test (a 404, no answer, an unreadable versions.env line and an empty tree must fail; a github.com 5xx is asked again, and one that lasts fails naming the outage)
-        env:
-          OG: ${{ github.workspace }}/rust/target/release/og
-        run: scripts/ci/check-links.sh --self-test
+      - name: og dev links self-test (a 404, no answer, unreadable pins and an empty tree must fail)
+        run: |
+          set -euo pipefail
+          rust/target/release/og dev links --self-test
 
       - name: check-pgs-labels.sh self-test (a wrong label, an empty answer, no answer and an effect of true must fail)
         env:
           OG: ${{ github.workspace }}/rust/target/release/og
-        run: scripts/ci/check-pgs-labels.sh --self-test
+        run: |
+          set -euo pipefail
+          scripts/ci/check-pgs-labels.sh --self-test
+
+      # The pull-request job takes this og instead of building it again.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: og-freshness
+          path: rust/target/release/og
+          if-no-files-found: error
+          retention-days: 1
 
   pull-request:
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || inputs.pr_base != '') && needs.self-tests.result == 'success' }}
@@ -179,55 +203,81 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASES: ${{ github.event.pull_request.base.sha || inputs.pr_base }}
         run: |
+          set -euo pipefail
           if [ "$EVENT" != pull_request ]; then
             for b in $BASES; do
               [[ "$b" =~ ^[0-9a-f]{40}$ ]] || { echo "ERROR: pr_base takes full commit shas (the value is not echoed)"; exit 1; }
               git merge-base --is-ancestor "$b" HEAD || { echo "ERROR: ${b} is not an ancestor of ${GITHUB_SHA}"; exit 1; }
             done
           fi
-          for b in $BASES; do git diff --name-only "$b" HEAD; done | awk '!seen[$0]++' > "${RUNNER_TEMP}/changed.txt"
+          for b in $BASES; do
+            if ! git diff --name-only "$b" HEAD; then
+              echo "ERROR: could not list changed files since $b" >&2
+              exit 1
+            fi
+          done | awk '!seen[$0]++' > "${RUNNER_TEMP}/changed.txt"
           cat "${RUNNER_TEMP}/changed.txt"
-          has() { grep -qxE "$1" "${RUNNER_TEMP}/changed.txt" && echo true || echo false; }
-          {
-            echo "prs=$(has 'scripts/25-prs\.sh|assets/pgs_scores\.tsv|scripts/ci/check-pgs-labels\.sh|\.github/workflows/freshness\.yml')"
-            echo "report=$(has 'rust/crates/og-fresh/.*|versions\.env|assets/pgx_(contraindications|inhibitors|genes)\.tsv|\.github/workflows/freshness\.yml')"
-          } >> "$GITHUB_OUTPUT"
+          has() {
+            local rc
+            if grep -xE "$1" "${RUNNER_TEMP}/changed.txt" >/dev/null; then
+              echo true
+            else
+              rc=$?
+              if [ "$rc" -ne 1 ]; then
+                echo "ERROR: could not match Freshness PR inputs (grep exited $rc)" >&2
+                return "$rc"
+              fi
+              echo false
+            fi
+          }
+          prs=$(has 'scripts/25-prs\.sh|assets/pgs_scores\.tsv|scripts/ci/check-pgs-labels\.sh|\.github/workflows/freshness\.yml')
+          report=$(has 'rust/crates/og-fresh/.*|versions\.env|assets/pgx_(contraindications|inhibitors|genes)\.tsv|\.github/workflows/freshness\.yml')
+          printf 'prs=%s\nreport=%s\n' "$prs" "$report" >> "$GITHUB_OUTPUT"
 
-      # og dev freshness (rust/crates/og-fresh) writes the report, and the
-      # link and label checks read with og dev versions expand and og dev
-      # pgs: the toolchain rust/rust-toolchain.toml pins, og built without
-      # the BAM reader, which none of them needs.
-      - name: Install the toolchain rust/rust-toolchain.toml pins
-        working-directory: rust
+      # The report and the link and label checks use og without the BAM
+      # reader: the one self-tests built and checked, at the same path, so
+      # this job does not compile it a second time.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: og-freshness
+          path: rust/target/release
+
+      - name: og from self-tests
         run: |
-          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          rustup toolchain install "$channel" --profile minimal
-          rustc --version
-
-      - name: Build og
-        working-directory: rust
-        run: cargo build --release --locked -p og --no-default-features
+          set -euo pipefail
+          chmod 755 rust/target/release/og
+          rust/target/release/og version
 
       - name: Every download URL this pull request adds answers
         env:
           BASES: ${{ github.event.pull_request.base.sha || inputs.pr_base }}
-          OG: ${{ github.workspace }}/rust/target/release/og
-        # The exit is inside the braces: a variable set left of a pipe is lost, so
-        # the failure has to leave as the left side's status (pipefail).
         run: |
-          { rc=0; for b in $BASES; do scripts/ci/check-links.sh --since "$b" || rc=1; done; exit "$rc"; } | tee -a "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          if ! now=$(date +%s) || ! [[ "$now" =~ ^[0-9]{1,12}$ ]]; then
+            echo "ERROR: could not read the clock for the link-check deadline" >&2
+            exit 1
+          fi
+          export LINKS_BATCH_DEADLINE=$((10#$now + 240))
+          {
+            rc=0
+            for b in $BASES; do rust/target/release/og dev links --since "$b" || rc=1; done
+            exit "$rc"
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Every PGS ID's label matches the PGS Catalog
         if: steps.changed.outputs.prs == 'true'
         env:
           OG: ${{ github.workspace }}/rust/target/release/og
-        run: scripts/ci/check-pgs-labels.sh | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -euo pipefail
+          scripts/ci/check-pgs-labels.sh | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Report dry run (no issue is written)
         if: steps.changed.outputs.report == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           rc=0
           rust/target/release/og dev freshness --unreachable-warns --out "${RUNNER_TEMP}/fresh.md" > /dev/null || rc=$?
           cat "${RUNNER_TEMP}/fresh.md" >> "$GITHUB_STEP_SUMMARY"
@@ -235,10 +285,10 @@ jobs:
           exit "$rc"
 
   # Only main writes the issue, so a manual run on another branch cannot
-  # replace the report with that branch's results.
+  # replace the report with that branch's results. The report runs separately
+  # from self-tests so a failed control cannot hide the scheduled report.
   report:
-    if: ${{ !cancelled() && needs.self-tests.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-    needs: self-tests
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -253,13 +303,20 @@ jobs:
       - name: Install the toolchain rust/rust-toolchain.toml pins
         working-directory: rust
         run: |
+          set -euo pipefail
           channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          if [ -z "$channel" ]; then
+            echo "ERROR: could not read the pinned Rust toolchain" >&2
+            exit 1
+          fi
           rustup toolchain install "$channel" --profile minimal
           rustc --version
 
       - name: Build og
         working-directory: rust
-        run: cargo build --release --locked -p og --no-default-features
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p og --no-default-features
 
       - name: Run the three checks
         id: checks
@@ -268,48 +325,74 @@ jobs:
           OG: ${{ github.workspace }}/rust/target/release/og
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          set -euo pipefail
           out="${RUNNER_TEMP}"
-          f=0; l=0; p=0
+          f=0; l=0; p=0; clock=0
           rust/target/release/og dev freshness --out "${out}/fresh.md" > /dev/null || f=$?
-          scripts/ci/check-links.sh > "${out}/links.md" || l=$?
-          scripts/ci/check-pgs-labels.sh > "${out}/pgs.md" || p=$?
+          rust/target/release/og dev links > "${out}/links.md" 2>&1 || l=$?
+          scripts/ci/check-pgs-labels.sh > "${out}/pgs.md" 2>&1 || p=$?
+          if ! report_date=$(date -u +%Y-%m-%d) || ! [[ "$report_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "ERROR: could not read the Freshness report date" >&2
+            report_date="date unavailable"
+            clock=1
+          fi
           part() {
-            if [ -s "$1" ]; then cat "$1"; else echo "(no output; the check exited $2, see the run log)"; fi
+            # The trailing dot preserves the section's last newline.
+            if ! section=$(cat "$1" && printf .); then
+              printf -v section 'ERROR: could not read the %s report\n' "$3"
+              return 1
+            elif [ "$section" = . ]; then
+              printf -v section '(no output; the check exited %s, see the run log)\n' "$2"
+            else
+              section=${section%.}
+            fi
           }
+          part "${out}/fresh.md" "$f" "pins and databases" || f=1
+          pins=$section
+          part "${out}/links.md" "$l" "download links" || l=1
+          links=$section
+          part "${out}/pgs.md" "$p" "PGS labels" || p=1
+          pgs=$section
           state() { if [ "$1" -eq 0 ]; then echo "clean"; else echo "**needs attention** (exit $1)"; fi; }
+          pins_state=$(state "$f")
+          links_state=$(state "$l")
+          pgs_state=$(state "$p")
           {
             echo "<!-- freshness-report: edited by .github/workflows/freshness.yml -->"
-            echo "Monthly report from the Freshness workflow, $(date -u +%Y-%m-%d): ${RUN_URL}"
+            echo "Monthly report from the Freshness workflow, ${report_date}: ${RUN_URL}"
             echo ""
             echo "Each run edits this issue. Closing it is fine: the next run reopens it."
             echo ""
-            echo "- Pins and databases: $(state "$f")"
-            echo "- Download links: $(state "$l")"
-            echo "- PGS labels: $(state "$p")"
+            echo "- Pins and databases: $pins_state"
+            echo "- Download links: $links_state"
+            echo "- PGS labels: $pgs_state"
             echo ""
             echo "## Pins and databases"
             echo ""
-            part "${out}/fresh.md" "$f"
+            printf '%s' "$pins"
             echo ""
-            echo "## Download links in scripts/ and docs/"
+            echo "## Download links in scripts/, docs/ and the setup source table"
             echo ""
-            part "${out}/links.md" "$l"
+            printf '%s' "$links"
             echo ""
             echo "## PGS IDs in assets/pgs_scores.tsv"
             echo ""
-            part "${out}/pgs.md" "$p"
+            printf '%s' "$pgs"
           } > "${out}/body.md"
           cat "${out}/body.md" >> "$GITHUB_STEP_SUMMARY"
-          echo "rc=$((f + l + p))" >> "$GITHUB_OUTPUT"
+          echo "rc=$((f + l + p + clock))" >> "$GITHUB_OUTPUT"
 
       - name: Create or edit the one freshness issue
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: rust/target/release/og dev freshness --update-issue "${RUNNER_TEMP}/body.md" --repo "${{ github.repository }}"
+        run: |
+          set -euo pipefail
+          rust/target/release/og dev freshness --update-issue "${RUNNER_TEMP}/body.md" --repo "${{ github.repository }}"
 
       - name: Fail when a check needs attention
         if: steps.checks.outputs.rc != '0'
         run: |
+          set -euo pipefail
           echo "A lookup failed, a link is dead or a PGS label is wrong: see the issue and the step summary."
           exit 1
 
@@ -328,12 +411,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          last=$(gh api "repos/${REPO}/commits?per_page=1" --jq '.[0].commit.committer.date')
-          if [ -z "$last" ]; then
-            echo "ERROR: could not read the date of the newest commit"
+          set -euo pipefail
+          if ! last=$(gh api "repos/${REPO}/commits?per_page=1" --jq '.[0].commit.committer.date') || [ -z "$last" ]; then
+            echo "ERROR: could not read the date of the newest commit" >&2
             exit 1
           fi
-          age=$(( ($(date -u +%s) - $(date -u -d "$last" +%s)) / 86400 ))
+          if ! now=$(date -u +%s) || ! timestamp=$(date -u -d "$last" +%s) ||
+             ! [[ "$now" =~ ^[0-9]{1,12}$ && "$timestamp" =~ ^[0-9]{1,12}$ ]]; then
+            echo "ERROR: could not read the dates for the freshness keepalive" >&2
+            exit 1
+          fi
+          age=$(( (10#$now - 10#$timestamp) / 86400 ))
           echo "Newest commit on the default branch: ${last} (${age} days ago)."
           if [ "$age" -gt 25 ]; then
             gh api -X PUT "repos/${REPO}/actions/workflows/freshness.yml/enable"

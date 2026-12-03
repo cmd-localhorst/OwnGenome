@@ -27,6 +27,9 @@ export REF_FASTA_URL="https://fake.invalid/reference/GRCh38_no_alt_analysis_set.
 REF_FASTA_MD5=$(fake_body "$REF_FASTA_URL" | fake_md5)
 REF_FAI_MD5=$(fake_body "${REF_FASTA_URL}.fai" | fake_md5)
 export REF_FASTA_MD5 REF_FAI_MD5
+# The fake downloads are placeholders, not the sizes assets/data-sources.tsv
+# records: setup.sh's disk check of the kept downloads is off here.
+export SETUP_DISK_CHECK=false
 
 # Clinical setup uses real archive layouts, served by the existing fake curl
 # and wget. CHECKSUMS is shared by basename, so it lists both VEP archives.
@@ -52,6 +55,32 @@ seed_clinical_downloads() {
     PCGR_DATA_SHA256=$(shasum -a 256 "${FAKE_DOWNLOAD_DIR}/pcgr_ref_data.20260620.grch38.tgz" | awk '{print $1}')
   fi
   export PCGR_DATA_SHA256
+}
+
+# stored_zip MEMBER BODY ZIP: a zip that stores the file BODY as MEMBER, for
+# the cases whose installers read a zip (og's reader takes it as a release).
+# The CRC-32 is the one gzip's trailer carries.
+stored_zip() {
+  local member=$1 body=$2 n crc
+  n=$(wc -c < "$body")
+  crc=$(mktemp "${CASE_WORK}/crc.XXXXXX")
+  gzip -nc < "$body" | tail -c 8 | head -c 4 > "$crc"
+  {
+    printf 'PK\003\004'; _le 20 2; _le 0 8; cat "$crc"; _le "$n" 4; _le "$n" 4; _le "${#member}" 2; _le 0 2
+    printf '%s' "$member"; cat "$body"
+    printf 'PK\001\002'; _le 20 2; _le 20 2; _le 0 8; cat "$crc"; _le "$n" 4; _le "$n" 4; _le "${#member}" 2; _le 0 16
+    printf '%s' "$member"
+    printf 'PK\005\006'; _le 0 4; _le 1 2; _le 1 2; _le $((46 + ${#member})) 4; _le $((30 + ${#member} + n)) 4; _le 0 2
+  } > "$3"
+  rm -f "$crc"
+}
+# _le VALUE BYTES: VALUE as BYTES little-endian bytes.
+_le() {
+  local i
+  for ((i = 0; i < $2; i++)); do
+    # shellcheck disable=SC2059  # the format is the byte
+    printf "\\$(printf '%03o' $(( ($1 >> (8 * i)) & 255 )))"
+  done
 }
 
 fail() {
@@ -90,11 +119,22 @@ seed_sample() {
   printf 'placeholder\n' > "${g}/${s}/vcf/${s}.vcf.gz.tbi"
 }
 
-# host_cpus, host_mem_gb: the --max_cpus and --max_memory (in GB) run-all.sh
-# passes when neither THREADS nor the option is given.
+# Host resources before the fake engine's memory cap.
 host_cpus() { getconf _NPROCESSORS_ONLN; }
 host_mem_gb() {
   awk '/^MemTotal:/ {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo $(( $(sysctl -n hw.memsize) / 1073741824 ))
+}
+
+# The fake Docker engine reports 16 GiB. run-all.sh uses that value when
+# the host has more RAM or cannot report its RAM.
+default_nextflow_mem_gb() {
+  local host_memory
+  host_memory=$(host_mem_gb)
+  if [ "$host_memory" -ge 1 ] && [ "$host_memory" -le 16 ]; then
+    echo "$host_memory"
+  else
+    echo 16
+  fi
 }
 
 # run_expect CODE NAME COMMAND [ARGS...]: run COMMAND, keep its output in
@@ -128,8 +168,12 @@ expect_rc() {
 
 # docker_log_has AWK_REGEX MESSAGE: fail with MESSAGE unless a line of the
 # docker/wget/curl log matches. One awk process, so no pipe can lose a match.
+# The regex reaches awk through the environment, as it is. awk -v would read
+# its backslashes as string escapes first, and gawk, the runner's awk, turns an
+# escape it does not know (\( or \.) into the bare character, so the same
+# pattern would match other lines under gawk than under mawk.
 docker_log_has() {
-  awk -v re="$1" '$0 ~ re { found = 1 } END { exit !found }' "$FAKE_DOCKER_LOG" || fail "$2"
+  DOCKER_LOG_RE="$1" awk 'BEGIN { re = ENVIRON["DOCKER_LOG_RE"] } $0 ~ re { found = 1 } END { exit !found }' "$FAKE_DOCKER_LOG" || fail "$2"
 }
 
 # hide_commands NAME...: point PATH at one directory of links to every command
@@ -222,6 +266,28 @@ mk() {
     *) mkdir -p "$(dirname "$h")"; : > "$h" ;;
   esac
 }
+# A tracked report is promoted by the real publisher, which reads its JSON.
+if [ "$#" -ge 3 ] && [ "$1 $2 $3" = '/pgp-bin/og report render' ]; then
+  run_id= summary= search= charts=
+  while [ "$#" -ge 2 ]; do
+    case "$1" in
+      --run-id) run_id=$2 ;;
+      --json) summary=$2 ;;
+      --search-index) search=$2 ;;
+      --charts-json) charts=$2 ;;
+    esac
+    shift
+  done
+  if [ -n "$run_id" ] && [ -n "$summary" ]; then
+    mk "$summary"
+    printf '{"run_id":"%s","sections":{}}\n' "$run_id" > "$(host_path "$summary")"
+    for output in "$search" "$charts"; do
+      [ -n "$output" ] || continue
+      mk "$output"
+      printf '{}\n' > "$(host_path "$output")"
+    done
+  fi
+fi
 q="['\"]?"
 path='/[^[:space:];&|"'\'']+'
 while read -r p; do

@@ -26,7 +26,7 @@ When `run-all.sh` ends, however it ends, a `planned` row gives way to the step's
 
 `assets/steps.tsv` has one row per step: its number, its label as `run-all.sh` prints it, its `--tools` name, whether `run-all.sh` records it in `run_status.tsv`, its Nextflow processes, the report sections it feeds, the steps whose output it reads, and its usual hours. The hours are the upper end of the step's time in the [runtime table](hardware-requirements.md#runtime-per-step); `hours_from` says whether that figure was measured or is the page's estimate, and is empty when the table has no time for the step. On a measured row, `hours_low` is the lower end of the same measured time, always below `hours`; a part that runs once per reference, such as building an index, is left out of it.
 
-`og dev steps-check` keeps the catalogue true (`cargo test -p og-dev` runs it on the checkout): every step `run-all.sh` plans has its row with the same label and tool, the recorded steps are the ones `og summary collect` checks for stale results, every report section belongs to the row of its step, every process in `modules/local` belongs to a step, and the tools are the ones `main.nf` accepts.
+`og dev steps-check` keeps the catalogue true (`cargo test -p og-dev` runs it on the checkout; build og first with `cargo build -p og`, as the same package's install-manifest tests run the og binary): every step `run-all.sh` plans has its row with the same label and tool, the recorded steps are the ones `og summary collect` checks for stale results, every report section belongs to the row of its step, every process in `modules/local` belongs to a step, and the tools are the ones `main.nf` accepts.
 
 ## What a step's state means
 
@@ -46,7 +46,7 @@ In `process_status.tsv`, a process with no task had not started, so its step is 
 
 A `waiting` or `running` step whose report file is older than the run start has `earlier_result`: that file comes from an earlier run and is being redone. It is not stale yet; the reports call it stale only if the step does not end `ok`.
 
-Only tasks tagged with the sample count. A task shared by every sample has no tag, so it never moves its step. Step 28 (MultiQC) has only such a task, so it shows `waiting` until its result row. The same holds for the shared preparation processes (`T1K_BUILD`, `KIR_BUILD`, `Y_POSITIONS`, `LPA_REGIONS`, `BLOODTYPE_REGIONS`, `CHIP_PREPARE`) and for `SOMALIER_RELATE`: they never count toward their steps. `MINIMAP2_INDEX` and `PRS_PREPARE` run once per run under the reference or score-set name, so they never count either, even when that name equals the sample id.
+Only tasks tagged with the sample count. A task shared by every sample has no tag, so it never moves its step. Step 28's `MULTIQC` and step 33's `SOMALIER_RELATE` are tagged with their sample. `MULTIQC_COHORT` and `SOMALIER_RELATE_COHORT`, which work across the samples of a run of two or more, have no tag, so they never move their steps. The same holds for the shared preparation processes (`T1K_BUILD`, `KIR_BUILD`, `Y_POSITIONS`, `LPA_REGIONS`, `BLOODTYPE_REGIONS`, `CHIP_PREPARE`) and for `SOMALIER_RELATE_COHORT`: they never count toward their steps. `MINIMAP2_INDEX` and `PRS_PREPARE` run once per run under the reference or score-set name, so they never count either, even when that name equals the sample id.
 
 While the run goes, a step whose tasks have all finished shows `done`. If a later process of the same step then starts, the step shows `running` again. Times are in UTC; a step's start and end come from its tasks.
 

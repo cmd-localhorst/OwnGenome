@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The disease-gene contraindications of step 27 and CPIC_LOOKUP
-# (assets/pgx_contraindications.tsv), in the python image. Everything is
+# (assets/pgx_contraindications.tsv), in the Python image. Everything is
 # synthetic (no one's variant or medications):
 #   - step 27 on a synthetic PharmCAT report and a synthetic step 06 hits
 #     table with a pathogenic POLG hit: the report gives the valproic acid

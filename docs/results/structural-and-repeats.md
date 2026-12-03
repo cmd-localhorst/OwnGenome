@@ -25,7 +25,7 @@ If you run Manta or Delly, you will see many **BND** calls — often hundreds or
 
 ### How Many Is Normal?
 
-A typical human genome has:
+These are rough guides for a short-read genome, not ranges OwnGenome measured. The counts depend on the callers you ran, read depth and your ancestry. A typical human genome has:
 - ~5,000-10,000 structural variants total
 - Most are in non-coding regions and harmless
 - ~5-20 may affect genes
@@ -182,4 +182,4 @@ Fewer repeats or a risk allele point to a higher Lp(a); a 4925G>A copy lowers th
 
 **Where to look:** `${SAMPLE}/mei/${SAMPLE}_mei_sites.tsv` for the three known disease insertions (SVA insertions in FKTN, TAF1 and BBS1), and `${SAMPLE}/mei/${SAMPLE}_mei.tsv` for every Alu, L1 and SVA insertion MEGAnE called, with one or two copies.
 
-Expect many calls: a genome carries about 1,200 such insertions, nearly all common and harmless. Read the catalog first. **Seen** means an insertion of the same element was called inside the site's window and passed MEGAnE's own filters; one copy of the FKTN or BBS1 insertion is carrier status for a recessive condition, and the TAF1 insertion on a male's single X is what causes X-linked dystonia-parkinsonism. **Not seen** is not proof of absence: short reads find an SVA's edges, not its body. **Call filtered out** (with MEGAnE's flags, such as `LC` for low confidence) means MEGAnE called one there but did not trust it: it is not a finding, and not proof of absence either; the `call` column names it, so a laboratory can check that site. **Not callable** means too few reads there (under 10x, or none) to tell: the site was not assessed. Both reports and the live person page show the status and the call. Confirm anything that matters in a clinical laboratory. [Step 50](../50-mei.md) explains the columns.
+Expect many calls: a genome carries about 1,200 such insertions, nearly all common and harmless. Read the catalog first. **Seen** means an insertion of the same element was called inside the site's window and passed MEGAnE's own filters; one copy of the FKTN or BBS1 insertion is carrier status for a recessive condition, and the TAF1 insertion on a male's single X is what causes X-linked dystonia-parkinsonism. **Not seen** is not proof of absence: short reads find an SVA's edges, not its body. **Call filtered out** (with MEGAnE's flags, such as `LC` for low confidence) means MEGAnE called one there but did not trust it: it is not a finding, and not proof of absence either; the `call` column names it, so a laboratory can check that site. **Not assessed** means the depth was under 10x, including sites with zero reads. Both reports and the live person page show the status and the call. Confirm anything that matters in a clinical laboratory. [Step 50](../50-mei.md) explains the columns.

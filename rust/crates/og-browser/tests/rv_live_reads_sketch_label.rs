@@ -25,7 +25,7 @@ use std::time::Duration;
 
 const RUN: &str = "DEMO-001";
 /// A finding of the demo with a place: its page draws the reads.
-const PLACED: &str = "clinvar-demoa-chr2-47403191-c-t";
+const PLACED: &str = "variant-2-47403191-c-t";
 /// The line map.js scrolls to the reads panel with: check 3 removes it.
 const SCROLL: &str = "      reads.scrollIntoView({ block: 'nearest' });\n";
 

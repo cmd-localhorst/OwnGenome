@@ -47,7 +47,7 @@ get() {
   for i in 1 2 3 4 5 6 7 8 9 10; do
     if [ -s "$3" ] && echo "$2  $3" | sha256sum -c --status; then return 0; fi
     [ "$i" = 1 ] || echo "download of ${1##*/} broke, resuming (try ${i})"
-    curl -fsSL --retry 3 --retry-delay 10 -C - -o "$3" "$1" || true
+    curl -fsSL --retry 5 --retry-delay 10 --connect-timeout 30 -C - -o "$3" "$1" || true
   done
   echo "$2  $3" | sha256sum -c --status
 }

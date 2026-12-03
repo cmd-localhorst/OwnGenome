@@ -63,6 +63,43 @@ if [ "$(cnt 6 400)" = 2 ]; then ok "count adds a shard for a leftover of at leas
 else bad "count 6 with floor 400 gave $(cnt 6 400)"; fi
 if "$S" count 0 > /dev/null 2>&1; then bad "count 0 was accepted"; else ok "count 0 is refused"; fi
 
+# --- seconds: E2E_SECONDS replaces table times, including zero --------------
+seconds_want() {  # seconds_want C1_SECONDS E1_SECONDS: all nine fixture rows
+  printf '%s\n' "01-base${TAB}10" "02-base${TAB}20" "c1${TAB}$1" "c2${TAB}100" \
+    "c3${TAB}100" "d1${TAB}150" "d2${TAB}100" "e1${TAB}$2" "z9${TAB}300"
+}
+if out=$("$S" seconds) && [ "$out" = "$(seconds_want 100 50)" ]; then
+  ok "seconds prints every case's table time and the default for a case with no row"
+else bad "seconds without overrides gave: ${out}"; fi
+if out=$(E2E_SECONDS='c1=0 e1=275' "$S" seconds) && [ "$out" = "$(seconds_want 0 275)" ]; then
+  ok "seconds applies several overrides and accepts zero"
+else bad "seconds with overrides gave: ${out}"; fi
+if out=$(E2E_SECONDS='ghost=10' "$S" seconds 2>&1); then bad "seconds accepted an override for a case with no row"
+elif grep -q 'E2E_SECONDS names ghost, which has no row' <<< "$out"; then ok "seconds refuses an unknown case"
+else bad "seconds unknown-case error was unclear: ${out}"; fi
+if out=$(E2E_SECONDS='c1=1.5' "$S" seconds 2>&1); then bad "seconds accepted a fractional override"
+elif grep -q 'E2E_SECONDS: c1=1.5 is not CASE=SECONDS' <<< "$out"; then ok "seconds refuses a malformed override"
+else bad "seconds malformed-value error was unclear: ${out}"; fi
+
+# Two independent cases: 100 + 300 seconds gives b shard 1 and one shard at a
+# 150-second floor. The override 250 + 150 reverses the assignment and leaves
+# 150 seconds over the critical path, so count asks for a second shard.
+mkdir -p "${WORK}/two-cases"
+: > "${WORK}/two-cases/a.sh"
+: > "${WORK}/two-cases/b.sh"
+printf '%s\n' "a${TAB}shard${TAB}100${TAB}-" "b${TAB}shard${TAB}300${TAB}-" > "${WORK}/two-times.tsv"
+two() { E2E_CASE_DIR="${WORK}/two-cases" E2E_TIMES="${WORK}/two-times.tsv" E2E_SHARD_FLOOR=150 "$S" "$@"; }
+plan_before=$(two plan 2 | paste -sd' ' -)
+plan_after=$(E2E_SECONDS='a=250 b=150' two plan 2 | paste -sd' ' -)
+if [ "$plan_before" = "1${TAB}b 2${TAB}a" ] && [ "$plan_after" = "1${TAB}a 2${TAB}b" ]; then
+  ok "plan uses E2E_SECONDS when it assigns the two-case fixture"
+else bad "plan override gave '${plan_before}' then '${plan_after}'"; fi
+count_before=$(two count 6)
+count_after=$(E2E_SECONDS='a=250 b=150' two count 6)
+if [ "$count_before" = 1 ] && [ "$count_after" = 2 ]; then
+  ok "count uses E2E_SECONDS when it weighs the two-case fixture"
+else bad "count override gave '${count_before}' then '${count_after}'"; fi
+
 # --- E2E_SELECT: only the picked cases --------------------------------------
 printf '%s\n' c1 c2 c3 e1 > "${WORK}/select.txt"
 want="1${TAB}c1 1${TAB}c2 1${TAB}c3 2${TAB}e1"

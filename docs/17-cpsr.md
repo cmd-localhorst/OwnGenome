@@ -35,29 +35,32 @@ For an existing setup, install or retry all three with:
 ```
 
 The bundle goes to `pcgr_data/20260620/data/`; the caches coexist under `vep_cache/homo_sapiens/`.
-Setup checks Ensembl's cache checksums and the bundle's pinned SHA-256 before extraction, then removes each archive.
+Setup checks Ensembl's cache checksums and the bundle's pinned SHA-256 before extraction.
+The archives stay in the downloads folder, so a rerun downloads nothing again. `--no-keep-downloads` deletes each one once it is installed.
 It checks free space for each install and continues with a warning if one fails or does not fit.
 `--no-clinical-data` skips all three. Without either CPSR item, `run-all.sh` skips step 17.
 See [reference setup](00-reference-setup.md) for disk peaks.
+A 0.x install read PCGR 2.2.5's bundle and the release-113 cache: [Upgrading](https://github.com/GeiserX/OwnGenome/blob/main/UPGRADING.md#upgrading-to-10) says what to install and what to delete.
 
-### Upgrading from PCGR 2.2.5
-PCGR 2.2.5 read bundle `20250314` and the release-113 cache. 2.3.2 needs both new ones: about 31 GB to download (the 7 GB bundle and the 24 GB cache). Once step 17 runs on 2.3.2, `pcgr_data/20250314/` and `vep_cache/homo_sapiens/113_GRCh38/` are no longer read and can be deleted.
+CPSR needs 16 GB of memory on a whole genome: its trace in our end test showed a peak of 12.3-15.6 GB, and under an 8 GB limit it was killed. The script and the pipeline's `CPSR` task both give it 16 GB (`--max_memory` still caps the task).
 
 ## Command
 ```bash
 source versions.env   # from the repository root
-docker run --rm --user root \
-  --cpus 4 --memory 8g \
+out="$GENOME_DIR/$SAMPLE/cpsr"
+mkdir -p "$out/report"
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  --cpus 4 --memory 16g \
   -v ${GENOME_DIR}/vep_cache:/mnt/.vep \
   -v ${GENOME_DIR}/pcgr_data/${PCGR_DATA_BUNDLE}:/mnt/bundle \
   -v ${GENOME_DIR}/${SAMPLE}/vcf:/mnt/inputs \
-  -v ${GENOME_DIR}/${SAMPLE}/cpsr:/mnt/outputs \
+  -v "$out:/mnt/outputs" \
   "${PCGR_IMAGE}" \
   cpsr \
     --input_vcf /mnt/inputs/${SAMPLE}.vcf.gz \
     --vep_dir /mnt/.vep \
     --refdata_dir /mnt/bundle \
-    --output_dir /mnt/outputs \
+    --output_dir /mnt/outputs/report \
     --genome_assembly grch38 \
     --sample_id ${SAMPLE} \
     --panel_id 0 \
@@ -65,7 +68,7 @@ docker run --rm --user root \
     --force_overwrite
 ```
 
-Run by hand like this, `--sample_id` must be 3 to 40 characters long. The script and the Nextflow module handle that for you (see Notes).
+The command writes its reports under `cpsr/report` so the sorter can create a temporary sibling inside the mounted directory. Run by hand like this, `--sample_id` must be 3 to 40 characters long. The script and the Nextflow module handle that for you (see Notes).
 
 ## Panel Options
 `--panel_id` takes one or more of these ids, comma-separated. The list is the one PCGR 2.3.2 ships (`pcgr/pcgr_vars.py`); GEP means Genomics England PanelApp. 2.3 dropped 2.2.5's panel 38 (Rhabdoid tumour predisposition), so the ids from 38 up moved down by one.
@@ -145,7 +148,7 @@ The final class is ClinVar's whenever ClinVar has a trusted record, so the break
 - **VEP cache version:** PCGR 2.3.2 requires the VEP release-115 cache, while step 13 uses release-116. Both coexist in `vep_cache/homo_sapiens/` (subdirectories `116_GRCh38/` and `115_GRCh38/`). You need both if running both steps.
 - Use `--panel_id 0` for the comprehensive cancer superpanel (500+ genes) — cancer-focused.
 - CPSR 2.3 classifies every variant in the target genes by itself; 2.2's `--classify_all` is gone and 2.3 refuses it. `--clinvar_trust_level` (0 to 4, default 0) decides when CPSR's class replaces ClinVar's; the step keeps the default.
-- `--secondary_findings` reports pathogenic / likely-pathogenic variants in the ACMG SF incidental-findings gene list (cardiac and metabolic genes beyond CPSR's cancer panels; the list itself comes with the PCGR data bundle) in a dedicated section of the report. It is on by default. To turn it off, for when you do not want findings outside cancer predisposition, set `CPSR_SECONDARY_FINDINGS=false`. The script and `run-all.sh` both read it: `CPSR_SECONDARY_FINDINGS=false ./scripts/17-cpsr.sh your_sample`, or `CPSR_SECONDARY_FINDINGS=false ./scripts/run-all.sh your_sample <male|female>`. `run-all.sh` passes it to the Nextflow pipeline as `--cpsr_secondary_findings false`, and keeps it in `logs/run_status.tsv`, so `og recheck --rerun` runs with it off too. A direct `nextflow run` takes `--cpsr_secondary_findings false`. Unset or empty means `true`; any other value than `true` or `false` stops the run. CPSR then reports the cancer genes only. The secondary-findings card of the report (step 23, from the step 6 ClinVar hits on every run, plus step 23's rare HIGH-impact records and step 5's class 4 and 5 SVs when those steps ran) is OwnGenome's own and does not follow this switch.
+- `--secondary_findings` adds genes from the ACMG secondary-findings list when step 17 runs. Set `CPSR_SECONDARY_FINDINGS=false` with step 17 or `run-all.sh` to hide secondary findings. With direct Nextflow, pass `--cpsr_secondary_findings false`. The sample keeps the setting for later runs. See [Turn off secondary findings](results/secondary-findings.md#turn-off-secondary-findings).
 - CPSR is complementary to ClinVar screening — ClinVar finds known variants, CPSR classifies novel ones.
 - CPSR classifies each record of the VCF on its own. When the caller writes one complex allele as two records a few bases apart, CPSR classes each part, and a part can come out Likely Benign while ClinVar holds a better reviewed record for the whole allele. Step 6 matches such a pair as one combined allele too and marks the part hits "part of a combined allele" in its hits table, so read a CPSR class of a part next to that row.
 - The same ref data bundle is used by PCGR for somatic analysis (not relevant for germline WGS).

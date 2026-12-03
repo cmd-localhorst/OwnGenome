@@ -74,16 +74,9 @@ else
 fi
 
 # Step 1: Preprocess VCF (normalize, filter to PGx positions)
-run_in \
-  --cpus 2 --memory 4g \
-  -v "${GENOME_DIR}/${SAMPLE}/vcf:/data" \
-  -v "$(dirname "$REF_FASTA"):/ref:ro" \
-  "${PHARMCAT_IMAGE}" \
-  python3 /pharmcat/pharmcat_vcf_preprocessor \
-    -vcf "/data/${PGX_INPUT}" \
-    -refFna "/ref/$(basename "$REF_FASTA")" \
-    -o /data/ \
-    -bf "$SAMPLE"
+ref_dir=$(dirname "$REF_FASTA")
+ref_name=$(basename "$REF_FASTA")
+run_in --cpus 2 --memory 4g -v "${GENOME_DIR}/${SAMPLE}/vcf:/data" -v "$ref_dir:/ref:ro" "${PHARMCAT_IMAGE}" python3 /pharmcat/pharmcat_vcf_preprocessor -vcf "/data/${PGX_INPUT}" -refFna "/ref/$ref_name" -o /data/ -bf "$SAMPLE"
 
 # Step 2: PharmCAT up to 3.4.0 bundles vcf-parser 0.3.1, which stops with
 # "Error parsing metadata: character to be escaped is missing" on a backslash
@@ -163,12 +156,13 @@ fi
 # directory. The image's is /pharmcat, which the calling user cannot write, so
 # logback printed a "pharmcat.log (Permission denied)" stack trace on every
 # run; /tmp is writable and goes away with the container.
+PHARMCAT_XMX=$(jvm_xmx 4g)
 run_in \
   --cpus 2 --memory 4g -w /tmp \
   -v "${GENOME_DIR}/${SAMPLE}/vcf:/data" \
   ${OUTSIDE_ARGS[@]+"${OUTSIDE_ARGS[@]}"} \
   "${PHARMCAT_IMAGE}" \
-  java -jar /pharmcat/pharmcat.jar \
+  java "$PHARMCAT_XMX" -XX:+ExitOnOutOfMemoryError -jar /pharmcat/pharmcat.jar \
     -vcf "/data/${SAMPLE}.pharmcat_input.vcf" \
     ${PO_ARGS[@]+"${PO_ARGS[@]}"} \
     -o /data/ \

@@ -54,12 +54,7 @@ process CYRIUS {
     og pgx cyp2d6-check --all ${depth_q0} --mapq1 ${depth_q1} --out ${meta.id}_cyp2d6_depth_check.tsv
 
     echo "${bam}" > manifest.txt
-    PYTHONPATH="\$PWD/${cyrius_install}" python3 -m cyrius \\
-        --manifest manifest.txt \\
-        --genome 38 \\
-        --prefix ${prefix}_cyp2d6 \\
-        --outDir ./ \\
-        --threads ${task.cpus}
+    PYTHONPATH="\$PWD/${cyrius_install}" python3 -m cyrius --manifest manifest.txt --genome 38 --prefix ${prefix}_cyp2d6 --outDir ./ --threads ${task.cpus}
 
     # Keep Cyrius's genotype for the record; the Filter says it cannot be used.
     if [ "\$(awk -F'\\t' '\$1 == "status" {print \$2}' ${meta.id}_cyp2d6_depth_check.tsv)" != ok ]; then

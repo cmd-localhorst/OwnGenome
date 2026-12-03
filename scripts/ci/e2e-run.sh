@@ -84,6 +84,9 @@ export E2E_WORK="${E2E_WORK:-${RUNNER_TEMP:-/tmp}/e2e-work}"
 export FIXTURE_DIR="${E2E_WORK}/fixture"
 export GENOME_DIR="${E2E_WORK}/genome"
 export E2E_NOTES="${E2E_WORK}/notes.md"
+# The cases install small fixtures, not the sizes assets/data-sources.tsv
+# records, so setup.sh's disk check of the kept downloads would refuse them.
+export SETUP_DISK_CHECK=false
 LOG_DIR="${E2E_WORK}/logs"
 CASE_TIMEOUT=${CASE_TIMEOUT:-3600}
 GH_REPO=${GITHUB_REPOSITORY:-GeiserX/OwnGenome}
@@ -193,16 +196,19 @@ PGS_MD5=${E2E_PGS_MD5-"PGS002257 bb1b2b11a499c5930e8c835647e48296
 PGS000065 90ac7aabbbde9bdaa681dbdb66c0ebd8
 PGS000064 43b39c4450f423f0772bbd8779dd640f
 PGS000066 b34f31b8b3a7dbbbb58882a70e14649d"}
-# CATALOGS: the builders of the committed tables three cases rebuild and
+# CATALOGS: the builders of the committed tables four cases rebuild and
 # compare, as "FOLDER COMMAND...": each lists its pinned downloads with
 # --list ("NAME URL SHA256"), and entry catalogs holds them in FOLDER under
 # NAME, where the builder's cache reads them (callability-1-catalog,
-# cn-intervals-1-catalog, followups-ci-3-sv-rule-regions). GENCODE's GTFs come from
+# cn-intervals-1-catalog, followups-ci-3-sv-rule-regions,
+# i411-sf-mechanism-1-acmg-lof). build-acmg-lof.sh's two come from the
+# Internet Archive (web.archive.org). GENCODE's GTFs come from
 # EBI's FTP server, which refused every connection on 2026-11-06 (run
 # 42259432681).
 CATALOGS="callability bash ${REPO}/scripts/ci/build-callability.sh
 cn-intervals bash ${REPO}/scripts/ci/build-cn-intervals.sh
-sv-rule-regions bash ${REPO}/scripts/ci/build-sv-rule-regions.sh"
+sv-rule-regions bash ${REPO}/scripts/ci/build-sv-rule-regions.sh
+acmg-lof bash ${REPO}/scripts/ci/build-acmg-lof.sh"
 # catalog_files: "FOLDER NAME URL SHA256" of every download of CATALOGS.
 catalog_files() {
   local dir interp builder out
@@ -212,25 +218,24 @@ catalog_files() {
   done <<< "$CATALOGS"
 }
 # hla_releases: the IPD-IMGT/HLA releases bash-step-08-hla installs (the
-# release before the pin, then the pin), from the case and scripts/lib/common.sh.
+# release before the pin, then the pin), from the case and versions.env.
 hla_releases() {
   local other pin
   other=$(sed -n 's/^OTHER=//p' "$HLA_CASE")
-  pin=$(sed -n 's/^HLA_DB_RELEASE=\${HLA_DB_RELEASE:-\(.*\)}$/\1/p' "${REPO}/scripts/lib/common.sh")
-  [ -n "$other" ] && [ -n "$pin" ] || { echo "ERROR: no OTHER= line in ${HLA_CASE} or no HLA_DB_RELEASE default in scripts/lib/common.sh" >&2; return 1; }
+  pin=$(sed -n 's/^HLA_DB_RELEASE="\(.*\)"$/\1/p' "${REPO}/versions.env")
+  [ -n "$other" ] && [ -n "$pin" ] || { echo "ERROR: no OTHER= line in ${HLA_CASE} or no HLA_DB_RELEASE in versions.env" >&2; return 1; }
   echo "$other $pin"
 }
 # data_key NAME: the Actions cache key of entry NAME. hla: the two releases,
-# GENCODE's release and a hash of the code that installs them (the "Pinned
-# data files" part of scripts/lib/common.sh), since the entry holds what that
+# GENCODE's release and a hash of the code that installs them (the Rust installer and source table), since the entry holds what that
 # code writes. pgs: a hash of the score ids and the server they come from.
 data_key() {
   local r g h
   case "$1" in
     hla)
       r=$(hla_releases) || return 1
-      g=$(sed -n 's/^GENCODE_RELEASE=//p' "${REPO}/scripts/lib/common.sh")
-      h=$(awk '/^# --- Pinned data files/,/^_keep_lines\(\)/' "${REPO}/scripts/lib/common.sh" | sha256sum | cut -c1-16)
+      g=$(sed -n 's/^GENCODE_RELEASE="\(.*\)"$/\1/p' "${REPO}/versions.env")
+      h=$(cat "${REPO}/assets/data-sources.tsv" "${REPO}/rust/crates/og-setup/src/install/base/data.rs" | sha256sum | cut -c1-16)
       echo "e2e-data-hla-${r// /-}-gencode${g}-${h}" ;;
     pgs)
       h=$(grep -E '^(NEW_IDS|PGS_BASE)=' "$PGS_CASE" | sha256sum | cut -c1-16)
@@ -278,10 +283,10 @@ data_ok() {
 # (archaic-ancestry-1, about 1.5 GB). With E2E_DATA_CACHE set (the e2e
 # workflow restores it from the Actions cache), the runner gives each of
 # these cases its files before it starts, at the paths setup.sh reads them
-# from, so setup.sh finds them and downloads nothing. A file missing from
+# from (the raw downloads in the downloads folder, GENOME_DIR/downloads), so
+# setup.sh finds them and downloads nothing. A file missing from
 # E2E_DATA_CACHE is downloaded there first, checked against its pin. The
-# files are hard links where they can be (setup.sh deletes its copy, the
-# cache keeps its own). Without E2E_DATA_KEEP=true (the workflow sets it on
+# files are hard links where they can be (the cache keeps its own copy). Without E2E_DATA_KEEP=true (the workflow sets it on
 # a run that saves the cache) a case's cached files are deleted after it,
 # to give the disk back.
 # E2E_DATA_MIRROR, when set, is a folder URL (a GitHub release) holding copies
@@ -350,7 +355,8 @@ data_fetch() (
   . "${REPO}/scripts/lib/common.sh" || exit 1
   # More and longer-spaced tries than a user's run: EBI and GitHub's raw host
   # stayed down for minutes at a time on 2026-11-04 (curl exit 7 and 28).
-  FETCH_TRIES=${E2E_FETCH_TRIES:-6} FETCH_WAIT=${E2E_FETCH_WAIT:-30}
+  # Exported: og setup fetch, a child process, reads them.
+  export FETCH_TRIES=${E2E_FETCH_TRIES:-6} FETCH_WAIT=${E2E_FETCH_WAIT:-30}
   case "$1" in
     mocha)
       m="${d}/manifest.txt"
@@ -361,12 +367,12 @@ data_fetch() (
       for e in "" .tbi; do
         md5=$(awk -v n="${f}${e}" '$1 == n {print $2}' "$m")
         [ -n "$md5" ] || { echo "ERROR: ${f}${e} is not in the panel manifest" >&2; exit 1; }
-        [ -s "${d}/raw/${f}${e}" ] && [ "$(_digest md5 "${d}/raw/${f}${e}")" = "$md5" ] && continue
-        mfetch "${MOCHA_PANEL_URL}/${f}${e}" "${d}/raw/${f}${e}" md5 "$md5" || exit 1
+        [ -s "${d}/${f}${e}" ] && [ "$(_digest md5 "${d}/${f}${e}")" = "$md5" ] && continue
+        mfetch "${MOCHA_PANEL_URL}/${f}${e}" "${d}/${f}${e}" md5 "$md5" || exit 1
       done ;;
     archaic)
-      url=$(sed -n 's/^ARCHAIC_1KG_SITES_URL=//p' "${REPO}/scripts/setup.sh")
-      [ -n "$url" ] || { echo "ERROR: no ARCHAIC_1KG_SITES_URL line in scripts/setup.sh" >&2; exit 1; }
+      url=$(awk -F '\t' '$1 == "archaic_1kg_sites" {print $6}' "${REPO}/assets/data-sources.tsv")
+      [ -n "$url" ] || { echo "ERROR: no archaic_1kg_sites URL in assets/data-sources.tsv" >&2; exit 1; }
       s="${d}/1kg_sites.vcf.gz"
       [ -s "$s" ] && [ "$(_digest md5 "$s")" = "$ARCHAIC_1KG_SITES_MD5" ] && exit 0
       mfetch "$url" "$s" md5 "$ARCHAIC_1KG_SITES_MD5" || exit 1 ;;
@@ -780,16 +786,17 @@ trap 'kill "$LOW_PID" 2> /dev/null || true' EXIT
 #     finds them and downloads nothing.
 #   prs-scores-and-run-options-1: the four real PGS Catalog score files
 #     (ftp.ebi.ac.uk); the case copies them from E2E_DATA_CACHE/pgs.
-#   callability-1-catalog, cn-intervals-1-catalog, followups-ci-3-sv-rule-regions: the pinned downloads of their builders (CATALOGS above); each case
+#   callability-1-catalog, cn-intervals-1-catalog, followups-ci-3-sv-rule-regions, i411-sf-mechanism-1-acmg-lof: the pinned downloads of their builders (CATALOGS above); each case
 #     points its builder's cache at E2E_DATA_CACHE/catalogs/<its folder>.
 data_name() {
   # shellcheck source=../../versions.env
+  # shellcheck disable=SC2031  # GENOME_DIR is the case's own; data_fetch changes it only in its subshell
   case "$1" in
-    mocha-1.sh) echo "mocha ${GENOME_DIR}/reference/mocha-$(. "${REPO}/versions.env" && echo "$MOCHA_PANEL_VERSION")" ;;
-    archaic-ancestry-1.sh) echo "archaic ${GENOME_DIR}/reference/archaic/$(. "${REPO}/versions.env" && echo "$ARCHAIC_DATA_VERSION")/download" ;;
+    mocha-1.sh) echo "mocha ${GENOME_DIR}/downloads/mocha-$(. "${REPO}/versions.env" && echo "$MOCHA_PANEL_VERSION")" ;;
+    archaic-ancestry-1.sh) echo "archaic ${GENOME_DIR}/downloads/archaic-$(. "${REPO}/versions.env" && echo "$ARCHAIC_DATA_VERSION")" ;;
     bash-step-08-hla.sh) echo "hla ${GENOME_DIR} offline" ;;
     prs-scores-and-run-options-1-strand-sex.sh) echo "pgs -" ;;
-    callability-1-catalog.sh|cn-intervals-1-catalog.sh|followups-ci-3-sv-rule-regions.sh) echo "catalogs -" ;;
+    callability-1-catalog.sh|cn-intervals-1-catalog.sh|followups-ci-3-sv-rule-regions.sh|i411-sf-mechanism-1-acmg-lof.sh) echo "catalogs -" ;;
   esac
 }
 # Every HTTP(S) request of a process run under it goes to a closed port.

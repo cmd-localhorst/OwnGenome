@@ -22,8 +22,7 @@
 #   CONTAINER_ENGINE  docker by default.
 # and the helpers validate_sample, require_image, cpath, run_in, have_output,
 # wrote_vcf, atomic_out, fetch, data_file / install_data_file, install_vep_cache,
-# lock_acquire / lock_release, pipeline_images, pinned_tag / tag_pinned_image /
-# pinned_tag_present, image_is_dangling,
+# lock_acquire / lock_release, pipeline_images,
 # scatter_beds, scatter_jobs and run_parallel, PAR_BED / sample_sex /
 # ploidy_line / ploidy_units, FASTQ_RECORDS_AWK / fastp_total_reads /
 # read_count_mode / read_count_check, input_stamp / trimmed_reads_current /
@@ -33,7 +32,12 @@
 
 PGP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck source=../versions.env
+_hla_release=${HLA_DB_RELEASE:-}
 . "${PGP_ROOT}/versions.env"
+HLA_DB_RELEASE=${_hla_release:-${HLA_DB_RELEASE:-}}
+unset _hla_release
+# shellcheck source=jvm-heap.sh
+. "${PGP_ROOT}/scripts/lib/jvm-heap.sh"
 
 umask 077
 CONTAINER_ENGINE=${CONTAINER_ENGINE:-docker}
@@ -42,8 +46,8 @@ THREADS=${THREADS:-8}
 # validate_sample NAME: exit 2 unless NAME is a plain sample name. Scripts put
 # it into container paths and `bash -c` bodies, so only letters, digits, '.',
 # '_' and '-' are allowed (the same rule as main.nf), and '.' and '..' are not
-# names at all. Nor is a name that starts with '-': CPSR and bin/pgx_parse.py
-# take it as an argument value, and argparse reads '-x' as an option.
+# names at all. Nor is a name that starts with '-': CPSR and og summary collect
+# take it as an argument value, and both read '-x' as an option.
 # CPSR's 3 to 40 characters are bin/cpsr_sample_id's job.
 validate_sample() {
   local s=${1:-}
@@ -68,19 +72,39 @@ require_image() {
   done
 }
 
-# cpath HOST_PATH: the path a container sees for a host path inside GENOME_DIR.
+# The marker survives argument expansion, even when the caller masks the
+# status of $(cpath ...). run_in rejects it before starting an engine.
+CPATH_ERROR=$'\x1fowngenome:cpath-error\x1f'
+
+# cpath HOST_PATH: the path a container sees for a mounted host path.
 cpath() {
-  case "$1" in
-    "${GENOME_DIR:?}") printf '/genome' ;;
-    "${GENOME_DIR}"/*) printf '/genome%s' "${1#"$GENOME_DIR"}" ;;
-    *) echo "ERROR: ${1} is outside GENOME_DIR (${GENOME_DIR}); containers only see GENOME_DIR." >&2
-       return 1 ;;
+  local path=${1:-}
+  case "$path" in
+    "${GENOME_DIR:-}") [ -z "$path" ] || { printf "/genome"; return; } ;;
+    "${GENOME_DIR:-}"/*) [ -z "${GENOME_DIR:-}" ] || { printf "/genome%s" "${path#"$GENOME_DIR"}"; return; } ;;
   esac
+  case "$path" in
+    "${OG_DOWNLOADS:-}"/*) [ -z "${OG_DOWNLOADS:-}" ] || { printf "/downloads%s" "${path#"$OG_DOWNLOADS"}"; return; } ;;
+  esac
+  echo "ERROR: ${path} is outside GENOME_DIR (${GENOME_DIR:-}); containers only see GENOME_DIR (and OG_DOWNLOADS)." >&2
+  printf "%s" "$CPATH_ERROR"
+  return 1
 }
 
 # shellcheck disable=SC2034  # REF_DICT and REF_FASTA_C are read by the scripts
 if [ -n "${GENOME_DIR:-}" ]; then
   GENOME_DIR=${GENOME_DIR%/}
+  # The downloads folder: every raw download of setup, kept (og setup fetch,
+  # scripts/lib/common.sh fetch). OG_DOWNLOADS may name one folder that
+  # several installs share; og reads the same variable. A relative one is
+  # taken from the working directory, so a container mount names a folder.
+  OG_DOWNLOADS=${OG_DOWNLOADS:-}
+  case "$OG_DOWNLOADS" in
+    ""|/*) ;;
+    *) OG_DOWNLOADS="${PWD}/${OG_DOWNLOADS}" ;;
+  esac
+  export OG_DOWNLOADS="${OG_DOWNLOADS:-${GENOME_DIR}/downloads}"
+  OG_DOWNLOADS=${OG_DOWNLOADS%/}
   # A new file name on purpose: a reference with ALT contigs left from an
   # older version is never picked up by accident (docs/realignment.md).
   REF_FASTA=${REF_FASTA:-${GENOME_DIR}/reference/GRCh38_no_alt_analysis_set.fasta}
@@ -92,7 +116,8 @@ if [ -n "${GENOME_DIR:-}" ]; then
   # ref.fasta and ref.fa.gz both give ref.dict.
   REF_DICT="${REF_FASTA%.gz}"
   REF_DICT="${REF_DICT%.*}.dict"
-  REF_FASTA_C=$(cpath "$REF_FASTA") || exit 2
+  REF_FASTA_C=$(cpath "$REF_FASTA" && printf x) || exit 2
+  REF_FASTA_C=${REF_FASTA_C%x}
 fi
 
 # run_in [--net] [--root] [--rw DIR]... [docker run options] IMAGE [COMMAND...]
@@ -100,12 +125,16 @@ fi
 # `docker run --rm` with these defaults:
 #   --network none            the analysis steps need no network; a tool that
 #                             reaches out at run time fails loudly instead.
+#   --hostname localhost      with no network the container name does not resolve, and
+#                             a JVM that logs through log4j2 (GRIDSS) then prints an
+#                             UnknownHostException to stdout, into a stream such as
+#                             GRIDSS's SV reads; localhost resolves from /etc/hosts.
 #   GENOME_DIR at /genome:ro  references, ClinVar, caches and bundles are
 #                             read-only, and only
 #   GENOME_DIR/SAMPLE         (when SAMPLE is set) is writable, at /genome/SAMPLE.
 #   --user UID:GID, HOME=/tmp outputs belong to the caller, not to root.
 # Opt-outs, each named at the call site with the reason:
-#   --net      the step downloads something (a database, a pip package).
+#   --net      the step downloads something (a database, a package wheel).
 #   --root     the image cannot run as an unprivileged user: the container runs
 #              as root (--user 0:0), also when the image names another user.
 #   --rw DIR   DIR (inside GENOME_DIR) is writable too, e.g. a shared index.
@@ -114,7 +143,10 @@ fi
 # caller does not own (versions before this library ran every container as
 # root), run_in says how to take the directory back.
 run_in() {
-  local isolate=true root=false d c rc=0 other
+  local isolate=true root=false d c rc=0 other arg
+  for arg in "$@"; do
+    if [[ "$arg" == *"$CPATH_ERROR"* ]]; then exit 2; fi
+  done
   local -a extra=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -122,7 +154,8 @@ run_in() {
       --root) root=true; shift ;;
       --rw)
         d=${2:?run_in --rw needs a directory}
-        c=$(cpath "$d") || exit 2
+        c=$(cpath "$d" && printf x) || exit 2
+        c=${c%x}
         mkdir -p "$d"
         extra+=(-v "${d}:${c}")
         shift 2 ;;
@@ -130,21 +163,29 @@ run_in() {
     esac
   done
   local -a args=(run --rm)
-  if $isolate; then args+=(--network none); fi
+  if $isolate; then args+=(--network none --hostname localhost); fi
   # --root is explicit: the container runs as root (--user 0:0) even when
   # the image names another user. It is for an image that has not been shown
-  # to run unprivileged, for example PCGR in scripts/17-cpsr.sh.
+  # to run unprivileged, such as the shifted-reference GATK pass in scripts/20-mtoolbox.sh.
   if $root; then
     args+=(--user 0:0)
   else
     args+=(--user "$(id -u):$(id -g)" -e HOME=/tmp)
   fi
   args+=(-v "${GENOME_DIR:?}:/genome:ro")
+  case "${OG_DOWNLOADS:-}" in
+    ""|"${GENOME_DIR}"/*) ;;
+    *) [ ! -d "$OG_DOWNLOADS" ] || args+=(-v "${OG_DOWNLOADS}:/downloads:ro") ;;
+  esac
   if [ -n "${SAMPLE:-}" ]; then
     mkdir -p "${GENOME_DIR}/${SAMPLE}"
     args+=(-v "${GENOME_DIR}/${SAMPLE}:/genome/${SAMPLE}")
   fi
   "$CONTAINER_ENGINE" "${args[@]}" ${extra[@]+"${extra[@]}"} "$@" || rc=$?
+  # Exit 137 is a SIGKILL, under a --memory limit nearly always the kernel's
+  # out-of-memory killer. Most steps run under set -e and end right after
+  # this call, so without this line the step's log just stopped.
+  if [ "$rc" -eq 137 ]; then run_in_killed "$@" >&2 || true; fi
   if [ "$rc" -ne 0 ] && ! $root && [ -n "${SAMPLE:-}" ]; then
     # A root-owned *.lock (left by a Nextflow CRAM_ARCHIVE task under
     # --user root) is opened read-only and blocks nothing: not worth the hint.
@@ -157,6 +198,27 @@ run_in() {
     fi
   fi
   return "$rc"
+}
+
+# run_in_killed DOCKER-RUN-ARGS...: the one ERROR line run_in prints when its
+# container exits 137: the step, the image and the --memory limit the call
+# gave it. The image is the first argument that is the value of a *_IMAGE
+# variable (versions.env); the limit is read only before it, since the
+# tool's own arguments follow the image.
+run_in_killed() {
+  local a v img="" mem="" prev=""
+  for a in "$@"; do
+    [ -n "$a" ] || { prev=$a; continue; }
+    for v in $(compgen -A variable -X '!*_IMAGE'); do
+      if [ "$a" = "${!v}" ]; then img=$a; break; fi
+    done
+    [ -z "$img" ] || break
+    case "$prev" in --memory|-m) mem=$a ;; esac
+    case "$a" in --memory=*) mem=${a#*=} ;; esac
+    prev=$a
+  done
+  if [ -n "$img" ]; then img="the container of ${img}"; else img="a container"; mem=""; fi
+  echo "ERROR: ${0##*/}: ${img} was killed (exit 137), most likely out of memory (its --memory limit${mem:+ of ${mem}}, the memory Docker may use, or the host's). Give it more memory and run the step again; docs/troubleshooting.md, \"Container exits immediately with no output\", says how to confirm it."
 }
 
 # --- The alignment read count (steps 02 and 02a, validate-setup.sh) ----------
@@ -391,157 +453,72 @@ _digest() {
   esac
 }
 
-# consumer_sites_digest TABLE: the sha256 of the step-40 site table's content,
-# read through gzip. The gzip wrapper holds the time it was written, so two
-# builds of the same table differ as files and agree here. setup.sh and
-# validate-setup.sh compare it with CONSUMER_SITES_TABLE_SHA256.
-consumer_sites_digest() {
-  _digest sha256 <(gzip -dc "$1")
+# consumer_sites_current TABLE: true when the step-40 site table has the format
+# og consumer export reads, a "## table_format: 2" line. og consumer
+# build-sites writes it since each site's strand comes from the liftover chain;
+# a table built before has no such line, has the wrong bases at sites on
+# inverted blocks, and og consumer export refuses it. Only the header is read.
+consumer_sites_current() {
+  local f
+  f=$({ gzip -dc "$1" 2>/dev/null || true; } | awk '/^## table_format: / { print $3; exit } /^#rsid/ { exit }')
+  [ "$f" = 2 ]
 }
 
-# _get URL OUT: download URL to OUT (resuming a partial OUT), curl first and
-# wget when curl is missing. OUT "-" writes to stdout. A server that cannot
-# resume (curl exit 33) gets the partial OUT dropped and one fresh download.
-#
-# A stalled transfer fails instead of hanging: curl gives up on a connection
-# that takes over 30 s, or a transfer slower than 1 KB/s for FETCH_STALL
-# seconds (default 120); wget on a connection over 30 s, or no data for
-# FETCH_STALL seconds, with no retry of its own. fetch then tries again,
-# resuming the partial OUT.
+# og_bin: the og that downloads, OG when set (the unit tests set it),
+# else bin/og of this checkout.
+og_bin() { printf '%s' "${OG:-${PGP_ROOT}/bin/og}"; }
+
+# og_setup TOOL ARGS: `og setup TOOL ARGS`, reading the table and versions.env
+# of this checkout (PGP_ROOT).
+og_setup() {
+  PGP_ROOT=$PGP_ROOT "$(og_bin)" setup "$@"
+}
+
+# _get URL OUT: one transfer of URL to OUT (resuming a partial OUT), or to
+# stdout when OUT is "-", with no retry: `og setup fetch --get`. curl does it,
+# or wget when there is no curl, each from PATH; a transfer slower than 1 KB/s
+# for FETCH_STALL seconds (default 120) fails instead of hanging.
 _get() {
-  local rc=0 stall=${FETCH_STALL:-120}
-  # 10# so 00, 08 and 09 read as decimal; curl and wget take 0 as no bound.
-  case "$stall" in ''|*[!0-9]*) stall=0 ;; esac
-  [ "$((10#$stall))" -gt 0 ] || { echo "ERROR: FETCH_STALL must be a whole number of seconds above 0, got '${FETCH_STALL}'" >&2; return 1; }
-  # The URL stays the last argument (scripts/ci/fake-docker/curl takes it from there).
-  local cbound=(--connect-timeout 30 --speed-limit 1024 --speed-time "$stall")
-  if command -v curl >/dev/null 2>&1; then
-    if [ "$2" = "-" ]; then
-      curl -fsSL "${cbound[@]}" "$1"
-    else
-      curl -fL "${cbound[@]}" -C - -o "$2" "$1" || rc=$?
-      if [ "$rc" -eq 33 ]; then
-        rm -f "$2"
-        curl -fL "${cbound[@]}" -o "$2" "$1"
-      else
-        return "$rc"
-      fi
-    fi
-  elif command -v wget >/dev/null 2>&1; then
-    # --tries=1: fetch does the retries, as it does for curl.
-    local wbound=(--connect-timeout=30 "--read-timeout=${stall}" --tries=1)
-    if [ "$2" = "-" ]; then wget -q "${wbound[@]}" -O - "$1"; else wget -c "${wbound[@]}" -O "$2" "$1"; fi
-  else
-    echo "ERROR: neither curl nor wget is installed." >&2
-    return 1
-  fi
+  og_setup fetch --get "$@"
 }
 
-# fetch URL DEST [md5|sha256|sum|gzip-ends VALUE|CHECKSUM_URL]
+# fetch URL DEST [md5|sha256|sum|gzip-ends|crc32c VALUE|CHECKSUM_URL]
 #
-# Downloads URL to DEST.part (resuming one left by an interrupted run), checks
-# it, then renames it to DEST. Nothing ever writes DEST directly, so a DEST
-# that exists is whole. The check is the checksum when one is given (VALUE, or
-# the file at CHECKSUM_URL: its only line, or the line naming URL's file), else
-# `gzip -t` for a .gz file, else non-empty.
-# For gzip-ends, VALUE is bytes:first-MiB-sha256:last-MiB-sha256.
-#
-# Each try downloads, then checks. A transfer that broke keeps DEST.part, and
-# the next try resumes it. A download that fails its check is deleted, and the
-# next try downloads it from the start: one bad transfer, or a bad .part left
-# by an earlier run, does not fail the call. The file and its CHECKSUM_URL are
-# each tried FETCH_TRIES times (default 3), FETCH_WAIT seconds apart (default
-# 5, then 10, ...); after the last try fetch returns 1. A larger FETCH_TRIES
-# and FETCH_WAIT wait out a server that answers 404 for minutes at a time and
-# then comes back.
+# Every download of setup, through `og setup fetch` (rust/crates/og-setup/src/
+# fetch.rs, which says it all): URL goes to DEST.part (an interrupted one is
+# resumed), is checked, and only then renamed to DEST, so a DEST that exists
+# is whole. A DEST already there that matches its checksum is used with no
+# download; when the checksum is a list on the server, that small list is
+# read first (and when it cannot be read, a kept file that matches the
+# checksum saved beside it, DEST.checksum, is used). One that does not match
+# is downloaded again, with a message, or, in the downloads folder
+# (OG_DOWNLOADS), refused and left as it is. A failed
+# try is tried FETCH_TRIES times (default 3), FETCH_WAIT seconds apart
+# (default 5, then 10, ...).
 fetch() {
-  local url=$1 dest=$2 kind=${3:-} want=${4:-} part="${2}.part" name line i rc bad=""
-  local tries=${FETCH_TRIES:-3} wait=${FETCH_WAIT:-}
-  case "$tries" in ''|*[!0-9]*) tries=0 ;; *) tries=$((10#$tries)) ;; esac
-  [ "$tries" -gt 0 ] || { echo "ERROR: FETCH_TRIES must be a whole number above 0, got '${FETCH_TRIES}'" >&2; return 1; }
-  case "$wait" in *[!0-9]*) echo "ERROR: FETCH_WAIT must be a whole number of seconds, got '${wait}'" >&2; return 1 ;; esac
-  name=$(basename "$url")
-  if [ -n "$kind" ]; then
-    case "$want" in
-      http://*|https://*|ftp://*|file://*)
-        # A read that worked but names no checksum is not retried.
-        for ((i = 1; i <= tries; i++)); do
-          if line=$(_get "$want" - | awk -v n="$name" '
-                NF { lines++; first = $1; f = $NF; sub(/.*\//, "", f); if (f == n) hit = $1 }
-                END { if (lines == 1) print first; else if (hit != "") print hit }'); then
-            break
-          fi
-          line=""
-          echo "  Checksum download attempt ${i}/${tries} failed: ${want}" >&2
-          [ "$i" -lt "$tries" ] && sleep "${wait:-$((i * 5))}"
-        done
-        if [ -z "$line" ]; then
-          echo "ERROR: could not read the checksum of ${name} from ${want}" >&2
-          return 1
-        fi
-        want=$line ;;
-    esac
-  fi
-  mkdir -p "$(dirname "$dest")"
-  for ((i = 1; i <= tries; i++)); do
-    if _get "$url" "$part"; then
-      rc=0
-      bad=$(_fetch_check "$kind" "$want" "$part" "$dest" "$name") || rc=$?
-      [ "$rc" -eq 0 ] && { mv -f "$part" "$dest"; return; }
-      [ "$rc" -eq 2 ] && return 1
-      rm -f "$part"
-      echo "  Download attempt ${i}/${tries} failed its check: ${bad}. Removed it." >&2
-    else
-      bad=""
-      echo "  Download attempt ${i}/${tries} failed: ${url}" >&2
-    fi
-    [ "$i" -lt "$tries" ] && sleep "${wait:-$((i * 5))}"
-  done
-  if [ -n "$bad" ]; then
-    echo "ERROR: ${bad}. Removed the download after ${tries} tries; run again to fetch it anew." >&2
-  else
-    echo "ERROR: could not download ${url} (the partial file ${part} is kept and resumed next time)" >&2
-  fi
-  return 1
+  og_setup fetch "$@"
 }
 
-# _fetch_check KIND WANT PART DEST NAME: fetch's check of one download. Exit 0
-# when PART is good; 1 with the reason on stdout when it is not, and fetch
-# downloads it again; 2 for an error a new download cannot fix.
-_fetch_check() {
-  local kind=$1 want=$2 part=$3 dest=$4 name=$5 got
-  if [ "$kind" = gzip-ends ]; then
-    local bytes first last size
-    IFS=: read -r bytes first last <<< "$want"
-    size=$(stat -L -c %s "$part" 2>/dev/null || stat -L -f %z "$part") || return 2
-    if [ "$size" != "$bytes" ] \
-        || [ "$(head -c 1048576 "$part" | _digest sha256 -)" != "$first" ] \
-        || [ "$(tail -c 1048576 "$part" | _digest sha256 -)" != "$last" ] \
-        || ! gzip -t "$part" 2>/dev/null; then
-      echo "${name} failed its pinned size, SHA-256 range or gzip check"
-      return 1
-    fi
-  elif [ -n "$kind" ]; then
-    got=$(_digest "$kind" "$part") || return 2
-    if [ "$kind" = sum ]; then
-      case "$want" in
-        ''|*[!0-9]*) echo "ERROR: '${want}' is not a sum checksum for ${name}" >&2; return 2 ;;
-      esac
-      want=$((10#${want}))
-    fi
-    if [ "$got" != "$want" ]; then
-      echo "${kind} checksum of ${name} is ${got}, expected ${want}"
-      return 1
-    fi
-  elif [[ "$dest" == *.gz ]]; then
-    if ! gzip -t "$part" 2>/dev/null; then
-      echo "${name} is not a complete gzip file"
-      return 1
-    fi
-  elif [ ! -s "$part" ]; then
-    echo "${name} downloaded empty"
-    return 1
-  fi
+# source_of ID [--part P] FIELD: one field (path, url, check, value, bytes)
+# of row ID of assets/data-sources.tsv, expanded: `og setup source`. An
+# installer reads a URL the table holds from here, never spells it again.
+source_of() {
+  og_setup source "$@"
+}
+
+# done_with FILE...: each FILE, a raw download, is installed. It stays in the
+# downloads folder, so a rerun, another install sharing OG_DOWNLOADS or
+# another use of the same data does not download it again; og setup prune
+# deletes the kept downloads later. With SETUP_KEEP_DOWNLOADS=false
+# (setup.sh --no-keep-downloads) each is deleted here instead, with the
+# checksum fetch saved beside it.
+done_with() {
+  [ "${SETUP_KEEP_DOWNLOADS:-true}" = false ] || return 0
+  local f
+  for f in "$@"; do
+    [ -e "$f" ] || continue
+    rm -rf -- "$f" "${f}.part" "${f}.checksum" && echo "  Deleted the raw download ${f} (SETUP_KEEP_DOWNLOADS=false)."
+  done
 }
 
 # --- Pinned data files ----------------------------------------------------------
@@ -551,16 +528,6 @@ _fetch_check() {
 # of its own. HLA_DB_RELEASE can be
 # overridden from the environment; step 08 keys its T1K index on it, so a new
 # release builds a new index.
-HLA_DB_RELEASE=${HLA_DB_RELEASE:-3.66.0}
-GENCODE_RELEASE=50
-DELLY_EXCL_COMMIT=72a05f3cd23bf55f1edd723b9504a0faf1fba230
-# shellcheck disable=SC2034  # read by setup.sh and validate-setup.sh
-DATA_FILES="delly_exclude cytoband hla_dat gencode_genes gencode_exons"
-# The chromosome bands ship with the repository; setup copies them, so step 10,
-# --cytoband and the genome map read the same bytes (assets/reference/README.md
-# says how the file was made).
-CYTOBAND_ASSET="${PGP_ROOT}/assets/reference/cytoBand.hg38.txt"
-
 # data_file NAME: print the host path of data file NAME and return 0 when it
 # is installed, 1 when it is not (the path is printed either way).
 #   delly_exclude  Delly's GRCh38 exclude map: telomeres, centromeres and the
@@ -589,221 +556,32 @@ data_file() {
 # assets/reference) and store data file NAME unless it is installed. Progress
 # goes to stderr. Returns 1 when it cannot.
 install_data_file() {
-  local out url gz md5
-  out=$(data_file "$1") && return 0
-  [ -n "$out" ] || return 2
+  GENOME_DIR="${GENOME_DIR:?}" HLA_DB_RELEASE="$HLA_DB_RELEASE" CONTAINER_ENGINE="$CONTAINER_ENGINE" \
+    og_setup install --part data-file "$1"
+}
+
+# vep_cache_row RELEASE: the row of assets/data-sources.tsv of the VEP cache
+# of RELEASE, VEP_CACHE_RELEASE's (vep_cache) or PCGR_VEP_CACHE_RELEASE's
+# (pcgr_vep_cache).
+vep_cache_row() {
   case "$1" in
-    delly_exclude)
-      fetch "https://raw.githubusercontent.com/dellytools/delly/${DELLY_EXCL_COMMIT}/excludeTemplates/human.hg38.excl.tsv" \
-        "$out" sha256 caef8593f82f513694ae41b429680eab8abe39c057a119dae7760715aef006ee >&2 || return 1 ;;
-    cytoband)
-      # No download: the asset holds the chr1-22, X and Y rows of UCSC's
-      # cytoBand.txt.gz, sha256
-      # e514e48b0a12a516fd5231b44241a20a282f290bdd6131cadcddc6276ee26082.
-      # TelomereHunter reports every other row (ALT, random, chrM) as invalid.
-      mkdir -p "$(dirname "$out")" || return 1
-      if ! { cp "$CYTOBAND_ASSET" "${out}.tmp" && mv -f "${out}.tmp" "$out"; }; then
-        rm -f "${out}.tmp"
-        echo "ERROR: could not copy ${CYTOBAND_ASSET} to ${out}" >&2
-        return 1
-      fi ;;
-    hla_dat)
-      url="https://raw.githubusercontent.com/ANHIG/IMGTHLA/v${HLA_DB_RELEASE}-alpha"
-      # md5checksum.txt lines read "MD5 (hla.dat.zip) = <md5>".
-      md5=$(_get "${url}/md5checksum.txt" - 2>/dev/null | awk '$2 == "(hla.dat.zip)" {print $NF}') || md5=""
-      if [ -z "$md5" ]; then
-        echo "ERROR: no md5 for hla.dat.zip in ${url}/md5checksum.txt (is ${HLA_DB_RELEASE} an IPD-IMGT/HLA release?)" >&2
-        return 1
-      fi
-      fetch "${url}/hla.dat.zip" "${out}.zip" md5 "$md5" >&2 || return 1
-      # The T1K image has Perl's unzip module; the host may have no unzip.
-      # shellcheck disable=SC2154  # T1K_IMAGE comes from versions.env
-      run_in --rw "$(dirname "$out")" "$T1K_IMAGE" perl -e \
-        'use IO::Uncompress::Unzip qw(unzip $UnzipError); unzip($ARGV[0] => $ARGV[1]) or die "unzip failed: $UnzipError\n";' \
-        "$(cpath "${out}.zip")" "$(cpath "${out}.tmp")" >&2 || { rm -f "${out}.tmp"; return 1; }
-      if ! grep -q 'IPD-IMGT/HLA' "${out}.tmp" 2>/dev/null; then
-        rm -f "${out}.tmp"
-        echo "ERROR: ${out}.zip held no IPD-IMGT/HLA hla.dat" >&2
-        return 1
-      fi
-      mv -f "${out}.tmp" "$out"
-      rm -f "${out}.zip" ;;
-    gencode_genes|gencode_exons)
-      _install_gencode || return 1 ;;
+    "${VEP_CACHE_RELEASE:-}") printf 'vep_cache' ;;
+    "${PCGR_VEP_CACHE_RELEASE:-}") printf 'pcgr_vep_cache' ;;
+    *) echo "ERROR: VEP cache ${1} is neither VEP_CACHE_RELEASE nor PCGR_VEP_CACHE_RELEASE" >&2; return 1 ;;
   esac
-  [ -s "$out" ]
 }
 
-# _install_gencode: download GENCODE's basic annotation once and write from it
-# each of gencode_genes and gencode_exons that is missing, then delete the
-# download. Fails when one of them cannot be written.
-_install_gencode() {
-  local genes exons url gz rc=0
-  genes=$(data_file gencode_genes) || true
-  exons=$(data_file gencode_exons) || true
-  url="https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_${GENCODE_RELEASE}/gencode.v${GENCODE_RELEASE}.basic.annotation.gtf.gz"
-  gz="${genes}.download.gz"
-  fetch "$url" "$gz" md5 "$(dirname "$url")/MD5SUMS" >&2 || return 1
-  if [ ! -s "$genes" ]; then
-    _gz_to "$gz" "$genes" awk -F'\t' '$3 == "gene"' || rc=1
-  fi
-  if [ ! -s "$exons" ]; then
-    _gz_to "$gz" "$exons" _gtf_exons || rc=1
-  fi
-  rm -f "$gz"
-  return "$rc"
-}
-
-# _gtf_exons: the exon lines of a GTF on stdin as a sorted BED, once each.
-_gtf_exons() {
-  awk -F'\t' -v OFS='\t' '$3 == "exon" {print $1, $4 - 1, $5}' | LC_ALL=C sort -k1,1 -k2,2n -k3,3n -u
-}
-
-# _gz_to GZ OUT COMMAND...: write GZ, uncompressed and piped through COMMAND,
-# to OUT (through OUT.tmp). Fails, keeping no OUT, when COMMAND writes nothing.
-_gz_to() {
-  local gz=$1 out=$2
-  shift 2
-  if gzip -cd "$gz" | "$@" > "${out}.tmp" && [ -s "${out}.tmp" ]; then
-    mv -f "${out}.tmp" "$out"
-  else
-    rm -f "${out}.tmp"
-    echo "ERROR: no usable lines for $(basename "$out") in $(basename "$gz")" >&2
-    return 1
-  fi
-}
-
-# _keep_lines GZ OUT AWK_CONDITION: write the tab-separated lines of GZ that
-# match AWK_CONDITION to OUT (through OUT.tmp) and remove GZ. Fails, keeping
-# no OUT, when no line matches.
-_keep_lines() {
-  if gzip -cd "$1" | awk -F'\t' "$3" > "${2}.tmp" && [ -s "${2}.tmp" ]; then
-    mv -f "${2}.tmp" "$2"
-    rm -f "$1"
-  else
-    rm -f "${2}.tmp" "$1"
-    echo "ERROR: no usable lines in $(basename "$1")" >&2
-    return 1
-  fi
-}
-
-# vep_cache_url RELEASE: where Ensembl publishes the indexed GRCh38 VEP cache.
+# vep_cache_url RELEASE: where Ensembl publishes the indexed GRCh38 VEP cache
+# of RELEASE (the url of its row).
 vep_cache_url() {
-  printf 'https://ftp.ensembl.org/pub/release-%s/variation/indexed_vep_cache/homo_sapiens_vep_%s_GRCh38.tar.gz' "$1" "$1"
+  local row
+  row=$(vep_cache_row "$1") && source_of "$row" url
 }
 
-# install_vep_cache DIR RELEASE: download the cache (checked against Ensembl's
-# CHECKSUMS file), unpack it in a temporary directory and move it to
-# DIR/homo_sapiens/RELEASE_GRCh38 only when complete. The tarball is deleted.
+# Install the cache through og. The path and release are the ones step 13 uses.
 install_vep_cache() {
-  local dir=$1 rel=$2 url tarball tmp final
-  url=$(vep_cache_url "$rel")
-  tarball="${dir}/$(basename "$url")"
-  final="${dir}/homo_sapiens/${rel}_GRCh38"
-  if [ -f "${final}/info.txt" ]; then
-    echo "[OK] VEP ${rel} cache already present."
-    return 0
-  fi
-  if [ -e "$final" ]; then
-    echo "ERROR: ${final} exists but has no info.txt (an interrupted extraction?)." >&2
-    echo "  Remove it and run again." >&2
-    return 1
-  fi
-  mkdir -p "${dir}/homo_sapiens"
-  # fetch publishes the tarball only after its check, so one already here is
-  # whole: an install stopped during extraction unpacks it again.
-  [ -f "$tarball" ] || fetch "$url" "$tarball" sum "$(dirname "$url")/CHECKSUMS" || return 1
-  echo "  Extracting $(basename "$tarball")..."
-  rm -rf "${dir}"/.extract.*
-  tmp=$(mktemp -d "${dir}/.extract.XXXXXX")
-  if ! tar xzf "$tarball" -C "$tmp" || [ ! -f "${tmp}/homo_sapiens/${rel}_GRCh38/info.txt" ]; then
-    rm -rf "$tmp"
-    echo "ERROR: could not unpack ${tarball} into a ${rel}_GRCh38 cache." >&2
-    return 1
-  fi
-  if ! mv "${tmp}/homo_sapiens/${rel}_GRCh38" "$final"; then
-    rm -rf "$tmp"
-    return 1
-  fi
-  rm -rf "$tmp" "$tarball"
-}
-
-# clinical_disk_ok DIR PEAK_GB LABEL [ARCHIVE]: GB as du counts them
-# (2^30 bytes), plus a 5 GB margin.
-# Use the destination's filesystem, creating the directory when it is new.
-# Allocated blocks of ARCHIVE, or of its interrupted ARCHIVE.part, are already
-# part of the peak, so a resumed download needs only the rest.
-# An unreadable df is a failed preflight, never permission to fill the disk.
-clinical_disk_ok() {
-  local dir=$1 peak=$2 label=$3 archive=${4:-} free have=0 f
-  mkdir -p "$dir" || return 1
-  # A stopped extraction is disposable. Reclaim it before measuring space,
-  # otherwise its staging tree can prevent every retry from reaching cleanup.
-  rm -rf "${dir}"/.extract.* || return 1
-  free=$(df -Pk "$dir" 2>/dev/null | awk 'NR == 2 {print $4}') || free=""
-  case "$free" in
-    ''|*[!0-9]*) echo "[WARN] Cannot read free space for ${label}; run: ./scripts/setup.sh --clinical-data \"${GENOME_DIR}\""; return 1 ;;
-  esac
-  if [ -n "$archive" ]; then
-    for f in "$archive" "${archive}.part"; do
-      if [ -f "$f" ]; then
-        have=$(du -k "$f" 2>/dev/null | awk 'NR == 1 {print $1}') || have=""
-        case "$have" in
-          ''|*[!0-9]*) echo "[WARN] Cannot read allocated space for ${label}; retry the clinical install."; return 1 ;;
-        esac
-        break
-      fi
-    done
-  fi
-  if [ "$(( free + have ))" -lt "$(( (peak + 5) * 1048576 ))" ]; then
-    echo "[WARN] Skipping ${label}: needs ${peak} GB peak plus a 5 GB margin; $(awk -v k="$free" 'BEGIN {printf "%.1f", k / 1048576}') GB free."
-    echo "  Install later: ./scripts/setup.sh --clinical-data \"${GENOME_DIR}\""
-    return 1
-  fi
-}
-
-# install_pcgr_bundle DIR: check the pinned archive before extracting into a
-# staging tree. Upstream ships data/ at the root; CPSR reads BUNDLE/data/.
-# The shared fetch helper resumes interrupted transfers and deletes bad ones.
-# shellcheck disable=SC2154  # PCGR_DATA_BUNDLE and PCGR_DATA_SHA256 are pins in versions.env
-install_pcgr_bundle() {
-  local dir=$1 url tarball tmp
-  if [ -d "${dir}/${PCGR_DATA_BUNDLE}/data" ]; then
-    echo "[OK] PCGR/CPSR ${PCGR_DATA_BUNDLE} bundle already present."
-    return 0
-  fi
-  echo "PCGR/CPSR reference data includes third-party databases with their own terms:"
-  echo "  https://sigven.github.io/pcgr/articles/annotation_resources.html"
-  echo "  Review those terms before use; --no-clinical-data skips this download."
-  url="https://insilico.hpc.uio.no/pcgr/pcgr_ref_data.${PCGR_DATA_BUNDLE}.grch38.tgz"
-  tarball="${dir}/${url##*/}"
-  mkdir -p "$dir" || return 1
-  # A retained archive may have changed since fetch checked it. Verify it
-  # against the pin again before reuse, replacing a mismatch through fetch.
-  if [ -f "$tarball" ] && ! _fetch_check sha256 "$PCGR_DATA_SHA256" "$tarball" "$tarball" "${url##*/}"; then
-    echo "[WARN] Removing PCGR/CPSR archive that failed its checksum; downloading it again."
-    rm -f "$tarball" || return 1
-  fi
-  [ -f "$tarball" ] || fetch "$url" "$tarball" sha256 "$PCGR_DATA_SHA256" || return 1
-  rm -rf "${dir}"/.extract.*
-  tmp=$(mktemp -d "${dir}/.extract.XXXXXX") || return 1
-  if ! tar xzf "$tarball" -C "$tmp" || [ ! -d "${tmp}/data/grch38" ]; then
-    rm -rf "$tmp"
-    echo "ERROR: could not unpack ${tarball} into PCGR data/grch38." >&2
-    return 1
-  fi
-  # An incomplete destination is never mistaken for a completed bundle.
-  if [ -e "${dir}/${PCGR_DATA_BUNDLE}" ]; then
-    rm -rf "$tmp"
-    echo "ERROR: ${dir}/${PCGR_DATA_BUNDLE} exists without data; remove it and retry." >&2
-    return 1
-  fi
-  if ! mv "$tmp" "${dir}/${PCGR_DATA_BUNDLE}"; then
-    rm -rf "$tmp"
-    return 1
-  fi
-  rm -f "$tarball"
-  echo "[OK] PCGR/CPSR ${PCGR_DATA_BUNDLE} bundle installed."
+  GENOME_DIR="${GENOME_DIR:?}" CONTAINER_ENGINE="$CONTAINER_ENGINE" \
+    og_setup install --part vep-cache "$@"
 }
 
 # lock_acquire DIR / lock_release DIR: a lock shared by concurrent runs. The
@@ -841,6 +619,34 @@ lock_release() {
   rm -rf "$1"
 }
 
+# Readers must stop before opening a report input after a driver was signalled.
+require_complete_pipeline_outputs() {
+  local marker="$1/$2/.owngenome-incomplete"
+  [ ! -e "$marker" ] && [ ! -L "$marker" ] && return 0
+  printf 'ERROR: Outputs may be incomplete. Rerun this sample without -resume. See %s.\n' "$marker" >&2
+  return 1
+}
+
+mark_incomplete_pipeline_outputs() (
+  local dir="$1/$2" run=$3 marker="$1/$2/.owngenome-incomplete" temporary=""
+  mkdir -p "$dir" && [ -w "$dir" ] && lock_acquire "$marker.lock" || return 1
+  trap 'lock_release "$marker.lock"; [ -z "$temporary" ] || rm -f "$temporary"' EXIT
+  [ ! -L "$marker" ] || return 1
+  temporary=$(mktemp "$dir/.owngenome-incomplete.XXXXXX") || return 1
+  printf 'Nextflow run %s may have left incomplete outputs. Rerun without -resume.\n' "$run" > "$temporary" &&
+    mv -f "$temporary" "$marker"
+)
+
+# Only clear the generation the successful rerun saw before launch.
+clear_incomplete_pipeline_outputs() (
+  local marker="$1/$2/.owngenome-incomplete" before=$3 current
+  lock_acquire "$marker.lock" || return 1
+  trap 'lock_release "$marker.lock"' EXIT
+  [ -f "$marker" ] && [ ! -L "$marker" ] || return 0
+  current=$(cat "$marker") || return 1
+  [ "$current" != "$before" ] || rm -f "$marker"
+)
+
 # pipeline_images: the value of every *_IMAGE in versions.env, one per line,
 # except those whose line is marked `# optional` (pulled on first use).
 pipeline_images() {
@@ -854,56 +660,6 @@ pipeline_images() {
       printf '%s\n' "${!name}"
     fi
   done < "${PGP_ROOT}/versions.env"
-}
-
-# pinned_tag IMAGE: the local tag setup.sh gives an image versions.env pins by
-# digest (name[:tag]@sha256:HEX), printed as localhost/pgp-pinned/NAME:sha256-HEX;
-# nothing for an image pinned by tag alone. An image pulled by digest gets no
-# tag, so Docker's classic image store lists it as dangling, and
-# `docker image prune` or `docker rmi $(docker images -qf dangling=true)`
-# deletes it. This second name keeps it out of that list. (The containerd
-# image store keeps the digest reference as the image's name, so it never lists
-# such an image as dangling.) The tag does not stop `docker system prune -a` or
-# an explicit `docker rmi`. Every task still runs the digest reference: the tag
-# only names the same image id. `localhost` is a registry host no one else can
-# own, so the name can never be pulled from, or pushed to, a public registry.
-pinned_tag() {
-  local name hex last
-  [[ "$1" =~ ^([a-z0-9][^@]*)@sha256:([0-9a-f]{64})$ ]] || return 0
-  name=${BASH_REMATCH[1]} hex=${BASH_REMATCH[2]}
-  last=${name##*/}
-  [[ "$last" == *:* ]] && name=${name%:*}   # drop the tag, keep a registry port
-  printf 'localhost/pgp-pinned/%s:sha256-%s\n' "${name//:/-}" "$hex"
-}
-
-# tag_pinned_image IMAGE: give a pulled digest-pinned image its pinned_tag.
-# Safe to repeat: tagging an image with the name it already has changes nothing.
-tag_pinned_image() {
-  local tag
-  tag=$(pinned_tag "$1")
-  [ -z "$tag" ] || "$CONTAINER_ENGINE" tag "$1" "$tag"
-}
-
-# pinned_tag_present IMAGE: true when IMAGE needs no pinned_tag (it is pinned
-# by tag alone) or its pinned_tag already names the same image id.
-pinned_tag_present() {
-  local tag
-  tag=$(pinned_tag "$1")
-  [ -z "$tag" ] ||
-    [ "$("$CONTAINER_ENGINE" image inspect --format '{{.Id}}' "$tag" 2>/dev/null)" = \
-      "$("$CONTAINER_ENGINE" image inspect --format '{{.Id}}' "$1" 2>/dev/null)" ]
-}
-
-# image_is_dangling IMAGE: 0 when Docker lists IMAGE's id as dangling (no tag
-# of any name), the images `docker image prune` deletes; 1 when it does not
-# (another local tag on the same id, the pinned_tag or not, or the containerd
-# image store, where the digest reference is the image's name); 2 when
-# Docker gives no id or no dangling list, so the answer is unknown.
-image_is_dangling() {
-  local id dangling
-  id=$("$CONTAINER_ENGINE" image inspect --format '{{.Id}}' "$1" 2>/dev/null) && [ -n "$id" ] || return 2
-  dangling=$("$CONTAINER_ENGINE" images --no-trunc --quiet --filter dangling=true 2>/dev/null) || return 2
-  grep -qxF "$id" <<< "$dangling"
 }
 
 # scatter_beds DIR [INTERVALS]: split the calling of a single-process caller
@@ -964,27 +720,40 @@ scatter_beds() {
   ls "$dir"/*.bed
 }
 
-# scatter_jobs GB: how many units of a scattered caller run at once, when
-# each unit's container may use GB gigabytes. SCATTER_JOBS when it is set.
-# Else THREADS/2 (at least 1), lowered to the number of units whose GB fit
-# in the memory the container engine has (`info`'s MemTotal, to the nearest
-# GB; at least 1), with a NOTE on stderr that says so. Four 8 GB units do
-# not fit a 16 GB engine, and the kernel kills a container that runs out.
-# The rounding is on purpose: a VM given 16 GB reports a little less, and
-# two units should still run there. So the units' limits may exceed the
-# reported memory by up to half a GB; a limit is a ceiling, not what a unit
-# uses.
-# When the engine does not say, THREADS alone counts.
+# container_memory_bytes ENGINE: report the memory Docker or Podman exposes.
+container_memory_bytes() {
+  local engine=$1 bytes
+  bytes=$("$engine" info --format '{{.MemTotal}}' 2>/dev/null) || bytes=
+  if [[ ! "$bytes" =~ ^[1-9][0-9]*$ ]]; then
+    # Podman reports MemTotal under Host.
+    bytes=$("$engine" info --format '{{.Host.MemTotal}}' 2>/dev/null) || bytes=
+  fi
+  [[ "$bytes" =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$bytes"
+}
+
+# scatter_jobs GIB: how many units fit both the thread budget and the engine's
+# reported memory. Docker reads a limit of Ng as N GiB. SCATTER_JOBS can
+# lower the count. Without a memory reading, use the thread budget.
 scatter_jobs() {
-  local gb=$1 jobs mem have fit
-  if [ -n "${SCATTER_JOBS:-}" ]; then echo "$SCATTER_JOBS"; return 0; fi
+  local gib=$1 jobs bytes fit cap_bytes
   jobs=$(( THREADS / 2 > 1 ? THREADS / 2 : 1 ))
-  mem=$("$CONTAINER_ENGINE" info --format '{{.MemTotal}}' 2>/dev/null || true)
-  if [[ "$mem" =~ ^[0-9]+$ ]] && [ "$mem" -gt 0 ]; then
-    have=$(( (mem + 536870912) / 1073741824 ))
-    fit=$(( have / gb > 1 ? have / gb : 1 ))
+  if [ -n "${SCATTER_JOBS:-}" ]; then
+    if [[ ! "$SCATTER_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+      echo "ERROR: SCATTER_JOBS must be a positive whole number." >&2
+      return 2
+    fi
+    jobs=$(awk -v requested="$SCATTER_JOBS" -v limit="$jobs" 'BEGIN {printf "%d", (requested < limit ? requested : limit)}')
+  fi
+  if bytes=$(container_memory_bytes "$CONTAINER_ENGINE"); then
+    cap_bytes=$((gib * 1073741824))
+    fit=$((bytes / cap_bytes))
+    if [ "$fit" -eq 0 ]; then
+      echo "ERROR: ${CONTAINER_ENGINE} reports ${bytes} bytes. A scatter worker needs ${gib} GiB (${cap_bytes} bytes)." >&2
+      return 2
+    fi
     if [ "$fit" -lt "$jobs" ]; then
-      echo "NOTE: ${fit} unit(s) at a time, not ${jobs}: ${CONTAINER_ENGINE} has ${have} GB and each unit may use ${gb} GB. SCATTER_JOBS sets the number." >&2
+      echo "NOTE: ${fit} unit(s) at a time, not ${jobs}: ${CONTAINER_ENGINE} reports ${bytes} bytes and each unit may use ${gib} GiB." >&2
       jobs=$fit
     fi
   fi
@@ -1116,4 +885,14 @@ live_post() {
     OWNGENOME_LIVE_WARNED=1
   fi
   return 0
+}
+
+# The pipeline passes its own id even if another invocation starts before
+# publication. A manual report uses the attempt visible when it starts.
+summary_run_id() {
+  if [ -n "${OWNGENOME_RUN_ID:-}" ]; then
+    printf '%s\n' "$OWNGENOME_RUN_ID"
+  elif [ -f "$1/logs/run_snapshot.json" ]; then
+    bash "$PGP_ROOT/scripts/publish-run.sh" id "$1"
+  fi
 }

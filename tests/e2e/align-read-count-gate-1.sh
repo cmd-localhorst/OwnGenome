@@ -56,7 +56,7 @@ check "the text report shows both counts" \
   has "^  Alignment: ${FASTP} reads in, ${FASTP} primary records in the BAM\$" "$(cat "${CASE_TMP}/T.txt" 2>/dev/null)"
 
 # --- 3. validate-setup.sh: the same BAM, then the BAM subsampled ------------------------
-run_step validate-setup.sh "$T"
+run_setup_check "$T"
 check "validate-setup passes the BAM against fastp's report" \
   has "\[OK\].*BAM holds the ${FASTP} reads fastp wrote as primary records" "$(cat "$STEP_LOG")"
 S=${SAMPLE}S
@@ -68,7 +68,7 @@ cp "$JSON" "${G}/${S}/fastq_trimmed/${S}_fastp.json"
 NS=$(primary "${S}/aligned/${S}_sorted.bam")
 check_ge "the subsampled BAM still has reads" "${NS:-0}" 1
 check "the subsampled BAM holds fewer primary records than fastp's count" test "${NS:-0}" -lt "$FASTP"
-run_step validate-setup.sh "$S"
+run_setup_check "$S"
 OUT=$(cat "$STEP_LOG")
 check "validate-setup fails the subsampled BAM" \
   has "\[FAIL\].*BAM read count: ${NS} primary records, but fastp wrote ${FASTP} reads" "$OUT"

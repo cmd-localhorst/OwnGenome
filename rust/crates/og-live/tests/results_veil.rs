@@ -79,8 +79,8 @@ const CLOSED: &str = r#"{
 fn veil_distinguishes_exact_loci_spans_and_unrelated_rows() {
     let doc = results(CLOSED, &[]);
     let veil = field(&doc, &["veil"]);
-    let sf = Some("sf-gene1-chr2-110-a-g");
-    let sv = Some("sv-chr2-100-200");
+    let sf = Some("variant-2-110-a-g");
+    let sv = Some("event-2-100-200-del");
     assert_eq!(
         field(veil, &["rows", "clinvar"]),
         &text_list(&[sf, sf, None])
@@ -97,15 +97,15 @@ fn veil_distinguishes_exact_loci_spans_and_unrelated_rows() {
     assert_eq!(field(veil, &["lines", "clinvar"]), &text_list(&[sf, None]));
     assert_eq!(
         field(veil, &["findings", "exomiser-gene1"]),
-        &Value::Str("sf-gene1-chr2-110-a-g".into())
+        &Value::Str("variant-2-110-a-g".into())
     );
     assert_eq!(
         field(veil, &["marks", "genome"]),
-        &loads(r#"{"hit-0":"sf-gene1-chr2-110-a-g","hit-1":"sf-gene1-chr2-110-a-g","sv-0":"sv-chr2-100-200"}"#).unwrap()
+        &loads(r#"{"hit-0":"variant-2-110-a-g","hit-1":"variant-2-110-a-g","sv-0":"event-2-100-200-del"}"#).unwrap()
     );
     assert_eq!(
         field(veil, &["marks", "clinvar-stars"]),
-        &loads(r#"{"stars-2":"sf-gene1-chr2-110-a-g","stars-1":"sf-gene1-chr2-110-a-g"}"#).unwrap()
+        &loads(r#"{"stars-2":"variant-2-110-a-g","stars-1":"variant-2-110-a-g"}"#).unwrap()
     );
     assert!(matches!(field(veil, &["spans"]), Value::Array(a) if a.len() >= 3));
 }
@@ -116,7 +116,7 @@ fn veil_tags_widget_items_facts_and_closed_lead() {
     let veil = field(&doc, &["veil"]);
     assert_eq!(
         field(veil, &["widget", "chip"]),
-        &text_list(&[None, Some("sf-gene1-chr2-110-a-g")])
+        &text_list(&[None, Some("variant-2-110-a-g")])
     );
     assert_eq!(
         field(veil, &["widget", "paralogs"]),
@@ -197,13 +197,13 @@ fn search_index_tags_only_the_items_that_name_a_closed_result() {
     );
     let got = results(&request, &["--tag-search"]);
     let groups = [
-        ("GENE1", vec![Some("sf-gene1-chr2-110-a-g"); 2]),
+        ("GENE1", vec![Some("variant-2-110-a-g"); 2]),
         ("GENE10", vec![None]),
         (
             "rs123",
-            vec![Some("sf-gene1-chr2-110-a-g"), Some("sv-chr2-100-200"), None],
+            vec![Some("variant-2-110-a-g"), Some("event-2-100-200-del"), None],
         ),
-        ("rs456", vec![Some("sf-gene1-chr2-110-a-g")]),
+        ("rs456", vec![Some("variant-2-110-a-g")]),
     ];
     for (term, expected) in groups {
         let Value::Array(items) = field(&got, &[term]) else {

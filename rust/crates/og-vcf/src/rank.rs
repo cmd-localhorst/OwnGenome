@@ -364,6 +364,9 @@ impl Ranker {
             if line.last() == Some(&b'\n') {
                 line.pop();
             }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
             self.line(&line, &mut out).map_err(Error)?;
         }
         out.flush().map_err(Error)
@@ -620,7 +623,7 @@ impl Ranker {
                 let weak = if (a == 0.0) != (b == 0.0) {
                     ab < f.het_lo.value || ab > f.het_hi.value
                 } else {
-                    a == b && a != 0.0 && ab < f.hom_lo.value
+                    a != 0.0 && b != 0.0 && ab < f.hom_lo.value
                 };
                 if weak {
                     let text = pycompat::fmt::fixed(ab, 2);
@@ -914,5 +917,47 @@ chr3\t700\t.\tC\tT\t50\tPASS\tCSQ=T|missense_variant|MODERATE|SCN5A|ENST8|||0.00
         ] {
             assert_eq!(Floor::parse(s).is_some(), ok, "{s:?}");
         }
+    }
+
+    #[test]
+    fn compound_het_1_2_with_low_alt_balance_is_weak() {
+        let vcf = "##fileformat=VCFv4.2\n\
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\n\
+chr1\t100\t.\tA\tC,G\t50\tPASS\t.\tGT:DP:GQ:AD\t1/2:100:40:90,5,5\n\
+chr1\t200\t.\tA\tC,G\t50\tPASS\t.\tGT:DP:GQ:AD\t1/2:100:40:2,48,50\n";
+        let mut out = Vec::new();
+        Ranker::new(Keep::All, Floors::default())
+            .run(vcf.as_bytes(), &mut out)
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let recs: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(recs.len(), 2);
+        assert!(
+            recs[0].contains("PGP_CALL=weak") && recs[0].contains("PGP_CALL_WHY=AB0.10"),
+            "low alt-balance 1/2 must be weak: {}",
+            recs[0]
+        );
+        assert!(
+            recs[1].contains("PGP_CALL=ok"),
+            "high alt-balance 1/2 must be ok: {}",
+            recs[1]
+        );
+    }
+
+    #[test]
+    fn crlf_vcf_preserves_last_format_field_in_rank() {
+        let vcf = "##fileformat=VCFv4.2\r\n\
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\r\n\
+chr1\t100\t.\tA\tG\t50\tPASS\t.\tGT:GQ:DP\t0/1:40:4\r\n";
+        let mut out = Vec::new();
+        Ranker::new(Keep::All, Floors::default())
+            .run(vcf.as_bytes(), &mut out)
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let rec = text.lines().find(|l| !l.starts_with('#')).unwrap();
+        assert!(
+            rec.contains("PGP_CALL=weak") && rec.contains("PGP_CALL_WHY=DP4"),
+            "CRLF trailing DP must be parsed: {rec}"
+        );
     }
 }

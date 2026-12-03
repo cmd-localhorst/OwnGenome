@@ -14,10 +14,13 @@
 //! when an input cannot be read or the table cannot be written, and 2 with
 //! the usage for a command line it cannot read.
 
+pub mod callability;
 pub mod collect;
 pub mod mito;
 pub mod prs;
+pub mod publication;
 pub mod qc;
+pub mod secondary_findings;
 
 mod args;
 

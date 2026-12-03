@@ -254,13 +254,13 @@ fn too_few_reads() {
             &site(&r, "TAF1")["status"],
             &site(&r, "TAF1")["mean_depth"]
         ],
-        ["not callable", "9.0", "not callable", "."]
+        ["not assessed", "9.0", "not assessed", "."]
     );
     let r = run("thin-call", &[fktn_sva()], thin);
     assert_eq!(site(&r, "FKTN")["status"], "seen", "a call at low depth");
     let r = run("nodepth", &[fktn_sva()], "");
     let all: Vec<&str> = r.1.iter().map(|x| x["status"].as_str()).collect();
-    assert_eq!(all, ["not callable", "not callable"]);
+    assert_eq!(all, ["not assessed", "not assessed"]);
 }
 
 #[test]
@@ -388,7 +388,7 @@ fn the_real_catalog() {
     );
     let (_, s, _) = run_with("real", &vcf(&[fktn_sva()]), DEPTH_30X, &text, None).unwrap();
     let all: Vec<&str> = s.iter().map(|x| x["status"].as_str()).collect();
-    assert_eq!(all, ["seen", "not seen", "not callable"]);
+    assert_eq!(all, ["seen", "not seen", "not assessed"]);
 }
 
 const AHEAD: &str = "AnnotSV_ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tID\tAnnotation_mode\tGene_name\tLocation\tB_ins_AFmax\tACMG_class\n";

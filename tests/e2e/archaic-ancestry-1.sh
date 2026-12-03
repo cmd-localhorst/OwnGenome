@@ -82,7 +82,7 @@ check "that line says it was skipped and how to install the data" has '^Step 43 
 printf '22\t1\t51304566\n' > "${T}/regions37.bed"
 echo "+ ARCHAIC_REGIONS=... scripts/setup.sh --archaic"
 T0=$(date +%s)
-ARCHAIC_REGIONS="${T}/regions37.bed" "${REPO}/scripts/setup.sh" --archaic "$G" 2>&1 | tee "$STEP_LOG"
+ARCHAIC_REGIONS="${T}/regions37.bed" "${REPO}/bin/og" setup install --archaic "$G" 2>&1 | tee "$STEP_LOG"
 check_eq "setup.sh --archaic exits 0" "${PIPESTATUS[0]}" 0
 T_SETUP=$(( $(date +%s) - T0 ))
 check "the table is finished (DONE)" test -s "${DATA}/DONE"

@@ -93,12 +93,14 @@ printf 'placeholder\n' > "$COMMON"
 printf 'placeholder\n' > "${COMMON}.tbi"
 
 # --- CHIP_MUTECT2 (Nextflow) -------------------------------------------------------------
-# The shell of the module's script block, with its Groovy values filled in.
+# The shell of the module's script block, with its Groovy values filled in;
+# xmx is the heap jvm_heap.nf gives in process_medium's 8 GB
+# (tests/test_jvm_heap.sh renders the real one).
 MOD="${REPO_ROOT}/modules/local/chip/main.nf"
 # shellcheck disable=SC2016  # the dollar signs are Groovy placeholders, matched literally
 render_mutect2() {
   awk '/^process CHIP_MUTECT2/ { p = 1 } p && /^    script:/ { on = 1; next } on && /^    """/ { n++; if (n == 2) exit; next } on && n == 1' "$MOD" \
-    | sed -e 's/\${reference}/ref.fa/g' -e 's/\${bam}/in.bam/g' -e 's/\${bed}/chip.bed/g' -e 's/\${task\.cpus}/2/g' \
+    | sed -e 's/\${xmx}/-Xmx5888m/g' -e 's/\${reference}/ref.fa/g' -e 's/\${bam}/in.bam/g' -e 's/\${bed}/chip.bed/g' -e 's/\${task\.cpus}/2/g' \
           -e 's/\${resources}//g' -e 's/\${meta\.id}/s1/g' -e "s|\\\${common_sites}|$1|g" -e '/versions\.yml/d' \
           -e 's/\\\$/$/g' -e 's/\\\\/\\/g'
 }
@@ -107,14 +109,19 @@ mkdir -p "${NFW}/bin"
 cat > "${NFW}/bin/gatk" <<'FAKE'
 #!/usr/bin/env bash
 printf 'gatk %s\n' "$*" >> "${NFW_LOG:?}"
+printf '%s\n' "${JAVA_TOOL_OPTIONS:-none}" >> "${NFW_LOG}.heap"
 FAKE
 chmod +x "${NFW}/bin/gatk"
 # run_module COMMON_SITES: run the rendered block in $NFW, with the gatk calls in gatk.log
 run_module() {
   render_mutect2 "$1" > "${NFW}/script.sh"
   : > "${NFW}/gatk.log"
+  : > "${NFW}/gatk.log.heap"
   (cd "$NFW" && PATH="${NFW}/bin:${PATH}" NFW_LOG="${NFW}/gatk.log" bash -euo pipefail script.sh) > "${NFW}/out.txt" 2>&1 \
     || { cat "${NFW}/script.sh" "${NFW}/out.txt"; fail "CHIP_MUTECT2's script block failed with common sites '$1'"; }
+  # Every GATK JVM of the task inherits the heap the block exports.
+  [ "$(sort -u "${NFW}/gatk.log.heap")" = -Xmx5888m ] \
+    || fail "CHIP_MUTECT2 ran gatk without JAVA_TOOL_OPTIONS=-Xmx5888m: $(sort -u "${NFW}/gatk.log.heap" | tr '\n' ' ')"
   cat "${NFW}/gatk.log" "${NFW}/out.txt"
 }
 run_module common.vcf.gz

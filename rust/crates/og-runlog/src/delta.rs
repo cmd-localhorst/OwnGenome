@@ -1000,10 +1000,19 @@ fn load_json(p: &Path) -> Result<Value, String> {
 pub fn run(a: &DeltaArgs<'_>) -> Result<String, DeltaError> {
     let bad = |e: String| DeltaError::Summary(e);
     let cur = load_json(a.summary).map_err(bad)?;
+    let filtered = crate::files::filtered(&cur);
+    let dir = a.summary.parent().unwrap_or(Path::new("."));
+    if !crate::files::secondary_findings_enabled(dir).map_err(|e| bad(e.to_string()))? && !filtered
+    {
+        return Err(bad(
+            "secondary findings are off. Generate a filtered summary first.".into(),
+        ));
+    }
     let prev = match a.previous {
         Some(p) => Some(load_json(&p.join("summary.json")).map_err(bad)?),
         None => None,
     };
+    let prev = prev.filter(|p| crate::files::filtered(p) == filtered);
     let malformed = |e: Malformed| DeltaError::Summary(e.0);
     let mut d = Obj::new();
     d.insert("sample".into(), s(a.sample));

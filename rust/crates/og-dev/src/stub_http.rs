@@ -181,6 +181,13 @@ fn handle(mut stream: TcpStream, rules: &Rules) -> std::io::Result<()> {
     }
 }
 
+/// Serve a single connection with the CLI's rule engine in a unit test.
+#[cfg(test)]
+pub(crate) fn handle_test_connection(stream: TcpStream, rule: &str) -> std::io::Result<()> {
+    let rules = parse(&[rule.to_owned()]).map_err(std::io::Error::other)?;
+    handle(stream, &rules)
+}
+
 /// Answers every connection on LISTENER, each on its own thread, until the
 /// process is killed or the listener fails.
 fn serve(listener: TcpListener, rules: Rules) -> std::io::Error {

@@ -67,6 +67,11 @@ export GENOME_DIR=/path/to/your/data SAMPLE=your_name
 ./scripts/run-all.sh $SAMPLE male       # or female
 ```
 
+`scripts/setup.sh` and `scripts/validate-setup.sh` are deprecated compatibility
+commands supported throughout 1.x. After installing `og`, use
+`bin/og setup install` and `bin/og setup check` for new commands.
+
+
 On a release tag, `setup.sh` downloads that release's `og` binaries. On `main` it builds `og` in a container instead, which takes longer. A rerun of `run-all.sh` reuses every finished step. [Full run](https://geiserx.github.io/OwnGenome/getting-started/#full-run) has the switches, and each step also runs on its own as a script. Optional databases are in [reference setup](https://geiserx.github.io/OwnGenome/00-reference-setup/). Try a small public dataset with the [quick test](https://geiserx.github.io/OwnGenome/quick-test/).
 
 ## Documentation
@@ -74,6 +79,7 @@ On a release tag, `setup.sh` downloads that release's `og` binaries. On `main` i
 The full documentation is at **https://geiserx.github.io/OwnGenome/**, one page per pipeline step included.
 
 - [Getting started](https://geiserx.github.io/OwnGenome/getting-started/): prerequisites, the install steps for each platform, platform notes (macOS, WSL2, Unraid), the full run with `run-all.sh` and its switches, the FASTQ, BAM, VCF and ORA entry paths step by step, directory layout
+- [Upgrading](UPGRADING.md): what changed in each major release, and every step to move an install to it
 - [Quick test](https://geiserx.github.io/OwnGenome/quick-test/): verify the setup on public data before your own
 - [Hardware and storage requirements](https://geiserx.github.io/OwnGenome/hardware-requirements/): download sizes, per-step runtime, memory and disk figures
 - [Reference data setup](https://geiserx.github.io/OwnGenome/00-reference-setup/): the GRCh38 reference (the no-ALT analysis set) and every database

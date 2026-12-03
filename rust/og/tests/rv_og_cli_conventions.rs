@@ -269,6 +269,25 @@ fn og_clinvar_help_names_its_defaults() {
     let _ = std::fs::remove_dir_all(&here);
 }
 
+/// `og setup install --help` is the installer's own help, not its one
+/// usage line: it says how a flag is run and where to look.
+#[test]
+fn og_setup_install_help_is_the_installer_s() {
+    let here = scratch("setup-install");
+    for flag in ["--help", "-h"] {
+        let o = og_in(&here, &["setup", "install", flag]);
+        assert_eq!(o.code, Some(0), "og setup install {flag}: {}", o.stderr);
+        for want in [
+            "usage: og setup install [FLAG] <genome_dir>",
+            "--no-keep-downloads",
+            "og setup flags",
+        ] {
+            assert!(o.stdout.contains(want), "{want} not in:\n{}", o.stdout);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&here);
+}
+
 #[test]
 fn og_run_state_with_out_prints_nothing_on_stdout() {
     // Output convention (docs/rust.md, "Command lines"): the result goes to
@@ -302,4 +321,33 @@ fn og_run_state_with_out_prints_nothing_on_stdout() {
     );
     assert!(out.is_file(), "no {}", out.display());
     let _ = std::fs::remove_dir_all(&here);
+}
+
+#[test]
+fn setup_check_help_explains_exit_codes() {
+    let here = scratch("setup-check-help");
+    for args in [
+        &["setup", "check", "--help"][..],
+        &["setup", "check", "-h"][..],
+        &["setup", "check", "sample", "--help"][..],
+    ] {
+        let help = og_in(&here, args);
+        assert_eq!(help.code, Some(0), "{args:?}: {}", help.stderr);
+        assert!(help.stderr.is_empty(), "{}", help.stderr);
+        assert_eq!(
+            help.stdout.lines().next(),
+            Some("usage: og setup check [SAMPLE]")
+        );
+        for line in [
+            "0  Setup is ready.",
+            "1  A readiness or configuration check failed.",
+            "2  Invalid sample name, reference outside GENOME_DIR, unreadable FASTA index or dictionary,",
+            "or OG_SETUP=bash.",
+            "A failed container-engine version probe returns the status of the version pipeline.",
+            "Requires UTF-8 environment variables and configuration paths.",
+        ] {
+            assert!(help.stdout.lines().any(|row| row.trim() == line), "{line}");
+        }
+    }
+    std::fs::remove_dir_all(&here).unwrap();
 }

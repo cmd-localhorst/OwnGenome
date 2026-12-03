@@ -38,7 +38,7 @@ check "case 35 left HG002's mosdepth windows" test -s "$WIN"
 
 # --- 1. somalier's sites and VerifyBamID2's panel, cut to the fixture's contigs ---------
 SETUP="${G}/mosaic_setup"
-"${REPO}/scripts/setup.sh" --sample-qc-data "$SETUP" > "${CASE_TMP}/setup.log" 2>&1
+"${REPO}/bin/og" setup install --sample-qc-data "$SETUP" > "${CASE_TMP}/setup.log" 2>&1
 check_eq "setup.sh --sample-qc-data exits 0" "$?" 0
 SITES="${G}/reference/mosaic_fixture/sites_fixture.vcf"
 PANEL="${G}/reference/mosaic_fixture/1000g.phase3.100k.b38.vcf.gz.dat"

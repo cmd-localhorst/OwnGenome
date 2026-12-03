@@ -67,8 +67,8 @@ rm -rf "${GENOME_DIR:?}/${S}"
 P=HG002hifi
 D="${GENOME_DIR}/${P}/aligned_longread"
 mkdir -p "$D"
-curl -fsSL --retry 5 -o "${CASE_TMP}/config.yaml" "${RAW}/config.yaml"
-curl -fsSL --retry 5 -o "${CASE_TMP}/genome_region.bed" "${RAW}/genome_region.bed"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${CASE_TMP}/config.yaml" "${RAW}/config.yaml"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${CASE_TMP}/genome_region.bed" "${RAW}/genome_region.bed"
 # The regions of the wanted families in the config ("chrN:start-end", and each
 # depth_region's [start, end] pairs on the family's chromosome) 30 kb padded,
 # and the depth windows 2 kb either side, sorted and merged.
@@ -106,7 +106,7 @@ check_ge "HiFi reads in the slice" "$(sam view -c "${P}/aligned_longread/${P}_so
 REF="${GENOME_DIR}/reference/paraphase_test_ref.fasta"
 cp "${GENOME_DIR}/reference/GRCh38_no_alt_analysis_set.fasta" "$REF"
 for c in chr7 chr15; do
-  curl -fsSL --retry 5 "${UCSC}/${c}.fa.gz" | gzip -dc | awk '/^>/ {print; next} {print toupper($0)}' >> "$REF"
+  curl -fsSL --retry 5 --retry-delay 10 --connect-timeout 30 "${UCSC}/${c}.fa.gz" | gzip -dc | awk '/^>/ {print; next} {print toupper($0)}' >> "$REF"
 done
 sam faidx "reference/$(basename "$REF")"
 check "the stand-in reference has chr7 and chr15 of GRCh38's lengths" \

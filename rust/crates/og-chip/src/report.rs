@@ -455,7 +455,15 @@ pub fn classify(
             let mut vaf = if af.is_empty() || af == "." {
                 None
             } else {
-                num(af.split(',').next().unwrap_or(""))
+                match num(af.split(',').next().unwrap_or("")) {
+                    Some(v) if !v.is_finite() => {
+                        return Err(Error(format!(
+                            "{path}: AF {} is not a finite number",
+                            pycompat::fmt::repr(v)
+                        )));
+                    }
+                    other => other,
+                }
             };
             if vaf.is_none()
                 && let Some(d) = depth
@@ -689,7 +697,7 @@ pub fn depth_rows(
         if let Some(seg) = owner.get_mut(f[0])
             && let Some((gi, genes, counted)) = seg.at(pos)
             && !*counted
-            && let Some(d) = num(f[2])
+            && let Some(d) = num(f[2]).filter(|d| d.is_finite())
         {
             if !names[gi].is_empty() {
                 total[gi] += d;
@@ -1052,5 +1060,34 @@ mod tests {
             in_class(&row("none", "102-292"), &b("missense", "248R>248Q"), 1, 1).1,
             "missense in codons 102-292"
         );
+    }
+
+    #[test]
+    fn nan_vaf_is_rejected_and_never_called_chip() {
+        let mut genes = IndexMap::new();
+        genes.insert(
+            "G".to_owned(),
+            GeneModel {
+                tx: "T".into(),
+                chrom: "chr2".into(),
+                strand: "-".into(),
+                exons: vec![(100, 200, 1)],
+            },
+        );
+        let c: Vec<String> = [
+            "chr2",
+            "150",
+            "C",
+            "T",
+            "PASS",
+            "missense|G|T|pc|-|882R>882H|x",
+            "30,15",
+            "nan",
+            "45",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let res = classify(&[c], &[row("none", "R882")], &genes, "calls.tsv");
+        assert!(res.is_err(), "non-finite AF must be rejected, got {res:?}");
     }
 }

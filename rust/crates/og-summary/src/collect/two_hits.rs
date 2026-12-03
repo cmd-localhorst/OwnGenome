@@ -1,302 +1,29 @@
-//! Two hits in one gene across callers: a called deletion plus a small
-//! variant.
-//!
-//! Small variants alone miss a gene hit twice when one hit is a deletion:
-//! an exon deletion of one copy of MUTYH plus a pathogenic variant on the
-//! other, an HBA deletion plus an HBA point variant, one SMN1 copy plus an
-//! SMN1 variant, a 1q21.1 deletion plus the RBM8A low-expression allele
-//! (TAR syndrome: Albers et al., Nat Genet 2012, PMID 22366785). The
-//! deletions come from the engines that call them: AnnotSV's class 4 and 5
-//! deletions (step 05), step 35's interval table, its HBA count and
-//! Parascopy's SMN1 count.
-//!
-//! The two are in trans (biallelic) only when the reads show it: the
-//! variant sits inside the deletion and is called homozygous (one copy is
-//! left, and it carries the variant), or both calls carry read-backed phase
-//! (a `|` GT and the same PS) on different copies. On the same copy (cis)
-//! they are no second hit; otherwise they are possibly in trans. A
-//! hypomorph called homozygous inside a deletion is only possibly
-//! biallelic: the call alone cannot say whether the deletion is real, and
-//! without it a homozygous hypomorph is no finding.
-//!
-//! The readers here take from step 05's and step 35's tables only what the
-//! rule needs. The AnnotSV and Parascopy sections themselves are read by
-//! their own modules.
+//! Structural-variant calls and deletion evidence from AnnotSV and step 35.
 
-use super::clinvar::obj;
-use super::text::{self, ReadError, cell, columns, digits, rows};
+use super::phase::{Evidence, Scope};
+use super::text::{self, EvidenceRows, cell, rows};
 use indexmap::IndexMap;
+use og_cn::catalog::{Catalog, Locus};
 use og_steps::sv::postfilter::{BENIGN_MATCH, CLINICAL_COMMON, ConsensusSupport, Membership};
 use pycompat::csv::DictRow;
-use pycompat::json::Value;
 use pycompat::text::isdigit;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
-/// Gene spans: chrom, start, end (1-based, inclusive).
-pub type Spans = IndexMap<String, (String, i128, i128)>;
-
-/// A called deletion that reaches a gene.
+/// A local structural or copy-number observation.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Deletion {
+pub(super) struct Deletion {
+    pub loss: bool,
     pub chrom: String,
     pub start: i128,
     pub end: i128,
-    pub text: String,
-    /// A variant inside the span is on the one copy left. False for the
-    /// HBA count, which cannot say which gene of the pair is gone.
-    pub inside: bool,
+    /// Reported dosage and its expected baseline, when from a read-depth table.
+    pub remaining: Option<usize>,
     /// The call's GT and phase set (AnnotSV only).
     pub gt: Option<String>,
-    pub ps: Option<String>,
 }
 
-/// A small variant of a gene, as the rule reads it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Variant {
-    pub gene: String,
-    pub key: VKey,
-    pub chrom: String,
-    pub pos: i128,
-    pub text: String,
-    pub genotype: String,
-    pub copies: usize,
-    pub ploidy: usize,
-    pub gt: String,
-    pub ps: Option<String>,
-    /// The severity name of a hypomorph allele.
-    pub allele: Option<String>,
-}
-
-/// A variant key: a small variant `(chrom, pos, ref, alt)`.
+/// A normalized VCF allele key.
 pub type VKey = (String, i128, String, String);
-
-/// How a deletion and a small variant in one gene pair up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Verdict {
-    /// Both copies are hit.
-    Biallelic,
-    /// Phase unknown, or the calls disagree: possibly both copies.
-    PossiblyBiallelic,
-    /// A pair that would count, but the small variant's call is below
-    /// step 06's call floor: confirm the call first.
-    LowConfidence,
-    /// Both on the same copy: no second hit.
-    Cis,
-}
-
-impl Verdict {
-    pub fn word(self) -> &'static str {
-        match self {
-            Verdict::Biallelic => "biallelic",
-            Verdict::PossiblyBiallelic => "possibly biallelic",
-            Verdict::LowConfidence => "possibly biallelic (low-confidence call)",
-            Verdict::Cis => "cis",
-        }
-    }
-}
-
-/// The best pair of a gene.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Entry {
-    pub gene: String,
-    pub verdict: Verdict,
-    pub why: String,
-    pub deletion: String,
-    pub variant: String,
-    pub genotype: String,
-    pub allele: Option<String>,
-}
-
-impl Entry {
-    pub fn to_json(&self) -> IndexMap<String, Value> {
-        let Value::Object(m) = obj([
-            ("gene", Value::Str(self.gene.clone())),
-            ("verdict", Value::Str(self.verdict.word().into())),
-            ("why", Value::Str(self.why.clone())),
-            ("deletion", Value::Str(self.deletion.clone())),
-            ("variant", Value::Str(self.variant.clone())),
-            ("genotype", Value::Str(self.genotype.clone())),
-            (
-                "allele",
-                self.allele.clone().map_or(Value::Null, Value::Str),
-            ),
-        ]) else {
-            unreachable!()
-        };
-        m
-    }
-}
-
-/// The copies a phased GT puts the alt allele on, or `None` when the GT
-/// is not phased or a copy is not called (the missing copy could carry the
-/// other allele, so no cis or trans can be read from it).
-pub fn phase_haps(gt: Option<&str>) -> Option<BTreeSet<usize>> {
-    let gt = gt.filter(|g| !g.is_empty() && g.contains('|'))?;
-    let alleles: Vec<&str> = gt.split('|').collect();
-    if alleles.contains(&".") {
-        return None;
-    }
-    Some(
-        alleles
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| **a != "0")
-            .map(|(i, _)| i)
-            .collect(),
-    )
-}
-
-/// The verdict of one deletion and one small variant in one gene, and why.
-pub fn pair_phase(dl: &Deletion, v: &Variant) -> (Verdict, String) {
-    let inside = dl.inside && dl.chrom == v.chrom && dl.start <= v.pos && v.pos <= dl.end;
-    // Read-backed phase first: on the same copy (cis) is no second hit,
-    // wherever the variant sits.
-    let hd = phase_haps(dl.gt.as_deref()).filter(|h| !h.is_empty());
-    let hv = phase_haps(Some(&v.gt)).filter(|h| !h.is_empty());
-    let mut phased: Option<(Verdict, String)> = None;
-    if let (Some(hd), Some(hv)) = (&hd, &hv)
-        && let Some(ps) = dl.ps.as_deref().filter(|p| !p.is_empty())
-        && Some(ps) == v.ps.as_deref()
-    {
-        if hd == hv {
-            return (
-                Verdict::Cis,
-                format!("in cis: read-backed phase puts both on the same copy (phase set {ps})"),
-            );
-        }
-        phased = Some(if hd.is_disjoint(hv) {
-            (
-                Verdict::Biallelic,
-                format!(
-                    "in trans: read-backed phase puts them on different copies (phase set {ps})"
-                ),
-            )
-        } else {
-            (
-                Verdict::PossiblyBiallelic,
-                format!(
-                    "read-backed phase puts the variant on both copies (phase set {ps}); check the reads"
-                ),
-            )
-        });
-    }
-    if inside && v.copies >= 2 {
-        // Nothing here says whether the deletion is real and germline. A
-        // full loss of function called homozygous hits both copies either
-        // way; a hypomorph does so only together with a real deletion.
-        if let Some(a) = &v.allele {
-            return (
-                Verdict::PossiblyBiallelic,
-                format!(
-                    "a hypomorph ({a}) called homozygous inside a called deletion: biallelic (a \
-                     null plus the hypomorph) only if the deletion is real; confirm the deletion \
-                     (array or MLPA): without it this is a homozygous hypomorph, not a finding"
-                ),
-            );
-        }
-        return (
-            Verdict::Biallelic,
-            "the variant is called homozygous inside the deletion: hemizygous on the copy the \
-             deletion leaves if the deletion is real, homozygous if not; both copies carry it \
-             either way"
-                .into(),
-        );
-    }
-    if inside && v.ploidy == 2 {
-        return (
-            Verdict::PossiblyBiallelic,
-            "a heterozygous call inside a called deletion: one of the two calls may be wrong; \
-             check the reads"
-                .into(),
-        );
-    }
-    if let Some(p) = phased {
-        return p;
-    }
-    (
-        Verdict::PossiblyBiallelic,
-        "phase unknown, possibly in trans (no read-backed phase links the two calls)".into(),
-    )
-}
-
-/// What [`two_hits`] finds.
-#[derive(Debug, Default)]
-pub struct TwoHits {
-    /// The best pair of each gene hit twice, in the order genes were found.
-    pub entries: IndexMap<String, Entry>,
-    /// Variants called homozygous inside a deletion (hemizygous): the
-    /// deletion's text.
-    pub hemi: HashMap<(String, VKey), String>,
-    /// The best pair of each variant that has one: `<verdict> with
-    /// <deletion>: <why>`.
-    pub pairs: HashMap<(String, VKey), String>,
-}
-
-/// The genes hit twice.
-pub fn two_hits(variants: &[Variant], dels: &HashMap<String, Vec<Deletion>>) -> TwoHits {
-    two_hits_with(variants, dels, |_| false)
-}
-
-/// [`two_hits`], where a pair built on a variant `low` calls low
-/// confidence (below step 06's call floor) is never more than
-/// [`Verdict::LowConfidence`].
-pub fn two_hits_with(
-    variants: &[Variant],
-    dels: &HashMap<String, Vec<Deletion>>,
-    low: impl Fn(&Variant) -> bool,
-) -> TwoHits {
-    let mut out = TwoHits::default();
-    let mut best: HashMap<(String, VKey), Verdict> = HashMap::new();
-    for v in variants {
-        let k = (v.gene.clone(), v.key.clone());
-        for dl in dels.get(&v.gene).map_or(&[][..], Vec::as_slice) {
-            let (mut verdict, mut why) = pair_phase(dl, v);
-            if verdict == Verdict::Biallelic && why.starts_with("the variant is called homozygous")
-            {
-                out.hemi.insert(k.clone(), dl.text.clone());
-            }
-            if verdict == Verdict::Cis {
-                continue;
-            }
-            if low(v) {
-                verdict = Verdict::LowConfidence;
-                why = format!(
-                    "the variant's call is below the call floor (low confidence), so confirm it \
-                     first; {why}"
-                );
-            }
-            let e = Entry {
-                gene: v.gene.clone(),
-                verdict,
-                why: why.clone(),
-                deletion: dl.text.clone(),
-                variant: v.text.clone(),
-                genotype: if out.hemi.contains_key(&k) {
-                    "hemizygous".into()
-                } else {
-                    v.genotype.clone()
-                },
-                allele: v.allele.clone(),
-            };
-            match out.entries.get(&v.gene) {
-                Some(old) if old.verdict <= verdict => {}
-                _ => {
-                    out.entries.insert(v.gene.clone(), e);
-                }
-            }
-            if best.get(&k).is_none_or(|b| verdict < *b) {
-                best.insert(k.clone(), verdict);
-                out.pairs.insert(
-                    k.clone(),
-                    format!("{} with {}: {why}", verdict.word(), dl.text),
-                );
-            }
-        }
-    }
-    out
-}
-
-// --- the deletions --------------------------------------------------------------------
 
 /// One AnnotSV row as the two-hit and ACMG rules read it.
 #[derive(Debug, Clone, PartialEq)]
@@ -328,6 +55,19 @@ impl SvRow {
 pub fn read_annotsv(
     at: Option<(String, String)>,
     consensus: Option<String>,
+) -> Result<Option<Vec<SvRow>>, String> {
+    let mut checked = text::EvidenceRows::default();
+    let decoded = read_annotsv_with_rows(at, consensus, &mut checked)?;
+    if let Some(reason) = checked.diagnostic() {
+        return Err(reason);
+    }
+    Ok(decoded)
+}
+
+pub(super) fn read_annotsv_with_rows(
+    at: Option<(String, String)>,
+    consensus: Option<String>,
+    checked: &mut text::EvidenceRows,
 ) -> Result<Option<Vec<SvRow>>, String> {
     let Some((p, _)) = at else {
         return Ok(None);
@@ -361,6 +101,24 @@ pub fn read_annotsv(
             list.join(", ")
         ));
     }
+    let rows = checked.collect(rows, |row| {
+        if row.extra().is_some() || NEED.iter().any(|name| cell(&row, name).is_none()) {
+            return Err("an AnnotSV record has missing or extra fields");
+        }
+        let integer = |k| cell(&row, k).and_then(|n| n.parse::<i128>().ok());
+        match (
+            cell(&row, "SV_chrom"),
+            integer("SV_start"),
+            integer("SV_end"),
+        ) {
+            (Some(chrom), Some(start), Some(end))
+                if !matches!(chrom, "" | ".") && start >= 0 && end >= start =>
+            {
+                Ok(row)
+            }
+            _ => Err("an AnnotSV record has an invalid coordinate"),
+        }
+    });
     let support = consensus_support(&rows, consensus.as_deref());
     let py = |v: Option<&str>| v.unwrap_or("None").to_owned();
     let out = rows
@@ -478,36 +236,23 @@ const INTERVAL_COLUMNS: [&str; 9] = [
 ];
 const DOSAGE_COLUMNS: [&str; 6] = ["locus", "status", "copies", "estimate", "reason", "reading"];
 
-fn has_all(path: &str, cols: &[&str]) -> Result<bool, String> {
-    let have = columns(path).map_err(|e| e.text())?;
-    Ok(cols.iter().all(|c| have.iter().any(|h| h == c)))
-}
-
-fn short_row(path: &str, rows: &[DictRow], cols: &[&str]) -> Result<(), String> {
-    if let Some(i) = rows
-        .iter()
-        .position(|r| cols.iter().any(|k| cell(r, k).is_none()))
-    {
-        return Err(format!(
-            "{} line {} lacks a field",
-            crate::basename(path),
-            i + 2
-        ));
-    }
-    Ok(())
-}
-
 /// Step 35's HBA or CYP21A2 table as metric to value; a table without a
 /// status row reads as not assessed.
-fn read_hba(path: &str) -> Result<IndexMap<String, String>, String> {
+fn read_hba(path: &str, checked: &mut EvidenceRows) -> Result<IndexMap<String, String>, String> {
     let mut out = IndexMap::new();
-    for l in text::lines(path).map_err(|e| e.text())? {
-        if let Some((k, v)) = l.split_once('\t')
-            && k != "metric"
-        {
-            out.insert(k.to_owned(), v.to_owned());
+    checked.lines(path, |line| {
+        if line.is_empty() || line.starts_with('#') {
+            return Ok(());
         }
-    }
+        let (key, value) = line
+            .split_once('\t')
+            .filter(|(key, _)| !key.is_empty())
+            .ok_or("a copy-number metric lacks a key or value field")?;
+        if key != "metric" {
+            out.insert(key.to_owned(), value.to_owned());
+        }
+        Ok(())
+    })?;
     if !matches!(
         out.get("status").map(String::as_str),
         Some("called" | "not assessed")
@@ -525,7 +270,7 @@ fn read_hba(path: &str) -> Result<IndexMap<String, String>, String> {
 
 /// The psCN of SMN1 at exon 7 when Parascopy resolved it (filter PASS,
 /// quality 20 or more, a whole number), as `parascopy_cn_at` reads it.
-fn smn1_cn(rows: &[DictRow]) -> Option<i128> {
+fn smn1_cn<'a>(rows: impl IntoIterator<Item = &'a DictRow>) -> Option<i128> {
     let (chrom, pos) = SMN1_EXON7;
     for r in rows {
         let (Some(c), Some(Ok(s)), Some(Ok(e))) = (
@@ -577,7 +322,191 @@ fn smn1_cn(rows: &[DictRow]) -> Option<i128> {
 /// What the rule takes from step 35's tables, in the order the Parascopy
 /// section reads them, so the same fault stops it. `Ok(None)`: step 35
 /// wrote no table.
-pub fn read_step35(dir: &str, s: &str, assets: &str) -> Result<Option<Step35>, String> {
+const HBA_TARGETS: [(i128, i128); 2] = [(172_876, 173_710), (176_680, 177_522)];
+
+fn target_scope(region: &str) -> Option<Scope> {
+    let (chrom, span) = region.split_once(':')?;
+    let (a, b) = span.split_once('-')?;
+    let (a, b) = (a.parse().ok()?, b.parse().ok()?);
+    (!matches!(chrom, "." | "") && a >= 0 && a <= b).then(|| Scope::Region(chrom.into(), a, b))
+}
+
+fn copy_number_catalog(tables: &str, assets: &str, evidence: &mut Evidence) -> Option<Catalog> {
+    let path = crate::join(tables, "cn_loci.tsv");
+    let fallback = crate::join(assets, "cn_loci.tsv");
+    let path = if crate::is_file(&path) {
+        &path
+    } else {
+        &fallback
+    };
+    // Catalog::load checks the complete file and rejects malformed or duplicate rows.
+    evidence.read_file(
+        Scope::All,
+        "Step 35 copy-number targets",
+        "cn_loci.tsv",
+        |_| {
+            Catalog::load(path)
+                .map_err(|_| "the copy-number catalog is missing, unreadable or invalid".into())
+        },
+    )
+}
+
+fn read_paralog_loci(assets: &str, evidence: &mut Evidence) -> Option<Vec<DictRow>> {
+    evidence.read_file(
+        Scope::All,
+        "Step 35 copy-number targets",
+        "paralog_loci.tsv",
+        |checked| {
+            let rows = super::assets::asset_rows(assets, "paralog_loci.tsv")?;
+            if rows.is_empty() {
+                return Err("the target catalog has no rows".into());
+            }
+            Ok(checked.collect(rows, |row| {
+                if cell(&row, "table").is_none_or(str::is_empty)
+                    || cell(&row, "region").and_then(target_scope).is_none()
+                {
+                    return Err("a catalog target lacks an output name or interval");
+                }
+                Ok(row)
+            }))
+        },
+    )
+}
+
+fn target_scopes(locus: &Locus) -> impl Iterator<Item = Scope> + '_ {
+    locus.targets.iter().map(|segment| {
+        Scope::Region(
+            locus.chrom.clone(),
+            segment.start.into(),
+            segment.end.into(),
+        )
+    })
+}
+
+fn check_expected_targets<'a>(
+    file: &str,
+    path: Option<&str>,
+    expected: impl Iterator<Item = &'a Locus>,
+    evidence: &mut Evidence,
+) {
+    let data = path.and_then(|path| {
+        evidence.read_file(Scope::All, "Step 35 copy number", file, |checked| {
+            checked.table(path, &["locus"], Ok)
+        })
+    });
+    let present: std::collections::BTreeSet<_> = data
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| cell(row, "locus"))
+        .collect();
+    for locus in expected {
+        if !present.contains(locus.id.as_str()) {
+            for scope in target_scopes(locus) {
+                evidence.gap(
+                    scope,
+                    &format!("{} copy number", locus.id),
+                    file,
+                    "the expected target has no result",
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn check_step35_files(
+    output: impl Fn(&[String]) -> Option<String>,
+    sample: &str,
+    assets: &str,
+    tables: &str,
+    evidence: &mut Evidence,
+) {
+    let missing = |evidence: &mut Evidence, scope, file: String| {
+        if output(std::slice::from_ref(&file)).is_none() {
+            evidence.gap(
+                scope,
+                "Step 35 copy number",
+                &file,
+                "expected output is missing",
+            );
+        }
+    };
+    let hba = format!("paralogs/{sample}_hba_copy_number.tsv");
+    for (a, b) in HBA_TARGETS {
+        missing(evidence, Scope::Region("chr16".into(), a, b), hba.clone());
+    }
+    let cn_vcf = |suffix| format!("paralogs/{sample}_{suffix}");
+    if let Some(catalog) = copy_number_catalog(tables, assets, evidence) {
+        let intervals = cn_vcf("cn_intervals.tsv");
+        check_expected_targets(
+            &intervals,
+            output(std::slice::from_ref(&intervals)).as_deref(),
+            catalog
+                .loci
+                .values()
+                .filter(|locus| locus.is_interval_row()),
+            evidence,
+        );
+        let dosage = cn_vcf("cn_dosage.tsv");
+        let names = ["HP", "LCE3BC", "CCL3L1"];
+        if names.iter().any(|name| !catalog.loci.contains_key(*name)) {
+            evidence.gap(
+                Scope::All,
+                "Step 35 dosage targets",
+                "cn_loci.tsv",
+                "an expected target is missing",
+            );
+        }
+        check_expected_targets(
+            &dosage,
+            output(std::slice::from_ref(&dosage)).as_deref(),
+            names.iter().filter_map(|name| catalog.loci.get(*name)),
+            evidence,
+        );
+        let psv = cn_vcf("cyp21a2_psv.tsv");
+        if output(std::slice::from_ref(&psv)).is_none() {
+            if let Some(locus) = catalog.loci.get("CYP21A2") {
+                for scope in target_scopes(locus) {
+                    evidence.gap(
+                        scope,
+                        "CYP21A2 copy number",
+                        &psv,
+                        "expected output is missing",
+                    );
+                }
+            } else {
+                evidence.gap(
+                    Scope::All,
+                    "CYP21A2 copy number",
+                    "cn_loci.tsv",
+                    "the target is missing",
+                );
+            }
+        }
+    }
+    if let Some(loci) = read_paralog_loci(assets, evidence) {
+        for row in &loci {
+            if let Some(table) = cell(row, "table") {
+                let scope = cell(row, "region")
+                    .and_then(target_scope)
+                    .unwrap_or(Scope::All);
+                missing(
+                    evidence,
+                    scope,
+                    format!("paralogs/{sample}_{table}_copy_number.tsv"),
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn read_step35(
+    dir: &str,
+    s: &str,
+    assets: &str,
+    catalog: &str,
+    evidence: &mut Evidence,
+) -> Result<Option<Step35>, String> {
     let paralogs = crate::join(dir, "paralogs");
     let mut tables: Vec<(String, String)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&paralogs) {
@@ -615,73 +544,195 @@ pub fn read_step35(dir: &str, s: &str, assets: &str) -> Result<Option<Step35>, S
         return Ok(None);
     }
     let mut smn1 = None;
-    if let Some(p) = &smn {
-        let r = rows(p).map_err(|e| e.text())?;
-        if !has_all(p, &PARASCOPY_COLUMNS)? {
-            return Err(format!(
-                "{} lacks the chrom, start, end, agCN, agCN_filter, agCN_qual, psCN, psCN_qual or \
-                 psCN_filter column",
-                crate::basename(p)
-            ));
-        }
-        smn1 = smn1_cn(&r);
-    }
-    let others: Vec<&(String, String)> = tables.iter().filter(|(t, _)| t != "smn").collect();
-    if !others.is_empty() {
-        let cat = super::assets::asset_rows(assets, "paralog_loci.tsv")?;
-        for r in &cat {
-            if r.get("table").is_none() {
-                return Err("'table'".into());
+    let catalog_rows = if tables.is_empty() {
+        Vec::new()
+    } else {
+        read_paralog_loci(assets, evidence).unwrap_or_default()
+    };
+    let hba = if crate::is_file(&hp) {
+        let table = evidence
+            .read_file(
+                Scope::All,
+                "HBA copy number",
+                crate::basename(&hp),
+                |checked| read_hba(&hp, checked),
+            )
+            .unwrap_or_default();
+        if table.get("status").is_none_or(|s| s != "called")
+            || table
+                .get("alpha_globin_genes")
+                .is_none_or(|n| n.parse::<usize>().is_err())
+        {
+            for (a, b) in HBA_TARGETS {
+                evidence.gap(
+                    Scope::Region("chr16".into(), a, b),
+                    "HBA copy number",
+                    crate::basename(&hp),
+                    "the target was not assessed",
+                );
             }
         }
-    }
-    let hba = if crate::is_file(&hp) {
-        Some(read_hba(&hp)?)
+        Some(table)
     } else {
         None
     };
-    let intervals = if crate::is_file(&ip) {
-        let r = rows(&ip).map_err(|e| e.text())?;
-        if !has_all(&ip, &INTERVAL_COLUMNS)? {
-            return Err(format!(
-                "{} lacks the locus, name, status, copies, expected or change column",
-                crate::basename(&ip)
-            ));
-        }
-        short_row(&ip, &r, &INTERVAL_COLUMNS)?;
-        Some(
-            r.iter()
-                .filter(|x| matches!(cell(x, "change"), Some("deletion" | "duplication")))
-                .map(|x| {
-                    [
-                        "locus", "name", "chrom", "start", "end", "copies", "expected", "change",
-                    ]
-                    .iter()
-                    .map(|k| ((*k).to_owned(), text::cell_or(x, k).to_owned()))
+    let mut intervals = if crate::is_file(&ip) {
+        evidence
+            .read_file(
+                Scope::All,
+                "Step 35 interval copy number",
+                crate::basename(&ip),
+                |checked| checked.table(&ip, &INTERVAL_COLUMNS, scoped_interval),
+            )
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|(row, scope)| {
+                        if cell(&row, "status") != Some("called")
+                            || cell(&row, "copies").is_none_or(|cn| cn.parse::<usize>().is_err())
+                        {
+                            evidence.gap(
+                                scope,
+                                "Step 35 interval copy number",
+                                crate::basename(&ip),
+                                "the target was not assessed",
+                            );
+                        }
+                        [
+                            "locus", "name", "chrom", "start", "end", "copies", "expected",
+                            "change",
+                        ]
+                        .into_iter()
+                        .map(|k| (k.into(), text::cell_or(&row, k).into()))
+                        .collect()
+                    })
                     .collect()
-                })
-                .collect(),
-        )
+            })
     } else {
         None
     };
-    if crate::is_file(&cp) {
-        read_hba(&cp)?;
-    }
-    if crate::is_file(&dp) {
-        if !has_all(&dp, &DOSAGE_COLUMNS)? {
-            return Err(format!(
-                "{} lacks the {} or reading column",
-                crate::basename(&dp),
-                DOSAGE_COLUMNS[..5].join(", ")
-            ));
+    for (table, path) in &tables {
+        let required = if table == "smn" {
+            &PARASCOPY_COLUMNS[..]
+        } else {
+            &["chrom", "start", "end"]
+        };
+        let Some(data) = evidence.read_file(
+            Scope::All,
+            "Parascopy copy number",
+            crate::basename(path),
+            |checked| checked.table(path, required, scoped_interval),
+        ) else {
+            continue;
+        };
+        if data.is_empty() {
+            let scope = catalog_rows
+                .iter()
+                .find(|row| cell(row, "table") == Some(table.as_str()))
+                .and_then(|row| cell(row, "region"))
+                .and_then(target_scope)
+                .unwrap_or(Scope::All);
+            evidence.gap(
+                scope,
+                "Parascopy copy number",
+                crate::basename(path),
+                "the target was not assessed",
+            );
         }
-        let r = rows(&dp).map_err(|e| e.text())?;
-        short_row(&dp, &r, &DOSAGE_COLUMNS)?;
+        if table == "smn" {
+            smn1 = smn1_cn(data.iter().map(|(row, _)| row));
+            if smn1.is_none() {
+                let (chrom, pos) = SMN1_EXON7;
+                evidence.gap(
+                    Scope::Region(chrom.into(), pos, pos),
+                    "SMN1 copy number",
+                    crate::basename(path),
+                    "the target was not assessed",
+                );
+            }
+        }
+        for (row, scope) in data {
+            if !matches!((cell(&row, "agCN_filter"), cell(&row, "agCN")),
+                (Some("PASS"), Some(copies)) if copies.parse::<usize>().is_ok())
+            {
+                evidence.gap(
+                    scope,
+                    "Parascopy copy number",
+                    crate::basename(path),
+                    "the target was not assessed",
+                );
+            }
+            let range = ["chrom", "start", "end"]
+                .into_iter()
+                .map(|key| (key.into(), text::cell_or(&row, key).into()));
+            let record = std::iter::once(("locus".into(), table.clone()))
+                .chain(range)
+                .collect();
+            intervals.get_or_insert_with(Vec::new).push(record);
+        }
     }
-    for (_, p) in others {
-        rows(p).map_err(|e: ReadError| e.text())?;
-        columns(p).map_err(|e| e.text())?;
+    let mut measured = Vec::new();
+    if crate::is_file(&cp) {
+        let table = evidence
+            .read_file(
+                Scope::All,
+                "CYP21A2 copy number",
+                crate::basename(&cp),
+                |checked| read_hba(&cp, checked),
+            )
+            .unwrap_or_default();
+        measured.push((
+            "CYP21A2".to_owned(),
+            &cp,
+            table.get("status").is_some_and(|s| s == "called"),
+        ));
+    }
+    if crate::is_file(&dp)
+        && let Some(data) = evidence.read_file(
+            Scope::All,
+            "Step 35 dosage",
+            crate::basename(&dp),
+            |checked| {
+                checked.table(&dp, &DOSAGE_COLUMNS, |row| {
+                    let locus = text::cell_or(&row, "locus");
+                    if locus.is_empty() || locus == "." {
+                        return Err("a dosage row has no locus".into());
+                    }
+                    let assessed = cell(&row, "status") == Some("called")
+                        && cell(&row, "copies").is_some_and(|cn| cn.parse::<usize>().is_ok());
+                    Ok((locus.to_owned(), &dp, assessed))
+                })
+            },
+        )
+    {
+        measured.extend(data);
+    }
+    if !measured.is_empty()
+        && let Some(catalog) = copy_number_catalog(catalog, assets, evidence)
+    {
+        for (locus, file, assessed) in measured {
+            let target = catalog
+                .loci
+                .get(&locus)
+                .ok_or("measured locus is missing from cn_loci.tsv")?;
+            if !assessed {
+                for scope in target_scopes(target) {
+                    evidence.gap(
+                        scope,
+                        &format!("{locus} copy number"),
+                        crate::basename(file),
+                        "the target was not assessed",
+                    );
+                }
+            }
+            for segment in &target.targets {
+                intervals.get_or_insert_with(Vec::new).push(IndexMap::from([
+                    ("locus".into(), locus.clone()),
+                    ("chrom".into(), target.chrom.clone()),
+                    ("start".into(), segment.start.to_string()),
+                    ("end".into(), segment.end.to_string()),
+                ]));
+            }
+        }
     }
     Ok(Some(Step35 {
         intervals,
@@ -698,72 +749,34 @@ pub struct DeletionInputs {
     pub step35: Result<Option<Step35>, String>,
 }
 
-/// The genes a called deletion reaches: the deletions of each gene, the
-/// engines read, and the engines not read with why.
-pub fn gene_deletions(
-    inp: &DeletionInputs,
-    spans: &Spans,
-) -> (HashMap<String, Vec<Deletion>>, Vec<String>, Vec<String>) {
-    let mut out: HashMap<String, Vec<Deletion>> = HashMap::new();
-    let (mut read, mut unread) = (Vec::new(), Vec::new());
-    let over = |chrom: &str, a: i128, b: i128| -> Vec<String> {
-        spans
-            .iter()
-            .filter(|(_, (c, gs, ge))| c == chrom && *gs <= b && *ge >= a)
-            .map(|(g, _)| g.clone())
-            .collect()
-    };
-    let mut add = |g: String, x: Deletion| out.entry(g).or_default().push(x);
+/// Keep every event, including normal dosage, gains and unclassified SVs.
+/// The assessment checks overlap against the full reference allele.
+pub(super) fn locus_records(inp: &DeletionInputs) -> (Vec<Deletion>, Vec<String>, Vec<String>) {
+    let (mut out, mut read, mut unread) = (Vec::new(), Vec::new(), Vec::new());
     match &inp.annotsv {
         Err(e) => unread.push(format!("AnnotSV (step 05): {e}")),
         Ok(None) => unread.push("AnnotSV (step 05): no table".into()),
         Ok(Some(rows)) => {
             read.push("AnnotSV class 4 and 5 deletions (step 05)".into());
             for x in rows {
-                let (chrom, span) = x.sv.split_once(':').unwrap_or((&x.sv, ""));
-                let (a, b) = span.split_once('-').unwrap_or((span, ""));
-                if x.sv_type.as_deref() != Some("DEL") || x.common || !(isdigit(a) && isdigit(b)) {
-                    continue;
-                }
-                // Only a called ALT is a deletion in this sample: a GT of
-                // 0/0, ./., 0/. or none is no copy loss, so it pairs with
-                // nothing.
-                if x.gt
-                    .as_deref()
-                    .is_none_or(|gt| super::clinvar::allele_copies(gt).0 == 0)
-                {
-                    continue;
-                }
-                let chrom = if chrom.starts_with("chr") {
-                    chrom.to_owned()
-                } else {
-                    format!("chr{chrom}")
-                };
-                let (Ok(a_n), Ok(b_n)) = (crate::int(a), crate::int(b)) else {
+                let Some((chrom, span)) = x.sv.rsplit_once(':') else {
                     continue;
                 };
-                // SV_start is the base before the deleted bases.
-                let first = a_n + 1;
-                let mut genes: BTreeSet<String> = over(&chrom, first, b_n).into_iter().collect();
-                genes.extend(x.genes.iter().filter(|g| !spans.contains_key(*g)).cloned());
-                for g in genes {
-                    add(
-                        g,
-                        Deletion {
-                            chrom: chrom.clone(),
-                            start: first,
-                            end: b_n,
-                            inside: true,
-                            text: format!(
-                                "DEL {chrom}:{a}-{b} (AnnotSV class {}, {})",
-                                x.class(),
-                                x.caller.as_deref().unwrap_or("None")
-                            ),
-                            gt: x.gt.clone(),
-                            ps: x.ps.clone(),
-                        },
-                    );
-                }
+                let Some((a, b)) = span.split_once('-') else {
+                    continue;
+                };
+                let (Ok(start), Ok(end)) = (a.parse(), b.parse()) else {
+                    continue;
+                };
+                let kind = x.sv_type.as_deref().unwrap_or("SV");
+                out.push(Deletion {
+                    loss: kind == "DEL",
+                    chrom: chrom.into(),
+                    start,
+                    end,
+                    remaining: None,
+                    gt: x.gt.clone(),
+                });
             }
         }
     }
@@ -778,207 +791,303 @@ pub fn gene_deletions(
             return (out, read, unread);
         }
     };
-    match &st.intervals {
-        Some(rows) => {
-            read.push("step 35's interval table (read depth)".into());
-            for r in rows {
-                let f = |k: &str| r.get(k).map_or("", String::as_str);
-                if f("change") != "deletion" || !(isdigit(f("start")) && isdigit(f("end"))) {
-                    continue;
-                }
-                let (Ok(a), Ok(b)) = (crate::int(f("start")), crate::int(f("end"))) else {
-                    continue;
-                };
-                for g in over(f("chrom"), a + 1, b) {
-                    add(
-                        g,
-                        Deletion {
-                            chrom: f("chrom").to_owned(),
-                            start: a + 1,
-                            end: b,
-                            inside: true,
-                            gt: None,
-                            ps: None,
-                            text: format!(
-                                "{} deletion, {} of {} copies (read depth, step 35)",
-                                f("locus"),
-                                f("copies"),
-                                f("expected")
-                            ),
-                        },
-                    );
-                }
-            }
-        }
-        None => unread.push("step 35's interval table: none".into()),
-    }
-    let hba = st.hba.clone().unwrap_or_default();
-    let n = hba.get("alpha_globin_genes").map_or("", String::as_str);
-    if hba.get("status").map(String::as_str) == Some("called") && isdigit(n) {
-        read.push("step 35's HBA1/HBA2 count".into());
-        // 0 genes: no alpha-globin gene is left to carry a variant.
-        if digits(Some(n)).is_some_and(|k| (1..4).contains(&k)) {
-            for g in ["HBA1", "HBA2"] {
-                if let Some((c, a, b)) = spans.get(g) {
-                    add(
-                        g.to_owned(),
-                        Deletion {
-                            chrom: c.clone(),
-                            start: *a,
-                            end: *b,
-                            inside: false,
-                            gt: None,
-                            ps: None,
-                            text: format!("{n} of 4 alpha-globin genes (read depth, step 35)"),
-                        },
-                    );
-                }
-            }
+    if let Some(rows) = &st.intervals {
+        read.push("step 35's interval table (read depth)".into());
+        for r in rows {
+            let f = |k: &str| r.get(k).map_or("", String::as_str);
+            let (Ok(start), Ok(end)) = (f("start").parse(), f("end").parse()) else {
+                continue;
+            };
+            out.push(Deletion {
+                loss: f("change") == "deletion",
+                chrom: f("chrom").into(),
+                start,
+                end,
+                remaining: f("copies").parse().ok(),
+                gt: None,
+            });
         }
     } else {
-        unread.push(format!(
-            "step 35's HBA1/HBA2 count: {}",
-            hba.get("message")
-                .filter(|m| !m.is_empty())
-                .map_or("not called", String::as_str)
-        ));
+        unread.push("step 35's interval table: none".into());
     }
-    match st.smn1 {
-        Some(cn) => {
-            read.push("Parascopy's SMN1 count (step 35)".into());
-            if cn == 1
-                && let Some((c, a, b)) = spans.get("SMN1")
-            {
-                add(
-                    "SMN1".into(),
-                    Deletion {
-                        chrom: c.clone(),
-                        start: *a,
-                        end: *b,
-                        inside: true,
-                        gt: None,
-                        ps: None,
-                        text: "one SMN1 copy (Parascopy, step 35)".into(),
-                    },
-                );
-            }
+    if st
+        .hba
+        .as_ref()
+        .is_some_and(|m| m.get("status").is_some_and(|s| s == "called"))
+    {
+        read.push("step 35's HBA1/HBA2 count".into());
+        // The count is across two paralogs. Both target regions veto
+        // definitive wording without assigning the aggregate count to one.
+        for (start, end) in HBA_TARGETS {
+            out.push(Deletion {
+                loss: false,
+                chrom: "chr16".into(),
+                start,
+                end,
+                remaining: None,
+                gt: None,
+            });
         }
-        None => unread.push("Parascopy's SMN1 count: not resolved".into()),
+    } else {
+        unread.push("step 35's HBA1/HBA2 count: not called".into());
+    }
+    if let Some(cn) = st.smn1 {
+        read.push("Parascopy's SMN1 count (step 35)".into());
+        let (chrom, start) = SMN1_EXON7;
+        out.push(Deletion {
+            loss: cn < 2,
+            chrom: chrom.into(),
+            start,
+            end: start,
+            remaining: usize::try_from(cn).ok(),
+            gt: None,
+        });
+    } else {
+        unread.push("Parascopy's SMN1 count: not resolved".into());
     }
     (out, read, unread)
+}
+
+pub(super) fn read_sv_overlaps(
+    path: &str,
+    sample_vcf: bool,
+    checked: &mut EvidenceRows,
+) -> Result<Vec<Deletion>, String> {
+    let mut records = Vec::new();
+    let mut header = false;
+    checked.lines(path, |line| {
+        if line.starts_with('#') || line.is_empty() {
+            header |= line.starts_with("#CHROM\tPOS\t");
+            return Ok(());
+        }
+        let (fields, rest) = text::vcf_record(line)?;
+        let [chrom, pos, _, rf, alts, _, _, info] = fields;
+        let start = pos.parse::<i128>().map_err(|_| "invalid VCF position")?;
+        if matches!(chrom, "" | ".")
+            || chrom.chars().any(char::is_whitespace)
+            || start < 1
+            || rf.is_empty()
+            || alts.is_empty()
+        {
+            return Err("invalid VCF coordinate".into());
+        }
+        let mut samples = rest.split('\t');
+        let format = samples.next().unwrap_or_default();
+        let sample = samples.next().unwrap_or_default();
+        let format_has_cn = format.split(':').any(|key| key == "CN");
+        let structural = info.split(';').any(|item| {
+            item.split_once('=')
+                .is_some_and(|(key, _)| matches!(key, "CN" | "SVTYPE" | "END" | "SVLEN"))
+        }) || format_has_cn
+            || alts.split(',').any(|alt| {
+                alt.contains(['<', '[', ']'])
+                    || (alt != "." && (alt.starts_with('.') || alt.ends_with('.')))
+            });
+        if sample_vcf && !structural {
+            return Ok(());
+        }
+        let info = text::info_map(info);
+        let has_cn = info.contains_key("CN") || format_has_cn;
+        let has_span = info.contains_key("END") || info.contains_key("SVLEN");
+        for (i, alt) in alts.split(',').enumerate() {
+            let symbolic = alt.strip_prefix('<').and_then(|s| s.strip_suffix('>'));
+            if sample_vcf && matches!(alt, "." | "*" | "<*>" | "<NON_REF>") {
+                continue;
+            }
+            let single_breakend = alt.starts_with('.') || alt.ends_with('.');
+            let kind = info.get("SVTYPE").copied().or(symbolic);
+            let breakend = alt.contains(['[', ']']);
+            if sample_vcf && kind.is_none() && !breakend && !single_breakend && !has_cn && !has_span
+            {
+                continue;
+            }
+            let number = |key| -> Result<Option<i128>, String> {
+                let Some(value) = info.get(key) else {
+                    return Ok(None);
+                };
+                let value = if value.contains(',') {
+                    value
+                        .split(',')
+                        .nth(i)
+                        .ok_or_else(|| format!("missing allele {key} value"))?
+                } else {
+                    value
+                };
+                if value == "." {
+                    return Ok(None);
+                }
+                value
+                    .parse()
+                    .map(Some)
+                    .map_err(|_| format!("invalid {key} value"))
+            };
+            let length = number("SVLEN")?.and_then(i128::checked_abs);
+            let end = number("END")?.or_else(|| {
+                (!matches!(kind, Some("INS" | "BND")))
+                    .then_some(length)
+                    .flatten()
+                    .and_then(|len| start.checked_add(len))
+            });
+            let spans = kind.is_some_and(|kind| {
+                kind.starts_with("CN")
+                    || matches!(kind.split(':').next(), Some("DEL" | "DUP" | "INV"))
+            });
+            if end.is_some_and(|end| end < start)
+                || (end.is_none() && rf.len() == 1 && (spans || has_span))
+            {
+                return Err("invalid structural variant span".into());
+            }
+            let end = end.unwrap_or(start.saturating_add(rf.len().saturating_sub(1) as i128));
+            let info_cn = number("CN")?.and_then(|n| usize::try_from(n).ok());
+            let alt_cn = symbolic.and_then(|alt| alt.strip_prefix("CN")?.parse().ok());
+            let sample_cn = format
+                .split(':')
+                .zip(sample.split(':'))
+                .find(|(key, _)| *key == "CN")
+                .and_then(|(_, value)| value.parse::<usize>().ok());
+            let record = Deletion {
+                loss: kind.is_some_and(|k| k.split(':').next() == Some("DEL")),
+                chrom: chrom.into(),
+                start,
+                end,
+                remaining: None,
+                gt: None,
+            };
+            if info_cn.is_none() && alt_cn.is_none() && sample_cn.is_none() {
+                records.push(record);
+            } else {
+                // Keep disagreeing dosage readings so the assessment can mark the conflict.
+                for copies in [info_cn, alt_cn, sample_cn].into_iter().flatten() {
+                    records.push(Deletion {
+                        remaining: Some(copies),
+                        ..record.clone()
+                    });
+                }
+            }
+            if breakend || single_breakend || kind == Some("BND") {
+                let (contig, pos) = breakend_mate(alt)
+                    .ok_or("a structural breakend has an invalid or unlocated mate")?;
+                records.push(Deletion {
+                    loss: false,
+                    chrom: contig.into(),
+                    start: pos,
+                    end: pos,
+                    remaining: None,
+                    gt: None,
+                });
+            }
+        }
+        Ok(())
+    })?;
+    if !header {
+        return Err("invalid structural variant VCF header".into());
+    }
+    Ok(records)
+}
+
+fn breakend_mate(alt: &str) -> Option<(&str, i128)> {
+    let first = alt.find(['[', ']'])?;
+    let bracket = alt.as_bytes()[first] as char;
+    let mut parts = alt.split(bracket);
+    let left = parts.next()?;
+    let mate = parts.next()?;
+    let right = parts.next()?;
+    if parts.next().is_some() || left.is_empty() == right.is_empty() {
+        return None;
+    }
+    let (contig, pos) = mate.rsplit_once(':')?;
+    let pos = pos.parse::<i128>().ok()?;
+    (!matches!(contig, "" | ".")
+        && !contig.contains(['[', ']'])
+        && !contig.chars().any(char::is_whitespace)
+        && pos > 0)
+        .then_some((contig, pos))
+}
+
+pub(super) fn read_cnv_overlaps(
+    path: &str,
+    checked: &mut EvidenceRows,
+) -> Result<Vec<Deletion>, String> {
+    let mut records = Vec::new();
+    checked.lines(path, |line| {
+        if line.starts_with('#') || line.trim().is_empty() {
+            return Ok(());
+        }
+        let mut fields = line.split_whitespace();
+        if let (Some(kind @ ("deletion" | "duplication")), Some(region)) =
+            (fields.next(), fields.next())
+            && let Some((chrom, span)) = region.rsplit_once(':')
+            && let Some((a, b)) = span.split_once('-')
+            && let (Ok(start), Ok(end)) = (a.parse(), b.parse())
+            && !matches!(chrom, "" | ".")
+            && start > 0
+            && end >= start
+        {
+            records.push(Deletion {
+                loss: kind == "deletion",
+                chrom: chrom.into(),
+                start,
+                end,
+                remaining: None,
+                gt: None,
+            });
+            return Ok(());
+        }
+        Err("invalid CNVpytor call".into())
+    })?;
+    Ok(records)
+}
+
+fn scoped_interval(row: DictRow) -> Result<(DictRow, Scope), String> {
+    let (chrom, start, end) = read_interval(&row)?;
+    let scope = Scope::Region(chrom.into(), start, end);
+    Ok((row, scope))
+}
+
+fn read_interval(row: &pycompat::csv::DictRow) -> Result<(&str, i128, i128), String> {
+    let coord = |k| cell(row, k).and_then(|s| s.parse::<i128>().ok());
+    match (cell(row, "chrom"), coord("start"), coord("end")) {
+        (Some(chrom), Some(start), Some(end))
+            if !matches!(chrom, "." | "") && start >= 0 && end >= start =>
+        {
+            Ok((chrom, start, end))
+        }
+        _ => Err("invalid copy-number interval".into()),
+    }
+}
+
+pub(super) fn read_mosaic_status(path: &str, checked: &mut EvidenceRows) -> Result<(), String> {
+    let rows = checked.table(path, &["metric", "value"], Ok)?;
+    if !rows
+        .iter()
+        .any(|row| cell(row, "metric") == Some("status") && cell(row, "value") == Some("assessed"))
+    {
+        return Err("missing mosaic copy-number evidence".into());
+    }
+    Ok(())
+}
+
+pub(super) fn read_mosaic_overlaps(
+    path: &str,
+    checked: &mut EvidenceRows,
+) -> Result<Vec<Deletion>, String> {
+    checked.table(path, &["chrom", "start", "end"], |row| {
+        let (chrom, start, end) = read_interval(&row)?;
+        Ok(Deletion {
+            loss: false,
+            chrom: chrom.into(),
+            start,
+            end,
+            remaining: None,
+            gt: None,
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn del(gt: Option<&str>, ps: Option<&str>) -> Deletion {
-        Deletion {
-            chrom: "chr1".into(),
-            start: 100,
-            end: 200,
-            text: "DEL".into(),
-            inside: true,
-            gt: gt.map(str::to_owned),
-            ps: ps.map(str::to_owned),
-        }
-    }
-
-    fn var(pos: i128, gt: &str, ps: Option<&str>) -> Variant {
-        let (copies, ploidy) = super::super::clinvar::allele_copies(gt);
-        Variant {
-            gene: "G".into(),
-            key: ("chr1".into(), pos, "A".into(), "T".into()),
-            chrom: "chr1".into(),
-            pos,
-            text: format!("chr1:{pos} A>T"),
-            genotype: "het".into(),
-            copies,
-            ploidy,
-            gt: gt.into(),
-            ps: ps.map(str::to_owned),
-            allele: None,
-        }
-    }
-
-    #[test]
-    fn phase_reads_only_called_phased_copies() {
-        assert_eq!(phase_haps(Some("0|1")), Some(BTreeSet::from([1])));
-        assert_eq!(phase_haps(Some("1|0")), Some(BTreeSet::from([0])));
-        assert_eq!(phase_haps(Some("0/1")), None);
-        assert_eq!(phase_haps(Some(".|1")), None);
-        assert_eq!(phase_haps(None), None);
-    }
-
-    #[test]
-    fn read_backed_phase_decides_outside_the_deletion() {
-        // Outside the deletion's span: phase alone decides.
-        let trans = pair_phase(&del(Some("0|1"), Some("7")), &var(500, "1|0", Some("7")));
-        assert_eq!(trans.0, Verdict::Biallelic);
-        assert!(trans.1.starts_with("in trans"));
-        let cis = pair_phase(&del(Some("0|1"), Some("7")), &var(500, "0|1", Some("7")));
-        assert_eq!(cis.0, Verdict::Cis);
-        // Another phase set links nothing.
-        let other = pair_phase(&del(Some("0|1"), Some("7")), &var(500, "1|0", Some("8")));
-        assert_eq!(other.0, Verdict::PossiblyBiallelic);
-        assert!(other.1.starts_with("phase unknown"));
-    }
-
-    #[test]
-    fn a_phased_cis_pair_is_no_second_hit_even_inside_the_deletion() {
-        let v = var(150, "0|1", Some("7"));
-        let cis = pair_phase(&del(Some("0|1"), Some("7")), &v);
-        assert_eq!(cis.0, Verdict::Cis);
-        let found = two_hits(
-            &[v],
-            &HashMap::from([("G".to_owned(), vec![del(Some("0|1"), Some("7"))])]),
-        );
-        assert!(found.entries.is_empty());
-    }
-
-    #[test]
-    fn homozygous_inside_is_hemizygous() {
-        let v = var(150, "1/1", None);
-        let found = two_hits(
-            std::slice::from_ref(&v),
-            &HashMap::from([("G".to_owned(), vec![del(None, None)])]),
-        );
-        let e = &found.entries["G"];
-        assert_eq!(e.verdict, Verdict::Biallelic);
-        assert_eq!(e.genotype, "hemizygous");
-        assert!(found.hemi.contains_key(&("G".to_owned(), v.key.clone())));
-    }
-
-    #[test]
-    fn homozygous_hypomorph_inside_a_deletion_is_only_possibly_biallelic() {
-        let mut v = var(150, "1/1", None);
-        v.allele = Some("c.-21G>A".into());
-        let found = two_hits(
-            std::slice::from_ref(&v),
-            &HashMap::from([("G".to_owned(), vec![del(None, None)])]),
-        );
-        let e = &found.entries["G"];
-        assert_eq!(e.verdict, Verdict::PossiblyBiallelic);
-        assert_eq!(e.genotype, "het", "the genotype is not turned hemizygous");
-        assert!(e.why.contains("only if the deletion is real"), "{}", e.why);
-        assert!(!found.hemi.contains_key(&("G".to_owned(), v.key.clone())));
-    }
-
-    #[test]
-    fn the_best_pair_of_a_gene_wins() {
-        let v = var(500, "1|0", Some("7"));
-        let found = two_hits(
-            std::slice::from_ref(&v),
-            &HashMap::from([(
-                "G".to_owned(),
-                vec![del(None, None), del(Some("0|1"), Some("7"))],
-            )]),
-        );
-        assert_eq!(found.entries["G"].verdict, Verdict::Biallelic);
-        assert!(found.pairs[&("G".to_owned(), v.key)].starts_with("biallelic with DEL: in trans"));
-    }
-
-    /// Step 05's checked table with `body`, read as the rules read it.
     fn annotsv(name: &str, body: &str) -> Vec<SvRow> {
         let d = std::env::temp_dir().join(format!("og-two-hits-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
@@ -1028,9 +1137,12 @@ mod tests {
             annotsv: Ok(Some(rows)),
             step35: Ok(None),
         };
-        let spans: Spans = IndexMap::from([("G".to_owned(), ("chr1".to_owned(), 1, 1000))]);
-        let (found, _, _) = gene_deletions(&inp, &spans);
-        let texts: Vec<&str> = found["G"].iter().map(|x| x.text.as_str()).collect();
-        assert_eq!(texts, ["DEL chr1:120-180 (AnnotSV class 4, manta)"]);
+        let (found, _, _) = locus_records(&inp);
+        assert_eq!(
+            found.len(),
+            2,
+            "both population-common and rare calls veto a witness"
+        );
+        assert!(found.iter().all(|r| r.loss));
     }
 }

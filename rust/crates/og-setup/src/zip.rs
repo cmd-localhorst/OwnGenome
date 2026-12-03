@@ -192,17 +192,21 @@ fn zip64_extra(extra: &[u8], want: [bool; 3]) -> Result<[Option<u64>; 3], ZipErr
     while i + 4 <= extra.len() {
         let id = u16_at(extra, i)?;
         let len = usize::from(u16_at(extra, i + 2)?);
+        let end = i + 4 + len;
         if id == 1 {
-            let mut at = i + 4;
+            let sub = extra
+                .get(i + 4..end)
+                .ok_or_else(|| bad("Corrupt extra field"))?;
+            let mut at = 0;
             for (k, w) in want.iter().enumerate() {
                 if *w {
-                    out[k] = Some(u64_at(extra, at).map_err(|_| bad("Corrupt extra field"))?);
+                    out[k] = Some(u64_at(sub, at).map_err(|_| bad("Corrupt extra field"))?);
                     at += 8;
                 }
             }
             return Ok(out);
         }
-        i += 4 + len;
+        i = end;
     }
     Ok(out)
 }
@@ -296,7 +300,11 @@ impl Archive {
         }
         let name_len = u64::from(u16_at(&head, 26)?);
         let extra_len = u64::from(u16_at(&head, 28)?);
-        let local_name = read_at(&mut self.file, e.local + 30, name_len)?;
+        let name_at = e
+            .local
+            .checked_add(30)
+            .ok_or_else(|| bad("Truncated file header"))?;
+        let local_name = read_at(&mut self.file, name_at, name_len)?;
         if decode_name(&local_name, e.flags)? != e.name {
             return Err(bad(format!(
                 "File name in directory {} and header {} differ.",
@@ -304,8 +312,11 @@ impl Archive {
                 og_filters::py_repr(&String::from_utf8_lossy(&local_name))
             )));
         }
-        self.file
-            .seek(SeekFrom::Start(e.local + 30 + name_len + extra_len))?;
+        let data_at = name_at
+            .checked_add(name_len)
+            .and_then(|o| o.checked_add(extra_len))
+            .ok_or_else(|| bad("Truncated file header"))?;
+        self.file.seek(SeekFrom::Start(data_at))?;
         let raw = BufReader::with_capacity(1 << 16, (&self.file).take(e.csize));
         let mut src: Box<dyn Read + '_> = match e.method {
             0 => Box::new(raw),
@@ -527,5 +538,22 @@ pub(crate) mod tests {
         assert_eq!(decode_name("é".as_bytes(), 0x800).unwrap(), "é");
         assert_eq!(decode_name(b"ab\0cd", 0).unwrap(), "ab");
         assert_eq!(CP437_HIGH.chars().count(), 128);
+    }
+
+    #[test]
+    fn zip64_extra_does_not_read_past_subfield_len() {
+        let mut extra = Vec::new();
+        // Truncated ZIP64 subfield: only 8 bytes, even though two 8-byte values are requested.
+        extra.extend(1u16.to_le_bytes());
+        extra.extend(8u16.to_le_bytes());
+        extra.extend(42u64.to_le_bytes());
+        // Adjacent unrelated extra subfield with 8 bytes of payload.
+        extra.extend(0x5455u16.to_le_bytes());
+        extra.extend(8u16.to_le_bytes());
+        extra.extend(99u64.to_le_bytes());
+        assert!(
+            zip64_extra(&extra, [true, true, false]).is_err(),
+            "zip64_extra read past its subfield into the next extra field"
+        );
     }
 }

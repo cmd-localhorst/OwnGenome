@@ -4,7 +4,7 @@
 # assets/ystr_panel.tsv) lie in the fixture's chrY slices; three of them
 # (DYS570, DYS388, DYS442) are FamilyTreeDNA markers. HipSTR runs with the
 # step's flags, and awk reads the bgzipped VCF that og y str-report turns
-# into step 45's table. The image's python3 --version is kept for the row's
+# into step 45's table. The image's interpreter version is kept for the row's
 # check.
 set -e
 printf 'chrY\t%s\t%s\t%s\t%s\t%s\n' \
@@ -15,7 +15,9 @@ printf 'chrY\t%s\t%s\t%s\t%s\t%s\n' \
 HipSTR --bams /in/HG002_slice.bam --fasta /in/ref.fa --regions regions.bed --str-vcf calls.vcf.gz \
   --bam-samps HG002 --bam-libs HG002 --haploid-chrs chrY --def-stutter-model --min-reads 5 \
   --max-str-len 150 --output-filters --log hipstr.log
-python3 --version > python_version.txt 2>&1
+{
+  python3 --version > python_version.txt
+} 2>&1
 # called.tsv: id, GT, GB, DP and Q of every call with a genotype and those
 # four fields, DSTUTTER and MALLREADS (each read's most likely length, which
 # og y str-report needs for a high call).

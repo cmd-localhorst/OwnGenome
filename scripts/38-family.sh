@@ -41,8 +41,8 @@
 # Env: SOMALIER_SITES  sites VCF (default reference/somalier/sites.hg38.vcf.gz),
 #                      inside GENOME_DIR
 #      THREADS         CPUs of GLnexus, Beagle and hap-ibd (default 8)
-#      GLNEXUS_MEM     memory of GLnexus's container in GB (default 16; GLnexus's
-#                      own --mem-gbytes budget is half of it)
+#      GLNEXUS_MEM     memory of GLnexus's container in GiB (default 32)
+#                      Its --mem-gbytes budget is a quarter of this, rounded down (at least 1).
 #      ANCESTRY_FINE_DIR  the phased reference panel and genetic maps the shared
 #                      segments need: step 26b's panel folder (setup.sh
 #                      --ancestry-fine-panel; default
@@ -68,7 +68,12 @@ if [ "$IBD_ONLY" = true ]; then
 else
   require_image GLNEXUS_IMAGE BCFTOOLS_IMAGE SOMALIER_IMAGE WHATSHAP_IMAGE OG_IMAGE
 fi
-GLNEXUS_MEM=${GLNEXUS_MEM:-16}
+GLNEXUS_MEM=${GLNEXUS_MEM:-32}
+if [ "$IBD_ONLY" != true ]; then
+  # shellcheck source=lib/resource-preflight.sh
+  . "$(dirname "$0")/lib/resource-preflight.sh"
+  check_step_memory "$CONTAINER_ENGINE" GLnexus GLNEXUS_MEM "$GLNEXUS_MEM"
+fi
 OUT="${GENOME_DIR}/${FAMILY}"
 OUT_C="/genome/${FAMILY}"
 PEDIGREE=${PEDIGREE:-${OUT}/pedigree.tsv}
@@ -107,20 +112,21 @@ ibd_segments() {
   if [ -z "$chroms" ]; then
     echo "No autosome has 100 of the panel's SNVs in the joint call: no shared segments looked for."
   else
-    # shellcheck disable=SC2016  # $1 to $4 belong to the inner bash
+    # $5 is the -Xmx scripts/lib/jvm-heap.sh allows in the 8 GiB container.
+    # shellcheck disable=SC2016  # $1 to $5 belong to the inner bash
     run_in --rw "$OUT" --cpus "$THREADS" --memory 8g "$BEAGLE_IMAGE" bash -euo pipefail -c '
         for c in $4; do
-          beagle -Xmx6g gt="$2/$c.in.vcf.gz" chrom="$c" ref="$1/panel/$c.vcf.gz" map="$1/maps/$c.map" \
+          beagle "$5" -XX:+ExitOnOutOfMemoryError gt="$2/$c.in.vcf.gz" chrom="$c" ref="$1/panel/$c.vcf.gz" map="$1/maps/$c.map" \
             out="$2/$c" impute=false seed=1 nthreads="$3" > "$2/$c.beagle.out" 2>&1 \
-            || { tail -n 20 "$2/$c.beagle.out"; exit 1; }
+            || { rc=$?; tail -n 20 "$2/$c.beagle.out"; exit "$rc"; }
           mv -f "$2/$c.log" "$2/$c.beagle.log"
-        done' _ "$P" "$C" "$THREADS" "$chroms" || { echo "ERROR: Beagle failed (log above)" >&2; return 1; }
-    # shellcheck disable=SC2016  # $1 to $4 belong to the inner bash
+        done' _ "$P" "$C" "$THREADS" "$chroms" "$(jvm_xmx 8g)" || { echo "ERROR: Beagle failed (log above)" >&2; return 1; }
+    # shellcheck disable=SC2016  # $1 to $5 belong to the inner bash
     run_in --rw "$OUT" --cpus "$THREADS" --memory 8g "$HAP_IBD_IMAGE" bash -euo pipefail -c '
         for c in $4; do
-          hap-ibd -Xmx6g gt="$2/$c.vcf.gz" map="$1/maps/$c.map" out="$2/$c" nthreads="$3" > "$2/$c.hapibd.out" 2>&1 \
-            || { tail -n 20 "$2/$c.hapibd.out"; exit 1; }
-        done' _ "$P" "$C" "$THREADS" "$chroms" || { echo "ERROR: hap-ibd failed (log above)" >&2; return 1; }
+          hap-ibd "$5" -XX:+ExitOnOutOfMemoryError gt="$2/$c.vcf.gz" map="$1/maps/$c.map" out="$2/$c" nthreads="$3" > "$2/$c.hapibd.out" 2>&1 \
+            || { rc=$?; tail -n 20 "$2/$c.hapibd.out"; exit "$rc"; }
+        done' _ "$P" "$C" "$THREADS" "$chroms" "$(jvm_xmx 8g)" || { echo "ERROR: hap-ibd failed (log above)" >&2; return 1; }
   fi
   run_in --rw "$OUT" --cpus 1 --memory 2g -v "${PGP_ROOT}/bin:/pgp-bin:ro" "$OG_IMAGE" \
     /pgp-bin/og family ibd --pedigree "${OUT_C}/pedigree.tsv" --chroms "${C}/chroms.txt" \
@@ -251,12 +257,11 @@ echo ""
 echo "--- joint call (GLnexus, DeepVariantWGS)"
 rm -rf "${OUT}/glnexus_db"
 # --mem-gbytes sizes only GLnexus's RocksDB (block cache and bulk-load write
-# buffers); the alleles it discovers and the unifier's sites are held outside
-# it, so a budget near the limit leaves no room for them. GLnexus gets half
-# of GLNEXUS_MEM (the Nextflow GLNEXUS rule too).
+# buffers). Leave the rest for the allele and site tables. The quarter rule
+# keeps the database budget at 8 GiB as the default container grows to 32 GiB.
 run_in --rw "$OUT" --cpus "$THREADS" --memory "${GLNEXUS_MEM}g" "$GLNEXUS_IMAGE" \
   glnexus_cli --config DeepVariantWGS --dir "${OUT_C}/glnexus_db" --threads "$THREADS" \
-    --mem-gbytes "$((GLNEXUS_MEM / 2 > 1 ? GLNEXUS_MEM / 2 : 1))" "${GVCFS_C[@]}" > "${OUT}/family.bcf.tmp"
+    --mem-gbytes "$((GLNEXUS_MEM / 4 > 1 ? GLNEXUS_MEM / 4 : 1))" "${GVCFS_C[@]}" > "${OUT}/family.bcf.tmp"
 rm -rf "${OUT}/glnexus_db"
 mv -f "${OUT}/family.bcf.tmp" "${OUT}/family.bcf"
 run_in --rw "$OUT" --cpus 2 --memory 4g "$BCFTOOLS_IMAGE" bcftools view -Oz -o "${OUT_C}/family.vcf.gz" "${OUT_C}/family.bcf"

@@ -11,7 +11,6 @@ scripts/12-mito-haplogroup.sh	SC2016	'bcftools view -r chrM "$1" -Oz -o "$2" && 
 scripts/12-mito-haplogroup.sh	SC2016	'{ echo ">chrM"; dd if="$1" bs=1 skip="$2" count="$3" status=none; } > "$4.ref.fa"
 scripts/12-mito-haplogroup.sh	SC2017	_ "$REF_FASTA_C" "$MOFF" "$((MLEN + (MLEN + MLB - 1) / MLB * (MLW - MLB)))" "$(cpath "$FASTA")" "$KEEP" \
 scripts/14-imputation-prep.sh	SC2016	bash -euo pipefail -c '
-scripts/15-duphold.sh	SC2001	-v "/genome/${SAMPLE}/$(echo "$MANTA_VCF" | sed "s|${SAMPLE_DIR}/||")" \
 scripts/19-delly.sh	SC2028	echo " bcftools query -f '%INFO/SVTYPE\n' ${OUTPUT_DIR}/${SAMPLE}_sv.vcf.gz | sort | uniq -c"
 scripts/20-mtoolbox.sh	SC2028	echo " bcftools query -f '%POS\t%REF\t%ALT\t[%AF]\n' -i 'FILTER=\"PASS\"' ${OUTPUT_DIR}/${SAMPLE}_chrM_filtered.vcf.gz | awk '\$4 < 0.95'"
 scripts/22-survivor-merge.sh	SC2005	echo "$(cpath "${IN_DIR}/${name}.vcf")" >> "${IN_DIR}/sv_files.txt"
@@ -33,8 +32,6 @@ scripts/ci/e2e-run.sh	SC2031	"${GENOME_DIR}/${SAMPLE}/fastq" "${GENOME_DIR}/${SA
 scripts/ci/e2e-run.sh	SC2031	-o -path "${GENOME_DIR}/tools/cyrius-*" -o -path "${GENOME_DIR}/reference/pypgx-bundle" \) -prune \
 scripts/ci/e2e-run.sh	SC2031	-o -path "${GENOME_DIR}/tools/cyrius-*" -o -path "${GENOME_DIR}/reference/pypgx-bundle" \) -prune \
 scripts/ci/e2e-run.sh	SC2031	REF="${GENOME_DIR}/reference/GRCh38_no_alt_analysis_set"
-scripts/ci/e2e-run.sh	SC2031	archaic-ancestry-1.sh) echo "archaic ${GENOME_DIR}/reference/archaic/$(. "${REPO}/versions.env" && echo "$ARCHAIC_DATA_VERSION")/download" ;;
-scripts/ci/e2e-run.sh	SC2031	bash-step-08-hla.sh) echo "hla ${GENOME_DIR} offline" ;;
 scripts/ci/e2e-run.sh	SC2031	cp "${FIXTURE_DIR}/${SAMPLE}_R1.fastq.gz" "${FIXTURE_DIR}/${SAMPLE}_R2.fastq.gz" "${GENOME_DIR}/${SAMPLE}/fastq/"
 scripts/ci/e2e-run.sh	SC2031	cp "${FIXTURE_DIR}/${SAMPLE}_vep.vcf" "${GENOME_DIR}/${SAMPLE}/vep/"
 scripts/ci/e2e-run.sh	SC2031	cp "${FIXTURE_DIR}/${f}" "${FIXTURE_DIR}/${f}.tbi" "${GENOME_DIR}/clinvar/"
@@ -44,14 +41,11 @@ scripts/ci/e2e-run.sh	SC2031	echo "=== Layout ${GENOME_DIR} ==="
 scripts/ci/e2e-run.sh	SC2031	mkdir -p "${GENOME_DIR}/reference" "${GENOME_DIR}/clinvar" "${GENOME_DIR}/annotations" \
 scripts/ci/e2e-run.sh	SC2031	mkdir -p "${GENOME_DIR}/reference" "${GENOME_DIR}/clinvar" "${GENOME_DIR}/annotations" \
 scripts/ci/e2e-run.sh	SC2031	mkdir -p "${GENOME_DIR}/reference" "${GENOME_DIR}/clinvar" "${GENOME_DIR}/annotations" \
-scripts/ci/e2e-run.sh	SC2031	mocha-1.sh) echo "mocha ${GENOME_DIR}/reference/mocha-$(. "${REPO}/versions.env" && echo "$MOCHA_PANEL_VERSION")" ;;
 scripts/ci/oracle-diff.sh	SC2001	else echo "WRONG ${label} (exit ${rc}, wanted ${want})"; sed 's/^/ /' <<< "$out"; bad=$((bad + 1)); fi
 scripts/ci/oracle-diff.sh	SC2016	printf '#!/bin/sh\ncp "$1" "$2"\necho copied\n' > "${st}/oracle/fake/run"
 scripts/ci/oracle-diff.sh	SC2016	printf '#!/bin/sh\nexec %s "$(dirname "$0")/prog" "$@"\n' "$interp" > "${dir}/${tool}/run"
 scripts/ci/settle-doubts.sh	SC2012	IDX_FILES=$(cd "${G}/reference" && ls GRCh38_no_alt_analysis_set.fasta.* | tr '\n' ' ')
 scripts/lib/common.sh	SC1091	. "${PGP_ROOT}/versions.env"
-scripts/lib/common.sh	SC2016	'use IO::Uncompress::Unzip qw(unzip $UnzipError); unzip($ARGV[0] => $ARGV[1]) or die "unzip failed: $UnzipError\n";' \
-scripts/lib/common.sh	SC2016	_gz_to "$gz" "$genes" awk -F'\t' '$3 == "gene"' || rc=1
 scripts/run-all.sh	SC2329	finish_status() {
 scripts/validate-setup.sh	SC2001	sed 's/^ */ /' <<< "$msg"
 tests/e2e/alignment-markdup-gvcf-sex-1-align.sh	SC2016	A_MAPPED='grep -q "worker_pipeline.*mapped" "${CASE_TMP}/kill-HG002A.log" 2>/dev/null && sleep 3'
@@ -216,9 +210,6 @@ tests/fake-docker/single-source-downloads.sh	SC2012	mode() { ls -ld "$1" | cut -
 tests/fake-docker/single-source-sample-name.sh	SC2016	for bad in '../x' '..' '.' 'a b' 'x;id' 'x$(id)' '-x' ''; do
 tests/fake-docker/str-catalog-setup-and-steps.sh	SC2015	[ "$(wc -c < "${BAD}/${EH_FILE}")" = "$(wc -c < "${SERVED}/${EH_FILE}")" ] && ! cmp -s "${SERVED}/${EH_FILE}" "${BAD}/${EH_FILE}" \
 tests/fake-docker/str-catalog-setup-and-steps.sh	SC2059	{ head -c "$h" "$1"; printf "\\$(printf %03o $((b ^ 1)))"; tail -c $((n - h - 1)) "$1"; } > "$2"
-tests/parity/inputs/ci-readers/oracle.sh	SC2329	at_least() { :; }
-tests/parity/inputs/ci-readers/oracle.sh	SC2329	py() { python3 -I -c "$2" > /dev/null; }
-tests/parity/inputs/ci-readers/oracle.sh	SC2329	same() { :; }
 tests/parity/inputs/clinvar-join-adjacent/oracle.sh	SC1007	mode= window= fasta= file=
 tests/parity/inputs/clinvar-join-adjacent/oracle.sh	SC1007	mode= window= fasta= file=
 tests/parity/inputs/clinvar-join-adjacent/oracle.sh	SC1007	mode= window= fasta= file=
@@ -232,7 +223,6 @@ tests/smoke/locityper.sh	SC2016	PAF_TAGS='function tags( i, j, t) {
 tests/smoke/parascopy.sh	SC2086	set -- $f
 tests/smoke/t1k.sh	SC2012	SEQ=$(ls hlaidx/*_dna_seq.fa 2>/dev/null | head -n 1)
 tests/smoke/t1k.sh	SC2012	SEQ=$(ls hlaidx_seq/*_dna_seq.fa | head -n 1)
-tests/test_consumer_sites_pin.sh	SC2059	{ printf '\037\213\010\000'; printf "\\$(printf %03o "$3")\\000\\000\\000"; gzip -cn < "$1" | tail -c +9; } > "$2"
 tests/test_e2e_data_cache.sh	SC2016	pin=$(sed -n 's/^HLA_DB_RELEASE=\${HLA_DB_RELEASE:-\(.*\)}$/\1/p' "${REPO}/scripts/lib/common.sh")
 tests/test_e2e_data_cache.sh	SC2094	(cd "${T}/hla" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
 tests/test_e2e_data_cache.sh	SC2094	(cd "${T}/hla" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)

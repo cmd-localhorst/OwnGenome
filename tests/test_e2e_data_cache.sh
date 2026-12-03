@@ -60,9 +60,9 @@ expect "pgs: a missing score fails" 1 pgs
 expect "an unknown entry fails" 1 nosuch
 
 key=$("$RUN" --data-key hla)
-pin=$(sed -n 's/^HLA_DB_RELEASE=\${HLA_DB_RELEASE:-\(.*\)}$/\1/p' "${REPO}/scripts/lib/common.sh")
+pin=$(sed -n 's/^HLA_DB_RELEASE="\(.*\)"$/\1/p' "${REPO}/versions.env")
 other=$(sed -n 's/^OTHER=//p' "${REPO}/tests/e2e/bash-step-08-hla.sh")
-gencode=$(sed -n 's/^GENCODE_RELEASE=//p' "${REPO}/scripts/lib/common.sh")
+gencode=$(sed -n 's/^GENCODE_RELEASE="\(.*\)"$/\1/p' "${REPO}/versions.env")
 if [ -n "$other" ] && [ -n "$pin" ] && [ -n "$gencode" ] \
    && [[ "$key" =~ ^e2e-data-hla-${other//./\\.}-${pin//./\\.}-gencode${gencode}-[0-9a-f]{16}$ ]]; then
   echo "PASS: the hla key names ${other}, ${pin}, GENCODE ${gencode} and a hash: ${key}"

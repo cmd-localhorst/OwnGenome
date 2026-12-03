@@ -77,15 +77,18 @@ fn sha256(path: &Path) -> String {
     panic!("neither sha256sum nor shasum could hash {}", path.display());
 }
 
-/// GET `url` into `dest` with curl, three tries.
+/// GET `url` into `dest` with curl, five tries with backoff.
 fn download(url: &str, dest: &Path) -> Result<(), String> {
     let o = Command::new("curl")
         .args([
-            "-sSLf",
+            "-fsSL",
             "--retry",
-            "3",
-            "--retry-delay",
             "5",
+            "--retry-all-errors",
+            "--retry-delay",
+            "10",
+            "--connect-timeout",
+            "30",
             "--max-time",
             "120",
             "-o",
@@ -98,9 +101,25 @@ fn download(url: &str, dest: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "curl {url}: {}",
+            "curl {url} failed after 5 retries (upstream outage or network error): {}",
             String::from_utf8_lossy(&o.stderr)
         ))
+    }
+}
+
+/// Decompresses `gz` into `dest` when the pinned parity fixture is checked in.
+fn unpack_fixture(gz: &Path, dest: &Path) -> Result<(), String> {
+    let out = std::fs::File::create(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+    let status = Command::new("gzip")
+        .args(["-dc"])
+        .arg(gz)
+        .stdout(out)
+        .status()
+        .map_err(|e| format!("gzip -dc {}: {e}", gz.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("gzip -dc {} exited {status}", gz.display()))
     }
 }
 
@@ -130,11 +149,18 @@ fn files() -> &'static Files {
         ] {
             let path = dir.join(&name);
             if !(path.exists() && sha256(&path) == env(var)) {
-                let part = dir.join(format!("{name}.part"));
-                let url = format!(
-                    "https://github.com/dashnowlab/STRchive/releases/download/{rel}/{name}"
-                );
-                download(&url, &part).unwrap();
+                let part = dir.join(format!("{name}.part.{}.tmp", std::process::id()));
+                let fixture = repo()
+                    .join("tests/parity/inputs/str-catalog")
+                    .join(format!("{name}.gz"));
+                if fixture.is_file() {
+                    unpack_fixture(&fixture, &part).unwrap();
+                } else {
+                    let url = format!(
+                        "https://github.com/dashnowlab/STRchive/releases/download/{rel}/{name}"
+                    );
+                    download(&url, &part).unwrap();
+                }
                 std::fs::rename(&part, &path).unwrap();
             }
             assert_eq!(
@@ -481,11 +507,13 @@ fn stranger(
     .arg(env("STRANGER_IMAGE"));
     match catalog {
         Some(c) => cmd.args(["stranger", "--repeats-file", &format!("/w/{c}"), "/w/in.vcf"]),
+        // Stranger's own GRCh38 catalog, the file its package ships.
         None => cmd.args([
             "sh",
             "-c",
-            "exec stranger --repeats-file \"$(python -c 'import os, stranger; print(os.path.join(\
-             os.path.dirname(stranger.__file__), \"resources\", \"variant_catalog_grch38.json\"))')\" /w/in.vcf",
+            "c=$(find / -xdev -path '*/stranger/resources/variant_catalog_grch38.json' 2>/dev/null | head -n 1); \
+             [ -n \"$c\" ] || { echo 'the image ships no GRCh38 catalog of Stranger' >&2; exit 1; }; \
+             exec stranger --repeats-file \"$c\" /w/in.vcf",
         ]),
     };
     let o = cmd.output().unwrap_or_else(|e| panic!("docker: {e}"));

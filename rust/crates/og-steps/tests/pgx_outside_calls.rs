@@ -666,7 +666,7 @@ fn case14_the_summary_row_by_row_as_the_python_wrote_it() {
 #[test]
 fn case14_pypgx_tables_beside_the_pypgx_on_path() {
     // pypgx's tables found beside the pypgx on PATH, for the Python its #!
-    // line names (the image also has a python3.1 link to python3.12).
+    // line names (the image also has a link between the two versioned directories).
     let tmp = Scratch::new("14b");
     let prefix = tmp.0.join("prefix");
     let data = prefix.join("lib/python3.12/site-packages/pypgx/api/data");
@@ -674,10 +674,12 @@ fn case14_pypgx_tables_beside_the_pypgx_on_path() {
     for name in ["gene-table.csv", "allele-table.csv"] {
         fs::copy(fixtures().join("summary").join(name), data.join(name)).unwrap();
     }
-    std::os::unix::fs::symlink("python3.12", prefix.join("lib/python3.1")).unwrap();
+    let target = "python3.12";
+    let link = prefix.join("lib/python3.1");
+    std::os::unix::fs::symlink(target, link).unwrap();
     fs::create_dir_all(prefix.join("bin")).unwrap();
     let pypgx = prefix.join("bin/pypgx");
-    fs::write(&pypgx, "#!/usr/local/bin/python3.12\n").unwrap();
+    fs::write(pypgx.as_path(), "#!/usr/local/bin/python3.12\n").unwrap();
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&pypgx, fs::Permissions::from_mode(0o755)).unwrap();

@@ -24,6 +24,55 @@ const ANCESTRAL: [(&str, &str); 2] = [
     ),
 ];
 
+/// `shown`, but an explicit JSON `null` in one of the newer optional columns
+/// counts as absent too, so it never prints as `None`.
+fn column<'a>(
+    d: &'a pycompat::json::Value,
+    key: &str,
+) -> Result<Option<&'a pycompat::json::Value>, Malformed> {
+    Ok(shown(d, key, PATH)?.filter(|v| !matches!(v, pycompat::json::Value::Null)))
+}
+
+/// Path breadth line when the newer `og y tree-place` columns are present.
+pub fn breadth_text(d: &pycompat::json::Value) -> Result<Option<String>, Malformed> {
+    let breadth = column(d, "path_breadth")?;
+    let info = column(d, "informative_callable")?;
+    match (breadth, info) {
+        (Some(b), Some(i)) => Ok(Some(format!(
+            "{} ({} informative SNPs callable)",
+            py_or(Some(b), "")?,
+            py_or(Some(i), "")?
+        ))),
+        (Some(b), None) => Ok(Some(py_or(Some(b), "")?)),
+        (None, Some(i)) => Ok(Some(format!(
+            "{} informative SNPs callable",
+            py_or(Some(i), "")?
+        ))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Other-lineage conflict line when `og y tree-place` reported a conflict.
+pub fn conflict_text(d: &pycompat::json::Value) -> Result<Option<String>, Malformed> {
+    let Some(branch) = column(d, "conflict")? else {
+        return Ok(None);
+    };
+    let branch = py_or(Some(branch), "")?;
+    let c_sup = column(d, "conflict_support")?
+        .map(|v| py_or(Some(v), ""))
+        .transpose()?;
+    let t_sup = column(d, "terminal_support")?
+        .map(|v| py_or(Some(v), ""))
+        .transpose()?;
+    match (c_sup, t_sup) {
+        (Some(cs), Some(ts)) => Ok(Some(format!(
+            "{branch} (support {cs}, terminal support {ts})"
+        ))),
+        (Some(cs), None) => Ok(Some(format!("{branch} (support {cs})"))),
+        _ => Ok(Some(branch)),
+    }
+}
+
 /// The text report's block.
 pub fn text(s: &Summary) -> Result<Vec<String>, Malformed> {
     let Some(head) = text::head(s, "y_tree", Some("Y Placement on the Current Public Tree"))?
@@ -50,6 +99,12 @@ pub fn text(s: &Summary) -> Result<Vec<String>, Malformed> {
         n("snps_called")?,
         n("min_depth")?
     ));
+    if let Some(b) = breadth_text(d)? {
+        w.push(format!("  Path breadth: {b}"));
+    }
+    if let Some(c) = conflict_text(d)? {
+        w.push(format!("  Conflict: {c}"));
+    }
     for (label, key) in ANCESTRAL {
         if shown(d, key, PATH)?.is_some() {
             w.push(format!("  {label}: {}", n(key)?));
@@ -101,6 +156,14 @@ pub fn card(s: &Summary) -> Result<Option<Card>, Malformed> {
             g("snps_called")?,
             g("min_depth")?
         )));
+        if let Some(b) = breadth_text(d)? {
+            c.body
+                .push(Line::Stat("Path breadth".to_owned(), Inline::Text(b)));
+        }
+        if let Some(cf) = conflict_text(d)? {
+            c.body
+                .push(Line::Stat("Conflict".to_owned(), Inline::Text(cf)));
+        }
         for (label, key) in ANCESTRAL {
             if let Some(v) = shown(d, key, PATH)? {
                 c.body

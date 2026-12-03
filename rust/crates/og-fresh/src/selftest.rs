@@ -276,11 +276,8 @@ pub fn data_rows(
     let stub = Stub::new(answers);
     let scratch = Scratch::new().expect("a private scratch folder");
     let d = scratch.path();
-    let (common, setup) = (d.join("common.sh"), d.join("setup.sh"));
-    let _ = std::fs::write(&common, "HLA_DB_RELEASE=${HLA_DB_RELEASE:-3.65.0}\n");
-    let _ = std::fs::write(&setup, "PARASCOPY_DATA_RECORD=15019940\n");
     let pins = Pins::parse(
-        "KIR_DB_RELEASE=\"2.15.0\"\nPGSC_CALC_VERSION=\"v2.3.0\"\nCONSUMER_DBSNP_BUILD=\"b157\"\nPARASCOPY_DATA_VERSION=\"1.7\"\n",
+        "HLA_DB_RELEASE=\"3.65.0\"\nPARASCOPY_DATA_RECORD=\"15019940\"\nKIR_DB_RELEASE=\"2.15.0\"\nPGSC_CALC_VERSION=\"v2.3.0\"\nCONSUMER_DBSNP_BUILD=\"b157\"\nPARASCOPY_DATA_VERSION=\"1.7\"\n",
     );
     let reg = FakeRegistry {
         tags: |_| vec![],
@@ -292,8 +289,7 @@ pub fn data_rows(
         registry: &reg,
         pins: &pins,
         versions: Path::new("/nonexistent"),
-        setup: &setup,
-        common: &common,
+        sources: &d.join("data-sources.tsv"),
         now: jiff::Timestamp::now(),
     };
     let mut r = Report::default();
@@ -354,8 +350,7 @@ pub fn pgx_rows(answers: Vec<(&'static str, Option<Body>)>) -> (Vec<(String, Str
         registry: &reg,
         pins: &pins,
         versions: &versions,
-        setup: Path::new("/nonexistent"),
-        common: Path::new("/nonexistent"),
+        sources: Path::new("/nonexistent"),
         now: jiff::Timestamp::now(),
     };
     let mut r = Report::default();
@@ -631,8 +626,7 @@ pub fn run(out: &mut dyn Write) -> u8 {
         registry: &reg,
         pins: &pins,
         versions: Path::new("/nonexistent"),
-        setup: Path::new("/nonexistent"),
-        common: Path::new("/nonexistent"),
+        sources: Path::new("/nonexistent"),
         now: jiff::Timestamp::now(),
     };
     let mut rs = Report::default();
@@ -1030,7 +1024,11 @@ pub fn run(out: &mut dyn Write) -> u8 {
     //    and the real image beside them must not be an error.
     let scratch = Scratch::new().expect("a private scratch folder");
     let d = scratch.path();
-    let (ve, se, o) = (d.join("versions.env"), d.join("setup.sh"), d.join("out.md"));
+    let (ve, se, o) = (
+        d.join("versions.env"),
+        d.join("data-sources.tsv"),
+        d.join("out.md"),
+    );
     let _ = std::fs::write(
         &ve,
         "SAMTOOLS_IMAGE=\"staphb/samtools:1.20\"\n\
@@ -1039,12 +1037,15 @@ pub fn run(out: &mut dyn Write) -> u8 {
     );
     let _ = std::fs::write(
         &se,
-        "CLINVAR_URL=\"https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/pgp-no-such-file.vcf.gz\"\n",
+        format!(
+            "{}\nclinvar\tsetup\t06\tclinvar/clinvar.vcf.gz\t\thttps://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/pgp-no-such-file.vcf.gz\t\t\t\t\t-\n",
+            og_setup::fetch::COLUMNS.join("\t")
+        ),
     );
     let args: Vec<String> = [
         "--versions",
         &ve.to_string_lossy(),
-        "--setup",
+        "--sources",
         &se.to_string_lossy(),
         "--sections",
         "clinvar,images",

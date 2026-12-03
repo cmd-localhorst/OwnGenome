@@ -2,6 +2,7 @@
 //! then each known disease insertion of the catalog, seen or not.
 
 use pycompat::json::Value;
+use std::sync::LazyLock;
 
 use crate::model::{
     Card, Cell, HtmlPart, Inline, Layout, Line, Malformed, Section, State, Summary, Table, is_str,
@@ -11,6 +12,13 @@ use crate::notes::MEI_NOTE;
 use crate::{html, text};
 
 const PATH: &str = "sections.mei.data.sites[]";
+
+/// The catalog caveat with the same status wording as the site table.
+pub fn note() -> &'static str {
+    static NOTE: LazyLock<String> =
+        LazyLock::new(|| MEI_NOTE.replace("Not callable:", "Not assessed:"));
+    &NOTE
+}
 
 fn sites<'a>(d: &Section<'a>) -> Result<&'a [Value], Malformed> {
     match d.get("sites")? {
@@ -64,7 +72,7 @@ pub fn lines(d: &Section<'_>) -> Result<Vec<String>, Malformed> {
             f("mean_depth")?
         ));
     }
-    out.push(MEI_NOTE.to_owned());
+    out.push(note().to_owned());
     Ok(out)
 }
 
@@ -94,7 +102,7 @@ pub fn html(s: &Summary) -> Result<HtmlPart, Malformed> {
     let mut card = Card {
         title: "Mobile Element Insertions".to_owned(),
         full: true,
-        caveats: vec![MEI_NOTE],
+        caveats: vec![note()],
         ..Card::default()
     };
     if d.state.ran() || d.state == State::Other {

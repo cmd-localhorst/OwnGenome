@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 memchr.workspace = true
 og-io.workspace = true
+og-summary.workspace = true
 pycompat.workspace = true
 
 [lints]

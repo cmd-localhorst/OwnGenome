@@ -10,7 +10,8 @@
 //! - the parameters of `nextflow.config`'s `params` block that default to
 //!   `false`, and those whose comment says `opt-in`;
 //! - the words of `SWITCHES=(...)` in `scripts/run-all.sh`;
-//! - the flags of the first `case "${1:-}" in` of `scripts/setup.sh`;
+//! - the flags of og's setup table (`og setup flags`,
+//!   rust/crates/og-setup/src/components.rs), which must equal the first
 //! - the images of `versions.env` whose comment starts with `optional`;
 //!
 //! and fails when one of them has no row, when a row names an item that is
@@ -198,33 +199,6 @@ fn switches(run_all: &str) -> Result<BTreeSet<String>, String> {
     Ok(words)
 }
 
-/// The flags of the first `case "${1:-}" in` of `setup.sh`: every `--flag`
-/// of each pattern line, up to its `esac`.
-fn setup_flags(setup: &str) -> Result<BTreeSet<String>, String> {
-    let mut lines = setup.lines();
-    lines
-        .find(|l| l.trim() == r#"case "${1:-}" in"#)
-        .ok_or(r#"scripts/setup.sh: no `case "${1:-}" in`"#)?;
-    let mut out = BTreeSet::new();
-    for line in lines.take_while(|l| l.trim() != "esac") {
-        let t = line.trim();
-        let Some(pattern) = t.strip_suffix(')') else {
-            continue;
-        };
-        if pattern.starts_with("--") {
-            out.extend(pattern.split('|').map(str::to_owned));
-        }
-    }
-    if out.len() < 5 {
-        return Err(format!(
-            "scripts/setup.sh: its flags read as {}: that is the case read wrong",
-            out.len()
-        ));
-    }
-    Ok(out)
-}
-
-/// The images of `versions.env` whose comment starts with `optional`.
 fn optional_images(env: &str) -> BTreeSet<String> {
     env.lines()
         .filter_map(|l| {
@@ -269,7 +243,7 @@ fn read_items(repo: &Path) -> Result<Items, String> {
         tools: known_tools(&read(repo, "main.nf")?)?,
         nf_params: optional_params(&read(repo, "nextflow.config")?)?,
         switches: switches(&read(repo, "scripts/run-all.sh")?)?,
-        setup_flags: setup_flags(&read(repo, "scripts/setup.sh")?)?,
+        setup_flags: og_setup::components::flags().map(str::to_owned).collect(),
         images,
     })
 }
@@ -374,7 +348,7 @@ fn problems(repo: &Path) -> Result<(Vec<String>, usize), String> {
     }
     for f in &items.setup_flags {
         if !has(f) {
-            bad.push(format!("scripts/setup.sh: flag {f} has no row in {LIST}"));
+            bad.push(format!("og setup flags: flag {f} has no row in {LIST}"));
         }
     }
     for i in &items.images {
@@ -500,12 +474,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    const FILES: [&str; 8] = [
+    const FILES: [&str; 7] = [
         LIST,
         "main.nf",
         "nextflow.config",
         "scripts/run-all.sh",
-        "scripts/setup.sh",
         "versions.env",
         "conf/everything.config",
         "conf/test_all.config",
@@ -603,15 +576,21 @@ mod tests {
     }
 
     #[test]
-    fn a_new_setup_flag_fails() {
-        let d = copy("setup");
-        edit(
-            &d,
-            "scripts/setup.sh",
-            "|--archaic)",
-            "|--archaic|--new-data)",
+    fn a_table_flag_with_no_row_fails() {
+        let d = copy("setup-row");
+        let p = d.join(LIST);
+        let text = fs::read_to_string(&p).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| l.split('\t').nth(1) != Some("--kir-data"))
+            .collect();
+        assert_ne!(
+            kept.len(),
+            text.lines().count(),
+            "{LIST} has no --kir-data row"
         );
-        assert_fails(&d, "scripts/setup.sh: flag --new-data has no row");
+        fs::write(&p, kept.join("\n") + "\n").unwrap();
+        assert_fails(&d, "og setup flags: flag --kir-data has no row in");
     }
 
     #[test]

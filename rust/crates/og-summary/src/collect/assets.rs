@@ -143,6 +143,8 @@ pub struct CarrierGene {
     pub inheritance: String,
     pub condition: String,
     pub severity: IndexMap<Key, Allele>,
+    /// Optional dominant column (`AD`, `SD`, `XLD`); `None` when `.` or absent.
+    pub dominant: Option<String>,
     /// GRCh38, 1-based, inclusive.
     pub span: (String, i128, i128),
 }
@@ -154,7 +156,7 @@ pub fn asset_rows(assets: &str, name: &str) -> Result<Vec<DictRow>, String> {
     let missing = || {
         format!(
             "{name} is not in {assets}: the report needs the repository's assets/ folder \
-             (render_report.py --assets)"
+             (og report render --assets)"
         )
     };
     if !crate::is_file(&p) {
@@ -337,6 +339,13 @@ pub fn carrier_genes(assets: &str) -> Result<IndexMap<String, CarrierGene>, Stri
             col(r, "lists")?;
             let condition = col(r, "condition")?.unwrap_or("None").to_owned();
             let severity = parse_alleles(r.get("severity").flatten(), true)?;
+            let dominant = match r.get("dominant").flatten().map(str::trim) {
+                None | Some("" | ".") => None,
+                Some(d @ ("AD" | "SD" | "XLD")) => Some(d.to_owned()),
+                Some(other) => {
+                    return Err(format!("dominant must be ., AD, SD or XLD, not '{other}'"));
+                }
+            };
             let chrom = col(r, "chrom")?.unwrap_or("None").to_owned();
             let span = (chrom, int(col(r, "start")?)?, int(col(r, "end")?)?);
             Ok((
@@ -345,6 +354,7 @@ pub fn carrier_genes(assets: &str) -> Result<IndexMap<String, CarrierGene>, Stri
                     inheritance,
                     condition,
                     severity,
+                    dominant,
                     span,
                 },
             ))
@@ -379,6 +389,28 @@ mod tests {
         assert!(parse_alleles(Some("odd chr1:5:A:T"), true).is_err());
         assert!(parse_alleles(Some("chr1:5:A"), false).is_err());
         assert!(parse_alleles(None, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn carrier_genes_reads_dominant_column() {
+        let dir = std::env::temp_dir().join(format!("og-carrier-dom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("carrier_genes.tsv"),
+            concat!(
+                "gene\tchrom\tstart\tend\tinheritance\tlists\tcondition\tseverity\tdominant\n",
+                "BRCA1\tchr17\t43044292\t43170245\tAR\tOrphanet\tFanconi anemia\t.\tAD\n",
+                "SDGENE\tchr1\t1\t10\tAR\tOrphanet\tCond\t.\tSD\n",
+                "CFTR\tchr7\t117480025\t117668665\tAR\tOrphanet\tCystic fibrosis\t.\t.\n",
+            ),
+        )
+        .unwrap();
+        let genes = carrier_genes(dir.to_str().unwrap()).unwrap();
+        assert_eq!(genes["BRCA1"].dominant.as_deref(), Some("AD"));
+        assert_eq!(genes["SDGENE"].dominant.as_deref(), Some("SD"));
+        assert_eq!(genes["CFTR"].dominant, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

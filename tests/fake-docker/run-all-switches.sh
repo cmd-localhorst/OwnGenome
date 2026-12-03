@@ -4,7 +4,7 @@
 # script-only steps (GRIDSS=true, EXTRA_CALLERS=...) run after the pipeline,
 # their failure making run-all.sh exit 1. Unknown names in TOOLS or
 # EXTRA_CALLERS stop it with exit 2 before nextflow.
-#   plain run      the host's CPU count and RAM as --max_cpus and --max_memory;
+#   plain run      the host CPU count and effective RAM cap as --max_cpus and --max_memory;
 #                  BENCHMARK=true with one caller VCF is skipped, not failed
 #   benchmark      BENCHMARK=true counts the shared sites whose genotypes
 #                  agree (0/1 against 1/1, or no genotype on either side, is
@@ -24,6 +24,8 @@
 . "${REPO_ROOT:?}/scripts/ci/fake-docker/lib.sh"
 
 export GENOME_DIR="${CASE_WORK}/genome" SKIP_VALIDATION=true
+# Keep the fake engine from imposing a smaller memory cap than the host in this case.
+export FAKE_DOCKER_MEM_BYTES=$(($(host_mem_gb) * 1073741824))
 G=$GENOME_DIR
 seed_reference "$G"
 seed_clinvar "$G"
@@ -38,9 +40,9 @@ lacks_arg() { if grep -qF -- " $1 " <<<"$(last)"; then fail "$1 passed $2: $(las
 row() { sed -n 2p "${G}/sample1/nextflow/samplesheet.csv"; }
 A="${G}/sample1/aligned/sample1_sorted.bam" B="${G}/sample1/aligned_bwamem2/sample1_sorted.bam"
 
-# A plain run: the host's caps, none of the switch flags
+# A plain run uses the default caps and has none of the switch flags.
 run_expect 0 plain env BENCHMARK=true "${SCRIPTS}/run-all.sh" sample1 male
-has_args --max_cpus "$(host_cpus)" --max_memory "$(host_mem_gb).GB"
+has_args --max_cpus "$(host_cpus)" --max_memory "$(default_nextflow_mem_gb).GB"
 for f in --skip_trim --intervals; do lacks_arg "$f" "without its switch"; done
 [ "$(row)" = "sample1,,,${A},${A}.bai,,,male" ] || fail "plain run row: $(row)"
 output_has plain '^  benchmark-variants skipped \(only one caller VCF'

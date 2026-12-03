@@ -51,7 +51,7 @@ HPO=HP:0001250,HP:0001263 ./scripts/48-exomiser.sh your_name
 
 With `run-all.sh`: set `HPO=...` and the run adds step 48, also when `TOOLS` lists other steps and leaves `exomiser` out (it is reported as skipped when the data is not installed, or when `TOOLS` names `exomiser` and `HPO` is not set). In the Nextflow pipeline: `--hpo HP:0001250,HP:0001263 --exomiser_data ${GENOME_DIR}/reference/exomiser-2602` (processes `EXOMISER_PREPARE`, `EXOMISER` and `EXOMISER_REPORT`). `--hpo` turns the tool on; `exomiser` in `--tools` without `--hpo` stops the run. With more than one sample in the samplesheet, name the person the terms describe with `--exomiser_proband`.
 
-Exomiser gets 16 GB of memory by default (`EXOMISER_MEM`, in GB; Java gets three quarters of it).
+Exomiser gets 16 GB of memory by default (`EXOMISER_MEM`, in GB; Java's heap gets three quarters of it less 256 MiB, 11.75 GiB at the default; the smallest value, 4, gives 2.75 GiB).
 
 ## How to pick the HPO terms
 

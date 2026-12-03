@@ -13,7 +13,12 @@
 # VerifyBamID2 failure, or missing data, stops the step. The markers its
 # check kept come from the first run's log: a skipped check, or fewer than
 # 5,000 markers, reads uncertain; fewer than 1,000 somalier sites make
-# identity uncertain, and one sample alone leaves it not checked.
+# identity uncertain, and one sample alone leaves it not checked. The log
+# names a match "The same person as" only when identity is checked and the
+# pair shares 1,000 sites or more, and every other one "Possible match to",
+# as the reports do. The hook names somalier's tables as somalier 0.3.7 does
+# (a '.' after -o only when -o has none), so a sample named 'sample2.' must
+# get sample2..samples.tsv.
 # Step 34: a CRAM whose flagstat differs from the BAM's, or that fails
 # quickcheck or its content checksum fails, is removed and the BAM kept; the BAM is
 # deleted only after the check passed; --restore refuses to write over a BAM
@@ -49,6 +54,9 @@ case "$*" in
     printf 'fake' > "${h}/${FAKE_SM:-sample1}.somalier" ;;
   "somalier relate"*)
     FLAG=-o; o=$(host_path "$(arg "$@")")
+    # As somalier 0.3.7 (relate.nim): a '.' goes after -o only when -o does
+    # not already end with one.
+    case "$o" in *.) ;; *) o="${o}." ;; esac
     # As somalier: the pedigree's sex is original_pedigree_sex, and the sex
     # column starts from it (FAKE_SOMALIER_SEX plays what the reads change it to).
     FLAG=--ped; ped=$(arg "$@"); ped_code=-9; ped_sex=-9
@@ -59,8 +67,14 @@ case "$*" in
     printf '#family_id\tsample_id\tpaternal_id\tmaternal_id\tsex\tphenotype\toriginal_pedigree_sex\tgt_depth_mean\tn_hom_ref\tn_het\tn_hom_alt\tX_depth_mean\tX_n\tX_hom_ref\tX_het\tX_hom_alt\tY_depth_mean\tY_n\n%s\t%s\t-9\t-9\t%s\t-9\t%s\t30.0\t%s\t%s\t%s\t15.0\t%s\t40\t%s\t260\t14.0\t17\n' \
       "${FAKE_SM:-sample1}" "${FAKE_SM:-sample1}" "${FAKE_SOMALIER_SEX:-$ped_code}" "$ped_sex" \
       "${FAKE_HOM_REF:-5000}" "${FAKE_HET:-6000}" "${FAKE_HOM_ALT:-4000}" \
-      "${FAKE_X_N:-300}" "${FAKE_X_HET:-0}" > "${o}.samples.tsv"
-    printf '#sample_a\tsample_b\trelatedness\n' > "${o}.pairs.tsv" ;;
+      "${FAKE_X_N:-300}" "${FAKE_X_HET:-0}" > "${o}samples.tsv"
+    # FAKE_PAIRS: the pair rows (\t and \n escapes), with n, the sites the
+    # pair shares, as og qc sample reads it.
+    if [ -n "${FAKE_PAIRS:-}" ]; then
+      printf '#sample_a\tsample_b\trelatedness\tibs0\tibs2\tn\n%b' "$FAKE_PAIRS" > "${o}pairs.tsv"
+    else
+      printf '#sample_a\tsample_b\trelatedness\n' > "${o}pairs.tsv"
+    fi ;;
   "verifybamid2 "*)
     FLAG=--Output; o=$(host_path "$(arg "$@")")
     case " $* " in *" --DisableSanityCheck "*) few=false ;; *) few=${FAKE_VB2_FEW:-false} ;; esac
@@ -147,6 +161,27 @@ FAKE_HOM_REF=100 FAKE_HET=120 FAKE_HOM_ALT=80 run_expect 0 qc-thin-sites "${SCRI
 [ "$(tval identity)" = uncertain ] || fail "identity from 300 sites was not uncertain: $(tval identity)"
 output_has qc-thin-sites 'Identity: uncertain \(somalier genotyped 300 sites'
 
+# Same-person matches, worded as the reports word them. T shares 12,000
+# sites with sample1, so identity is checked and T is the same person; U
+# reaches 0.97 on 300 shared sites only, so U is only a possible match.
+FAKE_PAIRS='sample1\tT\t0.99\t0\t300\t12000\nU\tsample1\t0.97\t0\t300\t300\n' \
+  run_expect 0 qc-pair-thin "${SCRIPTS}/33-sample-qc.sh" sample1
+[ "$(tval possible_same_person_as)" = "U (0.97)" ] || fail "the thin pair is not in possible_same_person_as: $(tval possible_same_person_as)"
+output_has qc-pair-thin '^!!! The same person as: T \(0\.99\)$'
+output_has qc-pair-thin '^Possible match to: U \(0\.97\) \(on fewer than 1,000 shared sites\)$'
+output_lacks qc-pair-thin 'same person as: .*U \('
+# A firm match alone: no possible one.
+FAKE_PAIRS='sample1\tT\t0.99\t0\t300\t12000\n' run_expect 0 qc-pair-firm "${SCRIPTS}/33-sample-qc.sh" sample1
+output_has qc-pair-firm '^!!! The same person as: T \(0\.99\)$'
+output_lacks qc-pair-firm 'Possible match'
+# Identity uncertain (300 somalier sites): every match is only possible,
+# and the identity line says why.
+FAKE_HOM_REF=100 FAKE_HET=120 FAKE_HOM_ALT=80 FAKE_PAIRS='sample1\tT\t0.99\t0\t300\t12000\n' \
+  run_expect 0 qc-pair-uncertain "${SCRIPTS}/33-sample-qc.sh" sample1
+[ "$(tval identity)" = uncertain ] || fail "identity from 300 sites was not uncertain: $(tval identity)"
+output_has qc-pair-uncertain '^Possible match to: T \(0\.99\)$'
+output_lacks qc-pair-uncertain 'The same person as'
+
 FAKE_SOMALIER_SEX=-9 run_expect 0 qc-unknown "${SCRIPTS}/33-sample-qc.sh" sample1 female
 output_has qc-unknown 'Sex check: not done \(somalier could not tell the sex'
 
@@ -159,6 +194,15 @@ output_has qc-ped-kept 'Sex check: not done \(somalier could not tell the sex fr
 run_expect 0 qc-ped-none "${SCRIPTS}/33-sample-qc.sh" sample1
 [ "$(awk -F'\t' '{print $5}' "${GENOME_DIR}/sample1/qc/somalier/sample1.declared.ped")" = -9 ] \
   || fail "the pedigree of an undeclared sample is not -9"
+
+# A sample name may end with '.'. somalier adds the '.' before samples.tsv only
+# when -o does not end with one, so -o must end with its own '.' for the tables
+# to be <sample>.samples.tsv and <sample>.pairs.tsv.
+seed_sample "$GENOME_DIR" sample2.
+FAKE_SM=sample2. run_expect 0 qc-dot-name "${SCRIPTS}/33-sample-qc.sh" sample2.
+for t in samples pairs; do
+  [ -s "${GENOME_DIR}/sample2./qc/somalier/sample2..${t}.tsv" ] || fail "a sample named sample2. has no sample2..${t}.tsv"
+done
 
 # somalier's -2: chrX heterozygous like a female, yet chrY has reads
 FAKE_SOMALIER_SEX=-2 FAKE_X_HET=150 run_expect 0 qc-x-and-y "${SCRIPTS}/33-sample-qc.sh" sample1 female

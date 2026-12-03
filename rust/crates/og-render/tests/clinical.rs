@@ -23,7 +23,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use og_render::model::Summary;
-use og_render::sections::{acmg_sf, carrier, clinvar::D};
+use og_render::sections::{carrier, clinvar::D};
 use og_summary::collect::{Group, Input};
 use pycompat::json::{Dump, Value, dumps};
 
@@ -141,9 +141,14 @@ const VCF_HEAD: &str =
 /// A ClinVar P hit, reviewed by several submitters; `ps`: a phase set.
 fn hit(v: (&str, i64, &str, &str), gene: &str, gt: &str, ps: Option<i64>) -> String {
     let (chrom, pos, r, a) = v;
+    let ad = if matches!(gt, "1" | "1/1") {
+        "0,30"
+    } else {
+        "15,15"
+    };
     let (fmt, val) = match ps {
-        Some(ps) => ("GT:GQ:DP:PS", format!("{gt}:50:30:{ps}")),
-        None => ("GT:GQ:DP", format!("{gt}:50:30")),
+        Some(ps) => ("GT:GQ:DP:AD:PS", format!("{gt}:50:30:{ad}:{ps}")),
+        None => ("GT:GQ:DP:AD", format!("{gt}:50:30:{ad}")),
     };
     format!(
         "{chrom}\t{pos}\t.\t{r}\t{a}\t50\tPASS\tGENEINFO={gene}:1;CLNSIG=Pathogenic;\
@@ -193,9 +198,31 @@ fn sv(
 fn sample(t: &Dir, name: &str, hits: &[String], annotsv: Option<&str>) -> String {
     let d = t.path(&format!("{name}/S"));
     t.put(
+        &format!("{d}/run_manifest.tsv"),
+        "run\ttools\tclinvar slivar\n",
+    );
+    t.put(
         &format!("{d}/clinvar/S_clinvar_hits.vcf"),
         &format!("{VCF_HEAD}{}", hits.concat()),
     );
+    use std::io::Write;
+    let path = PathBuf::from(format!("{d}/clinvar/S_pass.vcf.gz"));
+    let mut sorted = hits.to_vec();
+    sorted.sort_by_key(|r| {
+        let mut f = r.split('\t');
+        (
+            f.next().unwrap().to_owned(),
+            f.next().unwrap().parse::<u64>().unwrap(),
+        )
+    });
+    let mut bgzf = og_io::bgzf::Writer::new(Vec::new(), std::num::NonZeroUsize::MIN).unwrap();
+    write!(bgzf, "{VCF_HEAD}{}", sorted.concat()).unwrap();
+    let data = bgzf.finish().unwrap();
+    let index = og_io::tabix_write::build(data.as_slice()).unwrap();
+    fs::write(&path, data).unwrap();
+    index
+        .write_tbi(&path.with_extension("gz.tbi"), false)
+        .unwrap();
     if let Some(table) = annotsv {
         t.put(&format!("{d}/annotsv/S_sv_class4_5_checked.tsv"), table);
     }
@@ -371,10 +398,7 @@ fn mutyh_needs_two_variants_and_hfe_only_c282y_homozygous() {
         .iter()
         .map(|x| s(at(x, &["reason"])))
         .collect();
-    assert_eq!(
-        why,
-        ["one heterozygous variant; MUTYH is reported with P and LP (2 variants)"]
-    );
+    assert_eq!(why, ["MUTYH is reported for P and LP (2 variants)"]);
     let sfv = sf(
         &t,
         &sample(
@@ -458,11 +482,8 @@ fn x_linked_genes_follow_their_table_1_rule() {
             None,
         ),
     );
-    assert_eq!(
-        reported(&sfv, "ABCD1").len(),
-        1,
-        "a hemizygous ABCD1 call is"
-    );
+    assert!(reported(&sfv, "ABCD1").is_empty());
+    assert!(s(at(apart(&sfv, "ABCD1")[0], &["reason"])).contains("phase not determined"));
     let sfv = sf(
         &t,
         &sample(
@@ -526,9 +547,8 @@ fn sf_deletions_and_btd_severity() {
             None,
         ),
     );
-    let btd = reported(&sfv, "BTD");
-    assert_eq!(btd.len(), 1);
-    assert!(s(at(btd[0], &["severity"])).starts_with("partial, not profound"));
+    assert!(reported(&sfv, "BTD").is_empty());
+    assert_eq!(apart(&sfv, "BTD").len(), 1);
     let sfv = sf(
         &t,
         &sample(
@@ -596,9 +616,9 @@ fn both_reports_print_the_sf_verdicts_and_the_carrier_list() {
     let (txt, html) = reports(&summ);
     let html_plain = html.replace("&gt;", ">");
     for needle in [
-        "MUTYH chr1:45332803 C>T het (ClinVar): not reported, one heterozygous variant",
+        "MUTYH chr1:45332803 C>T het (ClinVar): not reported",
         "HFE chr6:26092913 G>A het (ClinVar): not reported",
-        "partial, not profound",
+        "two variants found, phase not determined",
         "DEL chr17:43070000-43080000",
         "Carrier list (",
     ] {
@@ -659,18 +679,6 @@ fn carrier_of(d: &str) -> Value {
     at(&collect(d), &["sections", "carrier", "data"]).clone()
 }
 
-fn two(d: &str, gene: &str) -> Vec<Value> {
-    list(at(&carrier_of(d), &["two_hits", "genes"]))
-        .iter()
-        .filter(|x| s(at(x, &["gene"])) == gene)
-        .cloned()
-        .collect()
-}
-
-fn field<'a>(v: &'a [Value], k: &str) -> &'a str {
-    v.first().map_or("", |x| s(at(x, &[k])))
-}
-
 /// Step 35's tables: Parascopy's SMN table, the interval table and the HBA
 /// count.
 fn step35(t: &Dir, d: &str, smn1: &str, intervals: &str, hba: Option<&str>) {
@@ -701,382 +709,113 @@ fn step35(t: &Dir, d: &str, smn1: &str, intervals: &str, hba: Option<&str>) {
     }
 }
 
-/// test_cross_engine_biallelic.py checks 1 to 3.
 #[test]
-fn a_deletion_and_a_hit_in_one_gene_are_two_hits_unless_in_cis() {
-    let t = Dir::new("two-mutyh");
-    let d = sample(
-        &t,
-        "m",
-        &[hit(SNV, "MUTYH", "0/1", None)],
-        Some(&del("0/1", None)),
-    );
-    let tw = two(&d, "MUTYH");
-    assert_eq!(tw.len(), 1);
-    assert_eq!(field(&tw, "verdict"), "possibly biallelic");
-    assert!(field(&tw, "deletion").contains("DEL chr1:45335000-45337000"));
-    assert_eq!(field(&tw, "variant"), "chr1:45332000 C>T");
-    assert!(field(&tw, "why").contains("possibly in trans"));
-    let sfv = sf(&t, &d);
-    let rep = reported(&sfv, "MUTYH");
-    assert_eq!(rep.len(), 1, "the SF tier reports the hit");
-    assert!(s(at(rep[0], &["two_hit"])).contains("possibly biallelic with DEL"));
-    assert!(apart(&sfv, "MUTYH").is_empty());
-
-    let d = sample(
-        &t,
-        "trans",
-        &[hit(SNV, "MUTYH", "0|1", Some(45330000))],
-        Some(&del("1|0", Some(45330000))),
-    );
-    let tw = two(&d, "MUTYH");
-    assert_eq!(tw.len(), 1);
-    assert_eq!(field(&tw, "verdict"), "biallelic");
-    assert!(field(&tw, "why").contains("in trans"));
-    let d = sample(
-        &t,
-        "otherps",
-        &[hit(SNV, "MUTYH", "0|1", Some(45330000))],
-        Some(&del("1|0", Some(45000000))),
-    );
-    assert_eq!(field(&two(&d, "MUTYH"), "verdict"), "possibly biallelic");
-
-    let d = sample(
-        &t,
-        "cis",
-        &[hit(SNV, "MUTYH", "1|0", Some(45330000))],
-        Some(&del("1|0", Some(45330000))),
-    );
-    assert!(two(&d, "MUTYH").is_empty(), "in cis: no two-hit line");
-    let sfv = sf(&t, &d);
-    assert!(reported(&sfv, "MUTYH").is_empty());
-    assert!(
-        !apart(&sfv, "MUTYH").is_empty(),
-        "in cis: the one hit stays apart"
-    );
+fn structural_observations_never_supply_the_witness_in_either_report() {
+    let t = Dir::new("clinical-sv");
+    for (case, site, gt, del_gt, ps, reserved) in [
+        ("unlinked", SNV, "0/1", "0/1", None, false),
+        ("imported_trans", SNV, "0|1", "1|0", Some(45330000), false),
+        ("imported_cis", SNV, "1|0", "1|0", Some(45330000), false),
+        ("inside_call", INSIDE, "1/1", "0/1", None, false),
+        (
+            "anchor",
+            ("chr1", DEL.1, "G", "A"),
+            "1/1",
+            "0/1",
+            None,
+            false,
+        ),
+        (
+            "first_deleted_base",
+            ("chr1", DEL.1 + 1, "G", "A"),
+            "1/1",
+            "0/1",
+            None,
+            false,
+        ),
+        ("outside_supported_hom", SNV, "1/1", "0/1", None, true),
+    ] {
+        let d = sample(
+            &t,
+            case,
+            &[hit(site, "MUTYH", gt, ps)],
+            Some(&del(del_gt, ps)),
+        );
+        let summary = collect(&d);
+        let (text, html) = reports(&summary);
+        for report in [text, html] {
+            assert_eq!(
+                report.contains("two pathogenic alleles"),
+                reserved,
+                "{case}"
+            );
+            assert!(!report.contains("both copies are hit"), "{case}");
+            assert!(!report.contains("called homozygous inside"), "{case}");
+        }
+        assert!(list(at(&carrier_of(&d), &["two_hits", "genes"])).is_empty());
+    }
 }
 
-/// test_cross_engine_biallelic.py check 4.
 #[test]
-fn the_tar_deletion_and_the_rbm8a_allele_give_the_tar_line() {
-    let t = Dir::new("two-tar");
-    let row = "1q21.1_TAR_syndrome_proximal_BP2-BP3\t1q21.1_TAR_syndrome_proximal_BP2-BP3_t1\tchr1\t145686999\t\
-               146048495\tcalled\t1\t2\tdeletion\t1.04\t.\n";
+fn measured_tar_smn_and_hba_do_not_grant_two_allele_wording() {
+    let t = Dir::new("clinical-cn");
+    let row = "TAR\tTAR\tchr1\t145686999\t146048495\tcalled\t1\t2\tdeletion\t1.04\t.\n";
     let d = sample(&t, "tar", &[hit(TAR_ALLELE, "RBM8A", "1/1", None)], None);
     step35(&t, &d, "2", row, None);
     let c = carrier_of(&d);
-    let tw: Vec<&Value> = list(at(&c, &["two_hits", "genes"]))
-        .iter()
-        .filter(|x| s(at(x, &["gene"])) == "RBM8A")
-        .collect();
-    assert_eq!(tw.len(), 1);
-    assert_eq!(s(at(tw[0], &["verdict"])), "possibly biallelic");
-    let lines = carrier::lines(&D::new(&c, "carrier")).unwrap();
-    let line: Vec<&String> = lines
-        .iter()
-        .filter(|x| x.contains("RBM8A") && x.contains("both copies"))
-        .collect();
-    assert_eq!(line.len(), 1, "{lines:?}");
-    for part in [
-        "Thrombocytopenia-absent radius syndrome",
-        "1q21.1_TAR_syndrome",
-        "rs139428292",
-    ] {
-        assert!(line[0].contains(part), "{part}: {}", line[0]);
-    }
-    let gene_in = |k: &str| {
-        list(at(&c, &[k]))
-            .iter()
-            .any(|x| s(at(x, &["gene"])) == "RBM8A")
-    };
-    assert!(gene_in("set_aside") && !gene_in("carriers"));
-    let d = sample(&t, "alone", &[hit(TAR_ALLELE, "RBM8A", "0/1", None)], None);
-    step35(
-        &t,
-        &d,
-        "2",
-        &row.replace("\t1\t2\tdeletion\t1.04", "\t2\t2\tno change\t2.01"),
-        None,
-    );
-    assert!(two(&d, "RBM8A").is_empty(), "the allele without a deletion");
-}
+    assert!(!list(at(&c, &["set_aside"])).is_empty());
+    assert!(list(at(&c, &["two_hits", "genes"])).is_empty());
 
-/// test_cross_engine_biallelic.py check 5.
-#[test]
-fn a_homozygous_call_inside_a_deletion_is_hemizygous() {
-    let t = Dir::new("two-hemi");
-    let d = sample(
-        &t,
-        "hemi",
-        &[hit(INSIDE, "MUTYH", "1/1", None)],
-        Some(&del("0/1", None)),
-    );
-    let c = carrier_of(&d);
-    let item: Vec<&Value> = list(at(&c, &["hom_or_hemizygous"]))
-        .iter()
-        .filter(|x| s(at(x, &["gene"])) == "MUTYH")
-        .collect();
-    assert_eq!(item.len(), 1);
-    assert_eq!(s(at(item[0], &["genotype"])), "hemizygous");
-    assert!(s(at(item[0], &["hemizygous"])).contains("inside DEL"));
-    let tw = two(&d, "MUTYH");
-    assert_eq!(field(&tw, "verdict"), "biallelic");
-    assert_eq!(field(&tw, "genotype"), "hemizygous");
-    let rep = sf(&t, &d);
-    assert_eq!(
-        s(at(reported(&rep, "MUTYH")[0], &["genotype"])),
-        "hemizygous"
-    );
-
-    let genotype = |name: &str, v: (&str, i64, &str, &str)| {
+    for count in ["0", "1", "2", "3", "4"] {
         let d = sample(
             &t,
-            name,
-            &[hit(v, "MUTYH", "1/1", None)],
-            Some(&del("0/1", None)),
-        );
-        let c = carrier_of(&d);
-        list(at(&c, &["hom_or_hemizygous"]))
-            .iter()
-            .find(|x| s(at(x, &["gene"])) == "MUTYH")
-            .map(|x| s(at(x, &["genotype"])).to_owned())
-            .unwrap_or_default()
-    };
-    assert_eq!(genotype("out", SNV), "hom", "outside the deletion");
-    assert_eq!(
-        genotype("edge", ("chr1", DEL.1, "G", "A")),
-        "hom",
-        "AnnotSV's SV_start is the base before the deleted bases"
-    );
-    assert_eq!(
-        genotype("first", ("chr1", DEL.1 + 1, "G", "A")),
-        "hemizygous",
-        "the first deleted base"
-    );
-}
-
-/// test_cross_engine_biallelic.py checks 6 and 7.
-#[test]
-fn smn1_and_hba_counts_pair_with_a_hit_and_no_caller_is_named() {
-    let t = Dir::new("two-cn");
-    let smn = ("chr5", 70951950, "G", "A");
-    let d = sample(&t, "smn1", &[hit(smn, "SMN1", "0/1", None)], None);
-    step35(&t, &d, "1", "", None);
-    assert!(field(&two(&d, "SMN1"), "deletion").contains("one SMN1 copy"));
-    let d = sample(&t, "smn2", &[hit(smn, "SMN1", "0/1", None)], None);
-    step35(&t, &d, "2", "", None);
-    assert!(two(&d, "SMN1").is_empty());
-    let hba2 = ("chr16", 173600, "C", "T");
-    for (n, want) in [("3", true), ("4", false), ("0", false)] {
-        let d = sample(
-            &t,
-            &format!("hba{n}"),
-            &[hit(hba2, "HBA2", "0/1", None)],
+            &format!("measured-{count}"),
+            &[
+                h("chr5", 70951950, "G", "A", "SMN1", "1/1"),
+                h("chr16", 173600, "C", "T", "HBA2", "0/1"),
+            ],
             None,
         );
-        step35(&t, &d, "2", "", Some(n));
-        let tw = two(&d, "HBA2");
-        assert_eq!(!tw.is_empty(), want, "{n} alpha-globin genes");
-        if want {
-            assert_eq!(field(&tw, "verdict"), "possibly biallelic");
-            assert!(field(&tw, "deletion").contains("3 of 4 alpha-globin genes"));
-        }
+        step35(&t, &d, count, "", Some(count));
+        let c = carrier_of(&d);
+        let lines = carrier::lines(&D::new(&c, "carrier")).unwrap().join("\n");
+        assert!(
+            !lines.contains("two pathogenic alleles"),
+            "{count}: {lines}"
+        );
+        assert!(lines.contains("Parascopy"), "{count}: {lines}");
     }
 
     let d = sample(&t, "none", &[hit(SNV, "MUTYH", "0/1", None)], None);
     let c = carrier_of(&d);
-    let th = at(&c, &["two_hits"]);
-    assert_eq!(at(th, &["genes"]), &Value::Array(Vec::new()));
-    let not_read: Vec<&str> = list(at(th, &["deletions_not_read"]))
-        .iter()
-        .map(s)
-        .collect();
-    assert!(
-        not_read.iter().any(|x| x.contains("AnnotSV")),
-        "{not_read:?}"
-    );
-    assert!(
-        not_read.iter().any(|x| x.contains("step 35")),
-        "{not_read:?}"
-    );
-    let lines = carrier::lines(&D::new(&c, "carrier")).unwrap();
-    assert!(
-        lines.iter().any(|x| x.contains("not read: AnnotSV")),
-        "{lines:?}"
-    );
+    let notices = list(at(&c, &["two_hits", "deletions_not_read"]));
+    assert!(notices.iter().any(|n| s(n).contains("AnnotSV")));
+    assert!(notices.iter().any(|n| s(n).contains("step 35")));
 }
 
-/// test_cross_engine_biallelic.py check 8.
 #[test]
-fn both_reports_print_the_two_hit_line_and_the_hemizygous_genotype() {
-    let t = Dir::new("two-report");
+fn supported_homozygote_names_only_its_witness() {
+    let t = Dir::new("clinical-witness");
     let d = sample(
         &t,
-        "r",
+        "hom",
         &[
-            hit(INSIDE, "MUTYH", "1/1", None),
-            h("chr1", 45330500, "A", "G", "MUTYH", "0/1"),
+            hit(SNV, "MUTYH", "1/1", None),
+            hit(INSIDE, "MUTYH", "0/1", None),
         ],
         Some(&del("0/1", None)),
     );
-    t.put_gz("r/S/clinical/S_clinical.vcf.gz", VCF_HEAD);
-    let (txt, html) = reports(&collect(&d));
-    assert!(txt.contains("Biallelic: MUTYH"));
-    assert!(html.contains("Biallelic: MUTYH"));
-    // The hit has no unchanged copy: the summary lists it apart from the
-    // carriers (hom_or_hemizygous), and both reports still print it in the
-    // carrier block, with the hemizygous note, and not as a carrier.
-    assert!(html.contains("hemizygous (called homozygous inside DEL"));
-    assert!(txt.contains("hemizygous (called homozygous inside DEL"));
-    for r in [&txt, &html] {
-        assert!(r.contains("1 finding(s), 1 with no unchanged copy"), "{r}");
-        assert!(
-            r.contains("the only copy changed, not the pattern of a carrier"),
-            "{r}"
-        );
-    }
-    assert!(
-        html.replace("&gt;", ">")
-            .contains("chr1:45336000 G>A hemizygous")
-    );
-    assert!(txt.contains("chr1:45336000 G>A hemizygous"));
-    assert!(txt.contains("biallelic with DEL chr1:45335000-45337000"));
-    assert!(html.contains("biallelic with DEL chr1:45335000-45337000"));
-}
-
-/// A homozygous P/LP row has no unchanged copy: the carrier block lists it
-/// apart from the carriers and does not count it as one.
-#[test]
-fn a_homozygous_row_is_listed_apart_from_the_carriers() {
-    let t = Dir::new("hom-apart");
-    let d = sample(&t, "hom", &[hit(SNV, "MUTYH", "1/1", None)], None);
     let c = carrier_of(&d);
     let lines = carrier::lines(&D::new(&c, "carrier")).unwrap();
-    assert!(
-        lines[0].contains("0 finding(s), 1 with no unchanged copy"),
-        "{lines:?}"
-    );
-    let line: Vec<&String> = lines.iter().filter(|x| x.starts_with("MUTYH (")).collect();
-    assert_eq!(line.len(), 1, "{lines:?}");
-    assert!(line[0].contains(" hom, ClinVar "), "{}", line[0]);
-    assert!(
-        line[0].ends_with(": two changed copies, not the pattern of a carrier"),
-        "{}",
-        line[0]
-    );
+    assert!(lines[0].contains("1 listed separately"));
+    let confirmed: Vec<_> = lines
+        .iter()
+        .filter(|line| line.contains("two pathogenic alleles"))
+        .collect();
+    assert_eq!(confirmed.len(), 1, "{lines:?}");
+    assert!(confirmed[0].contains("chr1:45332000"));
+    assert!(!confirmed[0].contains("chr1:45336000"));
 }
-
-/// test_cross_engine_biallelic.py check 10.
-#[test]
-fn two_hit_edges() {
-    let t = Dir::new("two-edges");
-    // MUTYH ends at chr1:45340893: a deletion whose padding base is that one
-    // removes none of it.
-    let d = sample(
-        &t,
-        "pad",
-        &[hit(SNV, "MUTYH", "0/1", None)],
-        Some(&tab15(&sv(
-            ("chr1", 45340893, 45342000),
-            "MUTYH",
-            "4",
-            "yes",
-            "0/1",
-            None,
-        ))),
-    );
-    assert!(two(&d, "MUTYH").is_empty());
-    let d = sample(
-        &t,
-        "cis-inside",
-        &[hit(INSIDE, "MUTYH", "1|0", Some(45330000))],
-        Some(&del("1|0", Some(45330000))),
-    );
-    assert!(
-        two(&d, "MUTYH").is_empty(),
-        "a het hit inside a deletion, in cis"
-    );
-
-    // A HIGH-impact record (no ClinVar hit) phased in trans with the deletion.
-    let csq = format!(
-        "##fileformat=VCFv4.2\n##INFO=<ID=CSQ,Number=.,Type=String,Description=\"Consequence annotations. \
-         Format: Allele|Consequence|IMPACT|SYMBOL|MAX_AF\">\n\
-         #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n\
-         chr1\t{}\t.\tC\tT\t50\tPASS\tCSQ=T|stop_gained|HIGH|MUTYH|0.0001\tGT:GQ:DP:AD:PS\t0|1:50:30:15,15:45330000\n",
-        SNV.1
-    );
-    let d = sample(&t, "high", &[], Some(&del("1|0", Some(45330000))));
-    t.put_gz("high/S/clinical/S_clinical.vcf.gz", &csq);
-    let sfv = sf(&t, &d);
-    let rep = genes_of(&sfv, "high_impact", "MUTYH");
-    assert_eq!(rep.len(), 1);
-    assert!(s(at(rep[0], &["two_hit"])).starts_with("biallelic with DEL"));
-
-    // A cis and a trans hit in one gene: only the trans one carries the note.
-    let d = sample(
-        &t,
-        "cis-trans",
-        &[
-            hit(("chr1", 45330500, "A", "G"), "MUTYH", "1|0", Some(45330000)),
-            hit(SNV, "MUTYH", "0|1", Some(45330000)),
-        ],
-        Some(&del("1|0", Some(45330000))),
-    );
-    let sfv = sf(&t, &d);
-    let note = |variant: &str| {
-        reported(&sfv, "MUTYH")
-            .iter()
-            .find(|x| s(at(x, &["variant"])) == variant)
-            .map(|x| at(x, &["two_hit"]).clone())
-    };
-    assert!(s(&note("chr1:45332000 C>T").unwrap()).starts_with("biallelic with DEL"));
-    assert_eq!(note("chr1:45330500 A>G"), Some(Value::Null));
-
-    // An unreadable carrier list: the SF card says what was not read.
-    let d = sample(
-        &t,
-        "no-list",
-        &[hit(SNV, "MUTYH", "0/1", None)],
-        Some(&del("0/1", None)),
-    );
-    let broken = t.path("assets-broken");
-    copy_tree(
-        &PathBuf::from(format!("{REPO}/assets")),
-        &PathBuf::from(&broken),
-    );
-    let list_path = format!("{broken}/carrier_genes.tsv");
-    let text = fs::read_to_string(&list_path).unwrap();
-    fs::write(
-        &list_path,
-        text.replacen("gene\tchrom\tstart", "name\tchrom\tstart", 1),
-    )
-    .unwrap();
-    t.put_gz("no-list/S/clinical/S_clinical.vcf.gz", VCF_HEAD);
-    let summ = collect_with(&d, &broken);
-    let sfv = at(&summ, &["sections", "clinical", "data", "acmg_sf"]);
-    assert!(s(at(sfv, &["two_hit_note"])).contains("carrier_genes.tsv"));
-    let lines = acmg_sf::apart_lines(&D::new(sfv, "acmg_sf")).unwrap();
-    assert!(
-        lines.iter().any(|x| x.contains("carrier_genes.tsv")),
-        "{lines:?}"
-    );
-}
-
-/// `shutil.copytree(from, to)`.
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
-    fs::create_dir_all(to).unwrap();
-    for e in fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let dest = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy_tree(&e.path(), &dest);
-        } else {
-            fs::copy(e.path(), dest).unwrap();
-        }
-    }
-}
-
-// --- callability -------------------------------------------------------------------
 
 const REASONS: [&str; 5] = [
     "CMRG",
@@ -1313,7 +1052,7 @@ fn step_16b_reads_the_genes_not_read_and_both_reports_list_them() {
     let (txt, html) = reports(&summ);
     let line = format!("Not read, and no other step calls them ({n}): ");
     assert!(txt.contains(&line), "text: {line}");
-    assert!(txt.contains(&format!("{MAPQ0} (0%)")));
+    assert!(txt.contains(&format!("{MAPQ0} (0.0%)")));
     assert!(txt.contains("HLA-DRB3 (not on this reference)"));
     assert!(html.contains(&*og_render::escape::e(&line)), "HTML: {line}");
     assert!(html.contains("Genes This Genome Could Not Read Reliably"));

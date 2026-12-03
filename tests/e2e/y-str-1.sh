@@ -111,8 +111,9 @@ for m in DYS19 DYS389II DYS448 DYS425 DYS450 DYS532 DYS504 DYS510; do
 done
 check "DYS389II's span (164 bp) is not callable from 150 bp reads" has '^not callable from short reads: a 164 bp repeat' \
   "$(col "$H" DYS389II note)"
+# shellcheck disable=SC2016  # awk program
 check_eq "every region without a record carries the reason from HipSTR's log" \
-  "$(awk -F'\t' 'NR > 1 && $10 ~ /no record/ && $10 !~ /its log: /' "$OUT" 2>/dev/null | wc -l | tr -d ' ')" 0
+  "$(awk_count "$OUT" -F'\t' 'NR > 1 && $10 ~ /no record/ && $10 !~ /its log: /')" 0
 NOREC=$(awk -F'\t' 'NR > 1 && $10 ~ /no record/' "$OUT" 2>/dev/null | wc -l | tr -d ' ')
 echo "  regions without a record: ${NOREC}"
 if [ "$NOREC" -gt 0 ]; then

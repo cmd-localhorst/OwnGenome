@@ -347,8 +347,7 @@
                 },
                 "cpsr_secondary_findings": {
                     "type": "boolean",
-                    "default": true,
-                    "description": "cpsr: also report pathogenic and likely pathogenic variants in the genes of the ACMG SF list of secondary findings (CPSR --secondary_findings), beside the cancer genes. false: CPSR reports the cancer genes only. run-all.sh passes false with CPSR_SECONDARY_FINDINGS=false, as scripts/17-cpsr.sh reads it. The ACMG card of step 23 is not CPSR's and does not follow this switch.",
+                    "description": "Show ACMG secondary findings (on for a new sample). Set false to hide them in CPSR and OwnGenome reports and exports. Later runs keep the sample preference unless you set this option again.",
                     "fa_icon": "fas fa-eye-slash"
                 },
                 "cyrius_install": {

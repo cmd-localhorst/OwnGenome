@@ -41,10 +41,11 @@ process CPSR {
     tag "$meta.id"
     label 'process_medium'
 
-    publishDir { "${params.outdir}/${meta.id}/cpsr" }, mode: params.publish_dir_mode
+    // Republish the selected preference's outputs when -resume reuses a previous task.
+    publishDir { "${params.outdir}/${meta.id}/cpsr" }, mode: params.publish_dir_mode, overwrite: true
 
     input:
-    tuple val(meta), path(vcf), path(vcf_index)
+    tuple val(meta), path(vcf), path(vcf_index), val(secondary_findings)
     path(pcgr_data)
     path(vep_cache_cpsr)
 
@@ -57,20 +58,23 @@ process CPSR {
     task.ext.when == null || task.ext.when
 
     script:
-    def sf_args = cpsrSecondaryArgs(params.cpsr_secondary_findings)
+    def sf_args = cpsrSecondaryArgs(secondary_findings)
     """
+    # Keep the sorter's temporary sibling inside the task's writable mount.
+    cpsr_out=\$(mktemp -d "\$PWD/cpsr-output.XXXXXX")
     cpsr_id=\$(cpsr_sample_id '${meta.id}')
     cpsr \\
         --input_vcf ${vcf} \\
         --vep_dir ${vep_cache_cpsr} \\
         --refdata_dir ${pcgr_data} \\
-        --output_dir ./ \\
+        --output_dir "\$cpsr_out" \\
         --genome_assembly grch38 \\
         --sample_id "\$cpsr_id" \\
         --panel_id 0 \\
         ${sf_args} \\
         --force_overwrite
-    cpsr_sample_id --rename . '${meta.id}'
+    cpsr_sample_id --rename "\$cpsr_out" '${meta.id}'
+    mv -- "\$cpsr_out/"* .
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
@@ -79,11 +83,12 @@ process CPSR {
     """
 
     stub:
-    def sf_args = cpsrSecondaryArgs(params.cpsr_secondary_findings)
+    def sf_args = cpsrSecondaryArgs(secondary_findings)
     """
     echo "cpsr options: --panel_id 0 ${sf_args} --force_overwrite"
     cpsr_id=\$(cpsr_sample_id '${meta.id}')
-    touch "\$cpsr_id".cpsr.grch38.html "\$cpsr_id".cpsr.grch38.classification.tsv.gz
+    printf '%s\\n' '${sf_args}' > "\$cpsr_id".cpsr.grch38.html
+    touch "\$cpsr_id".cpsr.grch38.classification.tsv.gz
     cpsr_sample_id --rename . '${meta.id}'
 
     cat <<-END_VERSIONS > versions.yml

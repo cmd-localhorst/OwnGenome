@@ -39,7 +39,7 @@ below() { [ -n "$1" ] && awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 < b + 0) 
 above() { [ -n "$1" ] && awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 > b + 0) }'; }
 
 # --- 1. setup.sh installs the data -----------------------------------------------------
-"${REPO}/scripts/setup.sh" --sample-qc-data "$G" > "${CASE_TMP}/setup.log" 2>&1
+"${REPO}/bin/og" setup install --sample-qc-data "$G" > "${CASE_TMP}/setup.log" 2>&1
 check_eq "setup.sh --sample-qc-data exits 0" "$?" 0
 cat "${CASE_TMP}/setup.log"
 SITES="${G}/reference/somalier/sites.hg38.vcf.gz"
@@ -158,7 +158,7 @@ echo "HG002 depth on the chr20 slice: ${HG002_DP:-?}x"
 # GIAB's HG001 BAM is about 300x; a ninth of HG002's depth from it:
 FRACTION=$(awk -v d="${HG002_DP:-30}" 'BEGIN { printf "%.4f", d / 9 / 300 }')
 echo "streaming HG001 at a fraction of ${FRACTION}"
-curl -fsSL --retry 5 -o "${G}/contam/hg001.bai" "${HG001_BAM}.bai"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${G}/contam/hg001.bai" "${HG001_BAM}.bai"
 # Three attempts: one network hiccup on the NCBI stream must not fail the job.
 for attempt in 1 2 3; do
   # shellcheck disable=SC2086  # the regions split on purpose

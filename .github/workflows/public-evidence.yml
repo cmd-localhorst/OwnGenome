@@ -162,9 +162,10 @@ jobs:
         run: |
           set -euo pipefail
           . ./versions.env
-          url=$(sed -n 's/^ARCHAIC_1KG_SITES_URL=//p' scripts/setup.sh)
+          url=$(awk -F '\t' '$1 == "archaic_1kg_sites" {print $6}' assets/data-sources.tsv)
+          [ -n "$url" ]
           mkdir -p sites
-          curl -fsSL --retry 5 -o sites/1kg_sites.vcf.gz "$url"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o sites/1kg_sites.vcf.gz "$url"
           [ "$(md5sum sites/1kg_sites.vcf.gz | cut -d' ' -f1)" = "$ARCHAIC_1KG_SITES_MD5" ] || { echo "md5 of ${url} is not ARCHAIC_1KG_SITES_MD5"; exit 1; }
           docker run --rm -u "$(id -u):$(id -g)" -v "${PWD}/sites:/s" "$BCFTOOLS_IMAGE" bcftools index -t /s/1kg_sites.vcf.gz
           ls -l sites
@@ -213,9 +214,9 @@ jobs:
           R="${EV}/genome/reference"
           mkdir -p "$R"
           f=GCA_000001405.15_GRCh38_no_alt_analysis_set.fna
-          curl -fsSL --retry 5 -o "${R}/md5.txt" "${NCBI_REF}/md5checksums.txt"
-          curl -fsSL --retry 5 -o "${R}/${f}.gz" "${NCBI_REF}/${f}.gz"
-          curl -fsSL --retry 5 -o "${R}/GRCh38_no_alt_analysis_set.fasta.fai" "${NCBI_REF}/${f}.fai"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${R}/md5.txt" "${NCBI_REF}/md5checksums.txt"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${R}/${f}.gz" "${NCBI_REF}/${f}.gz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${R}/GRCh38_no_alt_analysis_set.fasta.fai" "${NCBI_REF}/${f}.fai"
           want=$(awk -v n="./${f}.gz" '$2 == n {print $1}' "${R}/md5.txt")
           [ -n "$want" ] && [ "$(md5sum "${R}/${f}.gz" | cut -d' ' -f1)" = "$want" ] || { echo "md5 of ${f}.gz is not NCBI's"; exit 1; }
           want=$(awk -v n="./${f}.fai" '$2 == n {print $1}' "${R}/md5.txt")
@@ -260,7 +261,7 @@ jobs:
           for c in $CHROMS; do
             T0=$(date +%s)
             for g in Altai Vindija33.19 Denisova; do
-              curl -fsSL --retry 5 -C - -o "${DATA}/download/${g}.chr${c}.vcf.gz.part" \
+              curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -C - -o "${DATA}/download/${g}.chr${c}.vcf.gz.part" \
                 "https://cdna.eva.mpg.de/neandertal/Vindija/VCF/${g}/chr${c}_mq25_mapab100.vcf.gz" &
             done
             wait
@@ -279,14 +280,14 @@ jobs:
           cat "${OUT}/setup.tsv"
 
           mkdir -p "${G}/HG002/vcf"
-          curl -fsSL --retry 5 -o "${G}/HG002/vcf/HG002.vcf.gz" "${GIAB_HG002}.vcf.gz"
-          curl -fsSL --retry 5 -o "${G}/HG002/vcf/HG002.vcf.gz.tbi" "${GIAB_HG002}.vcf.gz.tbi"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${G}/HG002/vcf/HG002.vcf.gz" "${GIAB_HG002}.vcf.gz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${G}/HG002/vcf/HG002.vcf.gz.tbi" "${GIAB_HG002}.vcf.gz.tbi"
           # Step 43 reads a site with no record as the reference only inside a
           # reference block of the gVCF beside the VCF. GIAB states HG002
           # matches the reference inside its benchmark regions and makes no
           # claim outside them, so the gVCF is one block per benchmark
           # interval of the part's chromosomes (the VCF gives the variants).
-          curl -fsSL --retry 5 -o "${EV}/truth.bed" "${GIAB_HG002}_noinconsistent.bed"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${EV}/truth.bed" "${GIAB_HG002}_noinconsistent.bed"
           FAI="${G}/reference/GRCh38_no_alt_analysis_set.fasta.fai"
           {
             printf '##fileformat=VCFv4.2\n'
@@ -393,9 +394,9 @@ jobs:
           R="${EV}/genome/reference"
           mkdir -p "$R"
           f=GCA_000001405.15_GRCh38_no_alt_analysis_set.fna
-          curl -fsSL --retry 5 -o "${R}/md5.txt" "${NCBI_REF}/md5checksums.txt"
-          curl -fsSL --retry 5 -o "${R}/${f}.gz" "${NCBI_REF}/${f}.gz"
-          curl -fsSL --retry 5 -o "${R}/GRCh38_no_alt_analysis_set.fasta.fai" "${NCBI_REF}/${f}.fai"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${R}/md5.txt" "${NCBI_REF}/md5checksums.txt"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${R}/${f}.gz" "${NCBI_REF}/${f}.gz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${R}/GRCh38_no_alt_analysis_set.fasta.fai" "${NCBI_REF}/${f}.fai"
           want=$(awk -v n="./${f}.gz" '$2 == n {print $1}' "${R}/md5.txt")
           [ -n "$want" ] && [ "$(md5sum "${R}/${f}.gz" | cut -d' ' -f1)" = "$want" ] || { echo "md5 of ${f}.gz is not NCBI's"; exit 1; }
           gzip -dc "${R}/${f}.gz" > "${R}/GRCh38_no_alt_analysis_set.fasta"
@@ -412,7 +413,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${EV}/chen"
-          curl -fsSL --retry 5 -o "${EV}/chen/chen.txt" "https://drive.usercontent.google.com/download?id=${CHEN_ID}&export=download&confirm=t"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${EV}/chen/chen.txt" "https://drive.usercontent.google.com/download?id=${CHEN_ID}&export=download&confirm=t"
           [ "$(sha256sum "${EV}/chen/chen.txt" | cut -d' ' -f1)" = "$CHEN_SHA256" ] || { echo "sha256 of Chen's file is not the pinned one"; head -c 300 "${EV}/chen/chen.txt"; exit 1; }
           awk -v s="$SAMPLE" '$9 == s {n++} END {print s, n+0, "released segments"; exit n == 0}' "${EV}/chen/chen.txt"
 
@@ -430,7 +431,7 @@ jobs:
           for c in $LIST; do printf '%s\t0\t300000000\n' "$c" >> "${EV}/regions37.bed"; done
           for c in $LIST; do
             for g in Altai Vindija33.19 Denisova; do
-              curl -fsSL --retry 5 -C - -o "${DATA}/download/${g}.chr${c}.vcf.gz.part" \
+              curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -C - -o "${DATA}/download/${g}.chr${c}.vcf.gz.part" \
                 "https://cdna.eva.mpg.de/neandertal/Vindija/VCF/${g}/chr${c}_mq25_mapab100.vcf.gz" &
             done
             wait
@@ -458,8 +459,8 @@ jobs:
             for c in $LIST; do
               f="${pat//@/${c}}"
               # The container has no CA bundle, so curl fetches the file here.
-              curl -fsSL --retry 5 -o "${EV}/in.vcf.gz" "${url}/${f}"
-              curl -fsSL --retry 5 -o "${EV}/in.vcf.gz.tbi" "${url}/${f}.tbi"
+              curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${EV}/in.vcf.gz" "${url}/${f}"
+              curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${EV}/in.vcf.gz.tbi" "${url}/${f}.tbi"
               docker run --rm -u "$(id -u):$(id -g)" -v "${EV}:/e" "$BCFTOOLS_IMAGE" bash -euo pipefail -c '
                 bcftools view -s "$1" -v snps -Ou /e/in.vcf.gz | bcftools view -e "GT=\"ref\"" -Oz -o "/e/$2.raw.vcf.gz"' _ "$SAMPLE" "$label"
               # The 2019 recall names the contigs 22, not chr22: rename them
@@ -675,9 +676,9 @@ jobs:
           R="${EV}/genome/reference"
           mkdir -p "$R"
           f=GCA_000001405.15_GRCh38_no_alt_analysis_set.fna
-          curl -fsSL --retry 5 -o "${R}/md5.txt" "${NCBI_REF}/md5checksums.txt"
-          curl -fsSL --retry 5 -o "${R}/${f}.gz" "${NCBI_REF}/${f}.gz"
-          curl -fsSL --retry 5 -o "${R}/GRCh38_no_alt_analysis_set.fasta.fai" "${NCBI_REF}/${f}.fai"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${R}/md5.txt" "${NCBI_REF}/md5checksums.txt"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${R}/${f}.gz" "${NCBI_REF}/${f}.gz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${R}/GRCh38_no_alt_analysis_set.fasta.fai" "${NCBI_REF}/${f}.fai"
           want=$(awk -v n="./${f}.gz" '$2 == n {print $1}' "${R}/md5.txt")
           [ -n "$want" ] && [ "$(md5sum "${R}/${f}.gz" | cut -d' ' -f1)" = "$want" ] || { echo "md5 of ${f}.gz is not NCBI's"; exit 1; }
           want=$(awk -v n="./${f}.fai" '$2 == n {print $1}' "${R}/md5.txt")
@@ -763,8 +764,8 @@ jobs:
           # a one-base reference block at every other panel site inside GIAB's
           # benchmark regions, where GIAB states HG002 matches the reference.
           mkdir -p "${G}/HG002/vcf"
-          curl -fsSL --retry 5 -o "${EV}/truth.vcf.gz" "${GIAB_HG002}.vcf.gz"
-          curl -fsSL --retry 5 -o "${EV}/truth.bed" "${GIAB_HG002}_noinconsistent.bed"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${EV}/truth.vcf.gz" "${GIAB_HG002}.vcf.gz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${EV}/truth.bed" "${GIAB_HG002}_noinconsistent.bed"
           /usr/bin/time -v -o "${M}/gvcf.time" bin/og dev evidence hg002-gvcf "${EV}/truth.vcf.gz" "${EV}/truth.bed" \
             "${G}/reference/GRCh38_no_alt_analysis_set.fasta" "${PANEL}/sites_grch38.tsv" "${EV}/hg002.unsorted.vcf"
           grep -E 'Maximum resident|Elapsed' "${M}/gvcf.time"
@@ -829,9 +830,9 @@ jobs:
           echo "D=${D}" >> "$GITHUB_ENV"
           echo "G=${G}" >> "$GITHUB_ENV"
           scripts/setup.sh --yleaf-data "$G"
-          curl -fsSL --retry 5 -o "${D}/published.txt" "$Y_CALLS"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${D}/published.txt" "$Y_CALLS"
           echo "${Y_CALLS_SHA256}  ${D}/published.txt" | sha256sum -c
-          curl -fsSL --retry 5 -o "${D}/hc.index" "$Y_HC_INDEX"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${D}/hc.index" "$Y_HC_INDEX"
           echo "${Y_HC_INDEX_SHA256}  ${D}/hc.index" | sha256sum -c
           # The image has no CA bundle: htslib reads the runner's.
           docker run --rm -u "$(id -u):$(id -g)" -v /etc/ssl/certs:/etc/ssl/certs:ro -v "${G}/reference:/r" \
@@ -967,7 +968,7 @@ jobs:
           mkdir -p "${G}/reference" "${D}/rows" "${D}/unread" "${D}/logs"
           echo "D=${D}" >> "$GITHUB_ENV"
           echo "G=${G}" >> "$GITHUB_ENV"
-          curl -fsSL --retry 5 -o "${D}/hc.index" "$Y_HC_INDEX"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${D}/hc.index" "$Y_HC_INDEX"
           echo "${Y_HC_INDEX_SHA256}  ${D}/hc.index" | sha256sum -c
           docker run --rm -u "$(id -u):$(id -g)" -v /etc/ssl/certs:/etc/ssl/certs:ro -v "${G}/reference:/r" \
             "$SAMTOOLS_IMAGE" sh -c 'samtools faidx "$1" chr6 > /r/chr6.fa && samtools faidx /r/chr6.fa' _ "$Y_REF"

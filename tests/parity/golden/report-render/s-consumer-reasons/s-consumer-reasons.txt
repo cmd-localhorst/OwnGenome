@@ -48,8 +48,8 @@
 ## Copy Number Variants (CNVpytor)
 ---
   Total CNVs: 8 (5 deletions, 3 duplications)
-  Significant (e-val < 0.01): 7
-  Significant after filters: 4 (left out: 1 q0 0.5 or more, 1 over N gaps (pN 0.5 or more), 1 over a centromere or heterochromatin band); no declared sex, so chrY calls are kept
+  Significant (e-val < 0.01): 6
+  Significant after filters: 3 (left out: 1 q0 0.5 or more, 1 over N gaps (pN 0.5 or more), 1 over a centromere or heterochromatin band); no declared sex, so chrY calls are kept
   Filtered: e-value below 0.01, under half of the reads with mapping quality 0 (q0) and under half N bases (pN), no overlap with a centromere or heterochromatin band, and no chrY call when the declared sex is female.
 
 ## SV Consensus Merge
@@ -74,8 +74,8 @@
 ---
   Insertions called: 3 (ALU 2, L1 1)
   FKTN SVA (Fukuyama; AR): callable (depth 30, not seen)
-  TAF1 SVA (XDP; XL): not callable (depth 2)
-  Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. Most are common and harmless; the catalog rows are insertions known to cause disease. Not callable: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA's edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/<sample>_mei.tsv.
+  TAF1 SVA (XDP; XL): not assessed (depth 2)
+  Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. Most are common and harmless; the catalog rows are insertions known to cause disease. Not assessed: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA's edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/<sample>_mei.tsv.
 
 ## Repeat Expansions (ExpansionHunter)
 ---
@@ -129,8 +129,8 @@
   ClinVar pathogenic or likely pathogenic: 1
   Heteroplasmic, or in ClinVar with a class other than benign:
     chrM:3243 A>G  AF 0.40  ClinVar Pathogenic (criteria; MELAS)  gnomAD AF hom 0, het 0
-    chrM:302 A>AC  AF 0.3  not in ClinVar  not in gnomAD  poly-C tract
-    chrM:500 C>T  AF 0.99  ClinVar Uncertain_significance (.; .)  not in gnomAD
+    chrM:302 A>AC  AF 0.3  not in ClinVar  not in gnomAD  poly-C tract; origin edge
+    chrM:500 C>T  AF 0.99  ClinVar Uncertain_significance (.; .)  not in gnomAD  origin edge
   Confirmed disease variants (assets/mito_confirmed.tsv): 3
     m.3243A>G (MT-TL1)  AF 0.40  filter PASS  MELAS (mitochondrial encephalomyopathy, lactic acidosis and stroke-like episodes); maternally inherited diabetes and deafness; ClinVar 9589; PMID 2102678. Usually heteroplasmic; the level differs between tissues and is often lower in blood than in muscle or urine.
     m.8344A>G (MT-TK)  AF 0.30  filter weak_evidence  MERRF (myoclonic epilepsy with ragged-red fibres); ClinVar 9579; PMID 2112427. Usually heteroplasmic; the level differs between tissues.
@@ -209,9 +209,9 @@
   LCE3B/LCE3C copies (from depth): 1 (estimate 1.0). Reading: one deleted
   CCL3L1/CCL3L3 copies (from depth): not assessed (low depth)
   GBA1, GBAP1 (agCN): 4 (2 region(s), quality 35.25 or more, filter PASS). Reading: agCN of GBA1 and its pseudogene GBAP1 together, usually 4; under 4 means a copy is missing, as a recombinant GBA1-GBAP1 allele (Gaucher disease) can leave; over 4, an extra copy
+  PMS2, PMS2CL (agCN): chr7:5970001-5980000 4 (quality 50, filter PASS); chr7:5980001-5990000 3 (quality 12, filter LowQual)
   STRC, STRCP1 (agCN): unreadable: S_strc_copy_number.tsv lacks the copy-number columns
   mytable (agCN): not assessed: no read over the locus
-  pms2 (agCN): chr7:5970001-5980000 4 (quality 50, filter PASS); chr7:5980001-5990000 3 (quality 12, filter LowQual)
   Copy-number intervals (ClinGen recurrent regions, carrier deletions, AZF; from depth): 4 rows (3 called, 1 not assessed); 2 with a deletion or a duplication
     Deletion: AZFc (AZFc, chrY:23000001-26000000), 0 of 1 copies
     Duplication: dup (X1, chr1:2-2), 3 of 2 copies
@@ -355,8 +355,10 @@
     chr2:10000001-17000000  7.0MB
     chr15:23000001-50000000  27.0MB
   F_ROH: 0.0128 (34.0 MB in runs of 5 MB or more); nearest: no band (one chromosome holds most of the runs)
+  Sites on all 22 autosomes; marker presence does not establish callable breadth or copy neutrality.
   ** chr15 carries 27.0 MB, more than 50% of the length in runs of 5 MB or more: both copies may come from one parent (uniparental isodisomy) **
-  Imprinted 15q11-q13 (SNRPN, UBE3A): from the mother: -; from the father: - (PMID 22237428;27615419)
+  Long chromosome-focused ROH; investigate possible isodisomy. A deletion, acquired loss of heterozygosity or shared ancestry can give this pattern. Copy neutrality and parental origin are not established; check copy-number results and parents' genotypes. Heterodisomy can leave no ROH.
+  Imprinted region on chr15: 15q11-q13 (SNRPN, UBE3A) (PMID 22237428;27615419)
   Long runs concentrated on one chromosome, with few elsewhere, are the sign of isodisomy: both copies of that chromosome from one parent. They can also be chance in a child of related parents. Which parent gave both copies cannot be told without the parents' samples, and a heterodisomy (two different copies from one parent) leaves no runs at all. The parents' genotypes confirm a UPD. Where an imprinted region is listed, a methylation test of that region tests for its imprinting disorder; on its own it does not prove a UPD (docs/11-roh-analysis.md).
   F_ROH is the share of the autosomes (outside the bands) in runs of 5 MB or more.
   Left out in centromere and heterochromatin bands: 46.5 MB
@@ -390,7 +392,7 @@
   [partial: covers 1 of 22 autosomes]
   CAD                                 0.5 (100/120 variants matched) PGS000018  percentile 75 (EUR)  effect HR 1.5 (EUR)
   T2D                                 0.1 (10/20 variants matched) PGS000014
-  Percentile: where the score falls among the EUR samples of the HGDP+1kGP reference panel, the group whose genetic ancestry is most similar to this sample's (pgsc_calc). The ancestry match is low-confidence: read the percentile with care. A percentile is not a risk. Effect: the odds ratio (OR) or hazard ratio (HR) a published evaluation of the score measured in people of the same reference group, in that evaluation's unit (its PGS Catalog PPM page says which). It describes the score in that group, not your own risk, and is shown only for a group the score was evaluated in. Most PRS scores were developed in European-ancestry populations and predict less well for other ancestries, even with an ancestry-adjusted percentile. See docs/25-prs.md.
+  Percentile: where the score falls among the EUR samples of the HGDP+1kGP reference panel, the group whose genetic ancestry is most similar to this sample's (pgsc_calc). The ancestry match is low-confidence: the genetic ancestry sits between EUR and AFR, and the percentile ranks it among EUR samples only. Read the percentile with care. A percentile is not a risk. Effect: the odds ratio (OR) or hazard ratio (HR) a published evaluation of the score measured in people of the same reference group, in that evaluation's unit (its PGS Catalog PPM page says which). It describes the score in that group, not your own risk, and is shown only for a group the score was evaluated in. Most PRS scores were developed in European-ancestry populations and predict less well for other ancestries, even with an ancestry-adjusted percentile. See docs/25-prs.md.
 
 ## Blood Groups (predicted from the genome)
 ---

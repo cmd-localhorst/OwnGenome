@@ -25,6 +25,10 @@ compare() {
     echo "retry exit codes differ:"; echo "  $1: $(echo "$a" | paste -sd' ' -)"; echo "  $2: $(echo "$b" | paste -sd' ' -)"
     return 1
   fi
+  case ",${a}," in
+    *,3,*) ;;
+    *) echo "retry exit codes [$a] missing 3 (Java -XX:+ExitOnOutOfMemoryError)"; return 1 ;;
+  esac
   echo "both files retry exit codes [$a]"
 }
 
@@ -41,6 +45,14 @@ if out=$(compare "${WORK}/none.config" "${REPO}/nextflow.config"); then
   echo "FAIL: a file with no list was not reported"; FAILS=$((FAILS + 1))
 else
   echo "ok:   planted missing list reported: ${out}"
+fi
+
+sed 's/,3\]/]/g' "${REPO}/conf/base.config" > "${WORK}/no3-base.config"
+sed 's/,3\]/]/g' "${REPO}/nextflow.config" > "${WORK}/no3-nf.config"
+if out=$(compare "${WORK}/no3-base.config" "${WORK}/no3-nf.config"); then
+  echo "FAIL: a planted list without exit code 3 was not reported"; FAILS=$((FAILS + 1))
+else
+  echo "ok:   planted missing exit code 3 reported: ${out}"
 fi
 
 if out=$(compare "${REPO}/conf/base.config" "${REPO}/nextflow.config"); then

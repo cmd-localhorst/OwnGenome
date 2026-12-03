@@ -6,26 +6,48 @@ You've run the pipeline. Now you have directories full of VCFs, TSVs, and HTML r
 
 Decide what you want to know before you open the reports. A default run looks further than most people expect:
 
-- **Secondary findings are on by default.** Step 17 runs CPSR with `--secondary_findings`. Besides the cancer genes, CPSR then reports pathogenic and likely pathogenic variants in the genes of the ACMG SF list of secondary findings. That list includes genes for inherited heart conditions that can cause sudden death (cardiomyopathies, arrhythmias), familial hypercholesterolaemia and some metabolic diseases. A finding there can be serious and actionable even though you never asked about it.
+- **Secondary findings: when a run screens them.** A secondary finding is a pathogenic or likely pathogenic variant in a gene of the ACMG SF list, found while you looked for something else. The list includes genes for inherited heart conditions that can cause sudden death (cardiomyopathies, arrhythmias), familial hypercholesterolaemia and some metabolic diseases. A finding there can be serious and actionable even though you never asked about it. Two parts of the pipeline screen these genes:
+    - Step 17 (CPSR) runs with `--secondary_findings`, so it reports the ACMG SF genes beside its cancer genes.
+    - The report's secondary-findings card reads step 6's ClinVar hits. When step 23 left a clinical VCF (it needs the VEP cache), the card also reads its rare HIGH-impact variants.
+
+    Whether they run depends on how you start the pipeline:
+
+    | How you run | CPSR's secondary findings (step 17) | The report's card |
+    |---|---|---|
+    | `run-all.sh` after a plain `setup.sh` | Yes. Setup installs the CPSR bundle and its VEP cache by default. | Yes, from the ClinVar hits and the HIGH-impact variants |
+    | `run-all.sh` after `setup.sh --no-clinical-data`, or after a clinical download that failed | No. `run-all.sh` skips step 17 and prints why in its plan. | Yes, from the ClinVar hits only. It says that HIGH-impact variants were not checked. |
+    | `run-all.sh` with `TOOLS` set | Only when `TOOLS` names `cpsr` and the CPSR data is installed | Only when `TOOLS` names `clinvar` |
+    | A direct `nextflow run` with the default `--tools` | No | No |
+
+    The default `--tools` of a direct `nextflow run` has neither `clinvar` nor `cpsr`, so that run screens no secondary findings. To screen them, add `clinvar` (with `--clinvar` and `--clinvar_index`) and `cpsr` (with `--pcgr_data` and `--vep_cache_cpsr`) to `--tools`, as in the [example with the tools that need databases](getting-started.md#nextflow-directly). `run-all.sh` passes all of these for you.
 - **APOE and Alzheimer's disease.** Step 25 computes a score for late-onset Alzheimer's disease (PGS000334). Its two largest weights are the APOE variants rs429358 and rs7412, which define the ε2, ε3 and ε4 alleles, and the summary report lists that score with the others. The ε4 allele raises the risk; it does not say who will get the disease. Many people choose not to learn their APOE status. Decide before you open the step 25 output.
-- **Your relatives.** You share half your DNA with each parent, child and sibling. A pathogenic variant in a dominant gene means each of them has a 50% chance of carrying it too, so a result about you is also information about them. Comparing two genomes (see [multi-sample](multi-sample.md)) can also reveal unexpected family relationships.
+- **Your relatives.** A result about you is also information about your family. You share half your DNA with each parent and child, and about half with each brother or sister. Take a pathogenic variant on one copy of a gene on chromosomes 1 to 22. Each of your children has a 50% chance to inherit it. One of your parents most likely carries it too, unless it arose new in you (de novo). If a parent carries it, each brother or sister has a 50% chance to carry it. A variant on chromosome X, or one on both copies of a gene, follows other patterns. Whether a relative who carries the variant is affected depends on the gene. In a dominant gene one copy can cause the disease, though not always. In a recessive gene one copy makes a carrier. Comparing two genomes (see [multi-sample](multi-sample.md)) can also reveal unexpected family relationships.
 - **Insurance.** The rules depend on where you live. In the United States, GINA stops health insurers and employers from using genetic information, but it does not cover life, disability or long-term-care insurance. Elsewhere the rules differ. Some insurers ask whether you have had a genetic test, and a result entered in your medical record can count. Check what applies to you before you act on a finding.
 - **Some genes cannot be read well with short reads.** In a gene inside a segmental duplication, over a false duplication of GRCh38 or only on an ALT contig, short reads often fit two places equally and get mapping quality 0, so no caller uses them. A "no finding" in such a gene says nothing. The report's section "Genes this genome could not read reliably" (Quality chapter, from step 16b) lists the genes of `assets/callability_genes.tsv` where fewer than 90% of the bases had 10 or more reads of mapping quality 20 or more, with the share each reached, and the genes the default reference cannot hold at all ("not on this reference": GSTT1, HLA-DRB3, HLA-DRB4, several KIR genes and others). Genes with a step of their own (SMN1 and SMN2 in step 35, the pypgx genes in step 32, HBA1, HBA2, LPA and RHD in the depth engine) are listed apart; read that step's section for them. GSTT1 is not one of them: step 32 cannot call it on the default reference. [Step 16b](16b-mosdepth.md#gene-callability) says where the list comes from.
-- **Switching secondary findings off.** Set `CPSR_SECONDARY_FINDINGS=false` before `run-all.sh` or `scripts/17-cpsr.sh` (Nextflow: `--cpsr_secondary_findings false`). CPSR then reports the cancer panel only. The report's own secondary-findings card (step 23) is computed on every run and does not follow this switch: [Turning CPSR's secondary findings off](results/secondary-findings.md#cpsr-report-step-17).
+- [Turn off secondary findings](results/secondary-findings.md#turn-off-secondary-findings) to hide them in the report, the live site and the OwnHealth handoff. CPSR still reports primary cancer findings.
 
 ---
 
 ## Before You Panic: What Every Genome Looks Like
 
-If this is your first time looking at your own genomic data, the numbers can be alarming. Here is what a **completely normal, healthy person's genome** looks like:
+If this is your first time looking at your own genomic data, the numbers can be alarming. Every healthy genome has findings like the ones below.
 
-| Finding | Normal Range | Why It Seems Scary |
+The ranges are rough guides for a 30x short-read whole genome. OwnGenome did not measure them, and they are not limits. Your own counts depend on:
+
+- your ancestry: the reference genome and the databases are closer to some populations than to others;
+- read depth and coverage;
+- the caller and its filters;
+- the gene panel or database release a step reads.
+
+A count outside a range is not a finding by itself. Read the findings, not the count.
+
+| Finding | Rough typical range | Why It Seems Scary |
 |---|---|---|
-| Total variants | 4.5-5.5 million | Sounds like millions of "mutations" — but >99.9% are normal human variation |
-| ClinVar pathogenic hits (step 6) | 0-10 | Step 6 screens against Pathogenic/Likely_pathogenic only. Most hits are recessive carriers — you need TWO copies to be affected |
-| HIGH impact variants (VEP) | 100-150 | Most are heterozygous in non-essential genes. For recessive genes, one copy is typically tolerated (but see haploinsufficiency). |
-| Structural variants | 5,000-10,000 | Most are in non-coding regions. Your parents had them too. |
-| Heteroplasmic mitochondrial variants | 20-40 | Low-level heteroplasmy (<5%) is universal and age-related |
+| Total variants | about 4.5-5.5 million | Sounds like millions of "mutations" — but >99.9% are normal human variation |
+| ClinVar pathogenic hits (step 6) | a handful, often under 10 | Step 6 screens against Pathogenic/Likely_pathogenic only, at any review status. Most hits are recessive carriers — you need TWO copies to be affected |
+| HIGH impact variants (VEP) | about 100-150 | Most are heterozygous in non-essential genes. For recessive genes, one copy is typically tolerated (but see haploinsufficiency). |
+| Structural variants | thousands | Most are in non-coding regions. Your parents had them too. The count depends strongly on the callers you ran. |
+| Low-level heteroplasmic mitochondrial variants | from none to dozens | The count depends on read depth on chrM and on the caller's allele-fraction floor. Low-level heteroplasmy is common and often age-related. |
 | VUS (Variants of Uncertain Significance) | 20-200+ | "Uncertain" means **not enough data yet**, not "probably bad" |
 
 ---
@@ -82,7 +104,7 @@ Each chapter of the report has its own page in this guide. The links below keep 
 
 1. **Share your PharmCAT report** with your prescribing physician or pharmacist
 2. **Review ClinVar pathogenic hits** — check if any are in dominant genes or if you're homozygous for recessive genes
-3. **Read the CPSR HTML report** — it's designed for clinical interpretation and will highlight anything that needs attention
+3. **Read the CPSR HTML report** (when step 17 ran) — it's designed for clinical interpretation and will highlight anything that needs attention
 4. **If you find something concerning:** Don't panic. Discuss with a genetic counselor. Many "pathogenic" variants have incomplete penetrance (not everyone with the variant gets the disease)
 5. **For carrier status findings:** Relevant mainly for family planning. If both partners carry the same recessive condition, each child has a 25% chance of being affected
 
@@ -257,6 +279,21 @@ A clean result from these steps says nothing about the following. Each needs a d
 - **Methylation and phasing from long reads.** The long-read branch stops at alignment, small variants and structural variants; see the [long-read guide](long-read-guide.md).
 - **Mosaic copy-neutral loss of heterozygosity**, present in only some cells (common in blood with age). Step 11 sees runs of homozygosity that are in every cell; it cannot see a change carried by a fraction of them.
 - **Repeat expansions outside STRchive's 82 disease loci** (ExpansionHunter's 31 without `setup.sh`'s STRchive catalog), the seven of them whose repeat short reads cannot size or STRchive gives no threshold for, and accurate sizing of very large expansions.
+
+## What Each Clinical Section Is Validated For
+
+No section has been through clinical validation. CI and the benchmarks check each section on public data, mostly a slice of the reference sample HG002. A section can be checked for one thing and not for another:
+
+| Section | What has been checked | What has not |
+|---|---|---|
+| Small variants (steps 2 and 3) | DeepVariant's SNV recall and precision on HG002's chr20 slice, against both GIAB truth sets (at least 0.9 each). [Benchmarking](benchmarking.md) says how to score a whole HG002 run. | Accuracy on your genome, and on regions outside GIAB's benchmark regions, where the truth is unknown |
+| ClinVar screen (step 6) | That the step finds a planted ClinVar record and matches a variant written as two records as one combined allele ([step 6](06-clinvar-screen.md)) | How many of your disease variants it finds. A variant the caller misses, or one in a gene short reads cannot read, gives no hit. |
+| Secondary findings (the report's card and step 17) | That the card applies each gene's ACMG rule as written in `assets/acmg_sf.tsv`. For CPSR, only its image and its command line: CI never runs real CPSR ([testing](testing.md)). | CPSR's classifications, and agreement of either with a clinical laboratory's calls on real genomes |
+| Pharmacogenomics (steps 7, 32 and 36) | That the steps run on HG002's slices of the PGx genes and keep their rules (reference blocks, depth checks, outside calls) | Calls on your genome for prescribing. PharmCAT is a research tool, not a clinically validated test ([step 7](07-pharmacogenomics.md)). Confirm a result with a certified laboratory first. |
+| HLA (step 8) | HG002's published HLA-A pair, and agreement of the two callers on the fixture ([step 8](08-hla-typing.md#second-caller-optitype-opt-in)) | How often the two callers agree on a full-depth genome. Agreement is not clinical validation. |
+| Copy number of SMN1, SMN2, HBA1 and HBA2 (step 35) | The HBA1 and HBA2 count on one real genome (HG002) | Other genomes. SMN1 "2+0" carriers cannot be seen from copy number alone. Both need a clinical test. |
+| Structural variants (steps 4, 5 and 22) | That each step runs on the fixture and keeps its rules (AnnotSV's inputs, the caller votes of the merge) | How many of your SVs the callers find, and the count after the merge on a real genome. A call from two callers is caller agreement, not validation ([step 22](22-survivor-merge.md)). |
+| Mobile-element insertions (step 50, opt-in) | Alu calls on HG002's chr20, scored against GIAB's insertions ([step 50](50-mei.md#validation)) | L1 and SVA calls |
 
 ## Important Caveats
 

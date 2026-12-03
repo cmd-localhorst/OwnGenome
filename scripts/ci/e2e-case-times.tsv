@@ -49,7 +49,7 @@ alignment-markdup-gvcf-sex-1-align	shard	109	-
 alignment-markdup-gvcf-sex-2-ploidy	shard	59	-
 alignment-markdup-gvcf-sex-3-homref	shard	41	-
 alignment-markdup-gvcf-sex-4-bwamem2	shard	69	-
-ancestry-fine-grained-1	shard	444	-
+ancestry-fine-grained-1	shard	227	-
 ancient-similarity-1	shard	115	-
 annotsv-delly-depth-1-chain	shard	20	-
 annotsv-report-section-1-chain	shard	24	-
@@ -152,7 +152,7 @@ platelet-antigens-1	shard	2	-
 prs-1-agreement	shard	68	-
 prs-2-ancestry	shard	397	prs-1-agreement
 prs-3-panel-measure	shard	0	prs-1-agreement
-prs-runopts-and-trace-1	shard	68	nextflow-from-fastq-1-bash
+prs-runopts-and-trace-1	shard	85	nextflow-from-fastq-1-bash
 prs-scores-and-run-options-1-strand-sex	shard	249	-
 prs-scores-and-run-options-2-panel-chrx	shard	342	prs-2-ancestry
 pypgx-cyp2d6-section-1-summary	shard	0	nextflow-hardening-2-nf
@@ -183,6 +183,10 @@ sv-mito-telomere-steps-3-y-haplogroup	shard	13	-
 sv-mito-telomere-steps-4-clinvar-tier	shard	4	-
 sv-mito-telomere-steps-5-giab	shard	216	-
 sv-mito-telomere-steps-6-scatter	shard	104	-
+t3-run-fixes-1-memory-retry	shard	60	-
+t3-run-fixes-2-1-prs-kill-ends	shard	15	prs-1-agreement
+t3-run-fixes-2-2-shared-outdir-stub	shard	25	-
+t3-run-fixes-2-root-tasks-owner	shard	30	-
 traits-panel-1	shard	75	-
 vcf-precheck-ref-spotcheck-1	shard	33	-
 vendor-vcf-intake-1-bash	shard	13	-

@@ -90,7 +90,7 @@ Note: GRIDSS QUAL scores are uncorrected for multiple testing and tend to be ove
 
 | Resource | Requirement |
 |---|---|
-| Memory | 32 GB (28 GB JVM heap + OS overhead) |
+| Memory | 32 GB (a 23.75 GiB JVM heap; the rest for native memory, BWA and the OS) |
 | CPU | 8 threads |
 | Disk | ~50 GB intermediate files in `sv_gridss/work/`, removed after a successful run |
 | Runtime | not measured here; an estimate of 4-8 hours for 30X WGS |
