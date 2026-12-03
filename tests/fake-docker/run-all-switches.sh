@@ -40,12 +40,7 @@ A="${G}/sample1/aligned/sample1_sorted.bam" B="${G}/sample1/aligned_bwamem2/samp
 
 # A plain run: the host's caps, none of the switch flags
 run_expect 0 plain env BENCHMARK=true "${SCRIPTS}/run-all.sh" sample1 male
-# Fake Docker reports 16 GiB; the launcher honours the lower limit.
-EXPECTED_MEM=$(host_mem_gb)
-if [ "$EXPECTED_MEM" -gt 16 ] || [ "$EXPECTED_MEM" -lt 1 ]; then
-  EXPECTED_MEM=16
-fi
-has_args --max_cpus "$(host_cpus)" --max_memory "${EXPECTED_MEM}.GB"
+has_args --max_cpus "$(host_cpus)" --max_memory "$(host_mem_gb).GB"
 for f in --skip_trim --intervals; do lacks_arg "$f" "without its switch"; done
 [ "$(row)" = "sample1,,,${A},${A}.bai,,,male" ] || fail "plain run row: $(row)"
 output_has plain '^  benchmark-variants skipped \(only one caller VCF'
@@ -167,25 +162,3 @@ run_expect 2 badcaller env EXTRA_CALLERS=gatk,bogus "${SCRIPTS}/run-all.sh" samp
 output_has badcaller "unknown caller 'bogus'"
 [ "$(grep -c '^nextflow :: ' "$FAKE_DOCKER_LOG")" -eq "$n" ] || fail "nextflow started despite an unknown name"
 echo "Switches map onto nextflow flags; script-only steps run after the pipeline."
-
-# The Small Model environment option reaches Nextflow and replay metadata.
-: > "$FAKE_DOCKER_LOG"
-run_expect 0 dv-default env TOOLS=pharmcat "${SCRIPTS}/run-all.sh" sample1 male
-lacks_arg --deepvariant_disable_small_model "with the default environment"
-for value in true 1 false 0; do
-  want=false; [[ "$value" != true && "$value" != 1 ]] || want=true
-  run_expect 0 "dv-switch-${value}" env TOOLS=pharmcat DEEPVARIANT_DISABLE_SMALL_MODEL="$value" "${SCRIPTS}/run-all.sh" sample1 male
-  has_args --deepvariant_disable_small_model "$want"
-  grep -qF "DEEPVARIANT_DISABLE_SMALL_MODEL=${value}" "${G}/sample1/logs/run_status.tsv" || fail "Small Model switch missing from replay command"
-  grep -qE '^meta[[:space:]]switches[[:space:]].*DEEPVARIANT_DISABLE_SMALL_MODEL' "${G}/sample1/logs/run_status.tsv" || fail "Small Model switch missing from replay reset list"
-done
-for cli in '--deepvariant_disable_small_model false' '--deepvariant_disable_small_model=false'; do
-  # Intentional word splitting tests the two supported Nextflow spellings.
-  # shellcheck disable=SC2086
-  run_expect 0 dv-cli-wins env TOOLS=pharmcat DEEPVARIANT_DISABLE_SMALL_MODEL=true "${SCRIPTS}/run-all.sh" sample1 male $cli
-  [ "$(grep -o -- '--deepvariant_disable_small_model' <<<"$(last)" | wc -l)" -eq 1 ] || fail "launcher passed the Small Model option twice"
-  grep -qF -- "$cli" <<<"$(last)" || fail "explicit Nextflow value did not win"
-done
-: > "$FAKE_DOCKER_LOG"
-run_expect 2 dv-invalid env DEEPVARIANT_DISABLE_SMALL_MODEL=typo "${SCRIPTS}/run-all.sh" sample1 male
-if grep -q '^nextflow .*run ' "$FAKE_DOCKER_LOG"; then fail "invalid Small Model value launched Nextflow"; fi

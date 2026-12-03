@@ -132,7 +132,6 @@ pub const SWITCHES: &[&str] = &[
     "THREADS",
     "SKIP_TRIM",
     "INTERVALS",
-    "DEEPVARIANT_DISABLE_SMALL_MODEL",
     "ALIGN_DIR",
     "TOOLS",
     "KIR",
