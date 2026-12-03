@@ -62,12 +62,6 @@
                     "description": "Space-separated regions DeepVariant calls (its --regions, INTERVALS in scripts/03-deepvariant.sh). Unset calls the whole genome.",
                     "fa_icon": "fas fa-map"
                 },
-                "deepvariant_disable_small_model": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Disable DeepVariant's Small Model with --disable_small_model=true. Default false preserves the caller default. Applies only to rows called here, not supplied VCFs; DEEPVARIANT_DISABLE_SMALL_MODEL in the scripts.",
-                    "fa_icon": "fas fa-dna"
-                },
                 "model_type": {
                     "type": "string",
                     "description": "WGS for a whole genome, WES for an exome (MODEL_TYPE in scripts/03-deepvariant.sh). WES runs DeepVariant's exome model on the regions of --capture_bed, mosdepth over them (the report's mean depth is then the on-target one) and Manta with --exome; it takes the sex check from somalier, so it needs sample_qc in --tools, and it does not run cnvpytor, roh, telomere_hunter, archaic, mocha, viral, cyrius, parascopy, locityper or mei, nor the mtDNA copy number of mito_variants (MITO_DELETIONS): an exome has no depth outside its capture, and Cyrius, Parascopy, Locityper and MEGAnE weigh a locus against depth across the genome. mito_variants' NuMT filter still runs, on the exome's median autosomal depth, 0 or close to it, so it marks little or nothing (docs/wes-guide.md).",
