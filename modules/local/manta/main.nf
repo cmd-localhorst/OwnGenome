@@ -56,6 +56,7 @@ process MANTA {
     task.ext.when == null || task.ext.when
 
     script:
+    def mem_gb = Math.max(1, (task.memory?.toGiga() ?: 16) as int)
     """
     # Step 1: Configure Manta
     configManta.py \\
@@ -65,7 +66,7 @@ process MANTA {
         --runDir manta_run
 
     # Step 2: Run Manta workflow
-    manta_run/runWorkflow.py -j ${task.cpus}
+    manta_run/runWorkflow.py -j ${task.cpus} -g ${mem_gb}
 
     # Move results to expected output location
     mv manta_run/results .

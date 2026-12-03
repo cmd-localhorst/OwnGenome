@@ -165,4 +165,14 @@ printf '%s\n' tests/fixtures/consumer_export/sites.tsv.gz > "${WORK}/changed.txt
 if "$S" select "${WORK}/changed.txt" 2> /dev/null | grep -qx consumer-export-1; then ok "the real table runs consumer-export-1 when its fixture changes"
 else bad "the real table does not run consumer-export-1 when its fixture changes"; fi
 
+printf '%s\n' bin/check_revel_header.sh > "${WORK}/changed.txt"
+selected=$("$S" select "${WORK}/changed.txt" 2> "${WORK}/why.txt")
+for case_name in i411-nf-vcfanno-ops-1-score-tiers reports-and-pgx-correctness-revel; do
+  if grep -qx "$case_name" <<< "$selected"; then
+    ok "a REVEL validator change selects $case_name"
+  else
+    bad "a REVEL validator change missed $case_name"
+  fi
+done
+
 [ "$FAILS" -eq 0 ]

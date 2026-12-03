@@ -102,6 +102,10 @@ on:
         description: 'e2e: one serial shard that measures each case and what it reads, and prints a new scripts/ci/e2e-case-times.tsv'
         type: boolean
         default: false
+      fast_gate:
+        description: 'e2e: stop each shard before its cases when Guard, Lint, Docs, Nextflow or Personal data already failed on this commit (scripts/ci/fast-gate.sh)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -177,6 +181,37 @@ jobs:
             echo "Release ${tag} was built by this build script already: nothing to do."
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
+            strip_comments() {
+              awk '
+                BEGIN { hd = "" }
+                hd != "" {
+                  print
+                  if ($0 == hd) hd = ""
+                  next
+                }
+                /^[[:space:]]*(#|$)/ { next }
+                {
+                  print
+                  if (match($0, /(^|[^<])<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/)) {
+                    tok = substr($0, RSTART, RLENGTH)
+                    sub(/^[^<]?<<-?[[:space:]]*/, "", tok)
+                    gsub(/[\047"]/, "", tok)
+                    hd = tok
+                  }
+                }
+              '
+            }
+            built_sha=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null \
+              | sed -nE 's/.*built by scripts\/ci\/build-fixture\.sh at ([0-9a-f]{40}).*/\1/p')
+            if [ -n "$built_sha" ] && gh api "repos/${GITHUB_REPOSITORY}/contents/scripts/ci/build-fixture.sh?ref=${built_sha}" \
+                -H 'Accept: application/vnd.github.raw' > "${RUNNER_TEMP}/manifest/build-fixture.base.sh" 2>/dev/null; then
+              base_sha=$(sha256sum "${RUNNER_TEMP}/manifest/build-fixture.base.sh" | awk '{print $1}')
+              if [ "$base_sha" = "$have" ] && diff -q <(strip_comments < "${RUNNER_TEMP}/manifest/build-fixture.base.sh") <(strip_comments < scripts/ci/build-fixture.sh) >/dev/null; then
+                echo "Release ${tag} matches scripts/ci/build-fixture.sh ignoring comments and blank lines: nothing to do."
+                echo "build=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
             echo "::error::scripts/ci/build-fixture.sh changed but tests/fixtures/VERSION is still ${tag}. Bump VERSION so the new data gets a new release."
             exit 1
           fi
@@ -478,14 +513,29 @@ jobs:
         job: [base]
     env:
       JOB: ${{ matrix.job }}
-      # The one og binary of the job og: rust/og.sh check --required and the
-      # cases' scripts/setup.sh ask for that one only.
+      # The cases use the x86_64 binary built by the og job.
       OG_ARCHES: x86_64
       OG_DARWIN_ARCHES: ''
     steps: &leg-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # A shard holds a runner for one to two hours, and a commit whose fast
+      # check already failed cannot land as it is. So a shard asks first and
+      # stops when a job of Guard, Lint, Docs, Nextflow or Personal data has
+      # failed on the same commit (scripts/ci/fast-gate.sh). Checks that still
+      # run, or pass, never stop it, and neither does a failed read. After a
+      # re-run turns the check green, re-run the failed jobs of this run. Pushes
+      # to main and the monthly run never stop: no input could override them.
+      - name: Stop when a fast check already failed on this commit
+        if: ${{ matrix.job != 'base' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.fast_gate)) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: scripts/ci/fast-gate.sh
 
       # The same cases take about a third longer on some runners than on
       # others; the CPU line lets a timing claim name the hardware.
@@ -551,12 +601,12 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/e2e-data"
           echo "E2E_DATA_CACHE=${RUNNER_TEMP}/e2e-data" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: nf-core/setup-nextflow@893c28b667aedeba26e37f296d260ccc5bc4d914 # v3.0.1
+      - uses: nf-core/setup-nextflow@c66f1bfa2dc817ae23f4b34eaa26fa5f1453ca71 # v3.1.0
         with:
           version: "26.10.5"
 
@@ -698,7 +748,7 @@ jobs:
           grep -qx archaic-ancestry-1 "$list" && echo "data_archaic=true" >> "$GITHUB_OUTPUT"
           grep -qx bash-step-08-hla "$list" && echo "data_hla=true" >> "$GITHUB_OUTPUT"
           grep -qx prs-scores-and-run-options-1-strand-sex "$list" && echo "data_pgs=true" >> "$GITHUB_OUTPUT"
-          grep -qxE 'callability-1-catalog|cn-intervals-1-catalog|followups-ci-3-sv-rule-regions' "$list" && echo "data_catalogs=true" >> "$GITHUB_OUTPUT"
+          grep -qxE 'callability-1-catalog|cn-intervals-1-catalog|followups-ci-3-sv-rule-regions|i411-sf-mechanism-1-acmg-lof' "$list" && echo "data_catalogs=true" >> "$GITHUB_OUTPUT"
           echo "list=${list}" >> "$GITHUB_OUTPUT"
 
       # Before og and the base outputs, so the pulls overlap the wait for
@@ -763,7 +813,7 @@ jobs:
           for try in 1 2 3 4 5; do
             t0=$(date +%s)
             # curl, not gh api: gh took 5 minutes for the 3 GB of run 41455829120.
-            if curl -sSfL --retry 3 -H "Authorization: Bearer ${GH_TOKEN}" -o "${RUNNER_TEMP}/e2e-base.zip" \
+            if curl -sSfL --retry 5 --retry-delay 10 --connect-timeout 30 -H "Authorization: Bearer ${GH_TOKEN}" -o "${RUNNER_TEMP}/e2e-base.zip" \
                  "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" \
                && unzip -o -q "${RUNNER_TEMP}/e2e-base.zip" -d "${RUNNER_TEMP}/e2e-base"; then
               rm -f "${RUNNER_TEMP}/e2e-base.zip"
@@ -797,10 +847,11 @@ jobs:
       # of two IPD-IMGT/HLA releases and GENCODE's genes and exons
       # (bash-step-08-hla, which then runs with the network blocked), and the
       # four real PGS Catalog score files of prs-scores-and-run-options-1.
-      # A third keyed the same way: the pinned downloads of the three table
-      # builders (GENCODE's GTF from EBI among them) that
-      # callability-1-catalog, cn-intervals-1-catalog and
-      # followups-ci-3-sv-rule-regions rebuild their tables from.
+      # A third keyed the same way: the pinned downloads of the four table
+      # builders (GENCODE's GTF from EBI and two Internet Archive copies among
+      # them) that callability-1-catalog, cn-intervals-1-catalog,
+      # followups-ci-3-sv-rule-regions and i411-sf-mechanism-1-acmg-lof
+      # rebuild their tables from.
       - name: Data cache keys
         id: data-keys
         run: |
@@ -854,9 +905,9 @@ jobs:
       # The PGS Catalog's synthetic HAPNEST panel (prs-2-ancestry and
       # prs-scores-and-run-options-2, 268 MB), from EBI's FTP server, keyed
       # on the sha256 tests/e2e/lib.sh pins. The cases take it from
-      # E2E_DATA_CACHE/hapnest, check it and then run setup.sh with EBI
+      # E2E_DATA_CACHE/hapnest, check it and then run og setup install with EBI
       # unreachable; on a miss the first one takes it from E2E_DATA_MIRROR
-      # (else EBI, through setup.sh) and puts it there (setup_ancestry_panel
+      # (else EBI, through og) and puts it there (setup_ancestry_panel
       # in lib.sh). Saved like the entries above: on main, or a run by hand
       # with save_images, on a miss.
       - name: Data cache, HAPNEST panel

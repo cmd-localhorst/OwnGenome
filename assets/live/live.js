@@ -1,10 +1,5 @@
-// live.js: the run's progress on a person's page (assets/live/index.html, served by bin/owngenome_live.py):
-// the step timeline (one line per step), the step detail, the wire of what each step found, the event
-// stream and the replay, in the report's "How the run went" section. One data source feeds the page: in live mode state.json plus the run's event stream;
-// with <html data-mode="replay"> a frames.json of recorded states played on a timer. person.js draws
-// the results from the same states. No outside request, no inline script, no eval. Plugins call
-// window.PGP.register({name, onState, onEvent, panel, slot}); a panel goes into the element whose id
-// is slot when the page has one (the search box in the header), else beside the step timeline.
+// The person's run timeline, wire and detail. The live document uses one
+// snapshot, and the demo plays recorded states from frames.json.
 (function () {
   'use strict';
   var root = document.documentElement;
@@ -196,10 +191,11 @@
       });
       box.appendChild(t);
     }
+    if (last.report_pending) { box.appendChild(el('p', { 'class': 'note-stale' }, last.report_pending)); }
     (st.sections || []).forEach(function (k) {
       var hl = (last.headlines || {})[k];
       if (hl) { box.appendChild(el('p', { 'class': 'headline tone-' + hl.tone }, hl.text)); }
-      if (root.getAttribute('data-mode') === 'live') {
+      if (!last.report_pending && root.getAttribute('data-mode') === 'live') {
         var anchor = (last.anchors || {})[k] || k;
         box.appendChild(el('a', { href: 'report.html#' + encodeURIComponent(anchor) }, 'Open in the report: ' + k));
       }
@@ -268,8 +264,29 @@
     }
   }
 
-  function show(state) {
+  function showReportLinks(state) {
+    ['report-link', 'report-btn'].forEach(function (id) {
+      var link = document.getElementById(id);
+      if (!link) { return; }
+      var replayHeader = id === 'report-link' && root.getAttribute('data-mode') === 'replay';
+      link.hidden = replayHeader || !!state.report_pending;
+      var pending = link.nextElementSibling;
+      if (pending && !pending.hasAttribute('data-report-pending')) { pending = null; }
+      if (state.report_pending && !replayHeader) {
+        if (!pending) {
+          pending = el('span', { 'class': 'note-stale', role: 'status', 'data-report-pending': '' });
+          link.after(pending);
+        }
+        if (pending.textContent !== state.report_pending) { pending.textContent = state.report_pending; }
+      } else if (pending) {
+        pending.remove();
+      }
+    });
+  }
+
+  function show(state, results) {
     last = state;
+    showReportLinks(state);
     window.PGP.state = state;
     legend();
     var badge = document.getElementById('run-state');
@@ -278,47 +295,90 @@
     drawMap(shown(state.steps));
     found(state);
     detail();
-    plugins.forEach(function (p) { if (p.onState) { try { p.onState(state); } catch (e) { console.error(p.name, e); } } });
-    root.setAttribute('data-pgp-status', 'ready');
+    return Promise.all(plugins.map(function (p) { return p.onState && p.onState(state, results); })).then(function () {
+      root.setAttribute('data-pgp-status', 'ready');
+    });
   }
 
-  // --- live: state.json and the event stream ---
-  var timer = null;
-  function refresh() {
-    fetch('state.json', { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
-      if (r.status === 401) { window.location.href = '/login?next=' + encodeURIComponent(window.location.pathname); return null; }
-      return r.ok ? r.json() : null;
-    }).then(function (s) { if (s) { show(s); } }).catch(function () { root.setAttribute('data-pgp-status', 'offline'); });
-  }
-  function later() { if (timer) { clearTimeout(timer); } timer = setTimeout(refresh, 800); }
-  var opens = 0;
+  function offline() { root.setAttribute('data-pgp-status', 'offline'); }
+
   function live() {
-    refresh();
-    stream();
+    var U = window.PGPUI;
+    U.ready.then(function () {
+      if (U.gateOwnsPage()) { return; }
+      var doc = U.snapshot();
+      if (!doc) { return; }
+      if (doc.results.awaiting_publication || doc.results.report_available === false) { document.getElementById('report-link').hidden = true; }
+      return show(doc.state, doc.results).then(function () {
+        if (doc.state.run.state === 'running') { watch(); }
+      });
+    }).catch(offline);
   }
-  function stream() {
-    var es = new EventSource('events');
-    root.setAttribute('data-pgp-streams', String(++opens));
-    es.onmessage = function (e) {
-      var m;
-      try { m = JSON.parse(e.data); } catch (x) { return; }
-      // Paint at once what a new message says, then let state.json settle it. A message the
-      // last state.json already counted (the stream replays from the start) is not painted.
-      var fresh = !last || Number(e.lastEventId) > (last.events || 0);
-      if (fresh && m.step && (m.event === 'process_started' || m.event === 'process_submitted' || m.state === 'started')) { paint(m.step, 'running'); }
-      plugins.forEach(function (p) { if (p.onEvent) { try { p.onEvent(m); } catch (x) { console.error(p.name, x); } } });
-      later();
-    };
-    // EventSource retries a dropped stream by itself, but any refusal (a 401 when the session ended,
-    // a 503 when every stream slot is taken) closes it for good. Then ask state.json, whose 401 goes
-    // to the login, and open the stream again a little later.
-    es.onerror = function () {
-      if (es.readyState === EventSource.CLOSED) {
-        root.setAttribute('data-pgp-status', 'offline');
-        refresh();
-        setTimeout(stream, 3000);
-      }
-    };
+
+  function watch() {
+    var timer = null, active = true, checking = false;
+    var reloadKey = 'og-snapshot-reload:' + location.pathname + ':';
+    var reloadWindow = 10000;
+    var hash = '"' + root.getAttribute('data-pgp-snapshot') + '"';
+    function visible() { return document.visibilityState === 'visible'; }
+    function schedule() {
+      clearTimeout(timer);
+      if (active && !checking && visible()) { timer = setTimeout(check, 5000); }
+    }
+    function changed() {
+      root.setAttribute('data-pgp-status', 'stale');
+      var note = el('p', { id: 'snapshot-changed', 'class': 'muted', role: 'status' }, 'Results changed. ');
+      var button = el('button', { type: 'button' }, 'Reload');
+      button.addEventListener('click', function () { window.PGPUI.reloadSnapshot(); });
+      note.appendChild(button);
+      document.getElementById('content').prepend(note);
+    }
+    function stop() {
+      active = false;
+      document.removeEventListener('visibilitychange', schedule);
+    }
+    function changedWhileActive(next) {
+      var now = performance.timeOrigin + performance.now();
+      try {
+        if (sessionStorage.getItem(reloadKey + next)) { stop(); changed(); return; }
+        if (now < Number(sessionStorage.getItem(reloadKey + 'last')) + reloadWindow) { return; }
+      } catch (e) { stop(); changed(); return; }
+      stop();
+      window.PGPUI.reloadSnapshot(function () {
+        if (!visible()) { changed(); return false; }
+        try {
+          sessionStorage.setItem(reloadKey + next, '1');
+          sessionStorage.setItem(reloadKey + 'last', String(performance.timeOrigin + performance.now()));
+        } catch (e) { changed(); return false; }
+        root.setAttribute('data-pgp-status', 'loading');
+        return true;
+      });
+    }
+    function check() {
+      if (!active || checking || !visible()) { return; }
+      checking = true;
+      fetch('snapshot.json', { method: 'HEAD', credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+        if (r.status === 401) {
+          if (visible()) { location.href = '/login?next=' + encodeURIComponent(location.pathname); }
+          return;
+        }
+        var next = r.headers.get('ETag');
+        var running = r.headers.get('X-Run-Active');
+        if (!r.ok || !/^"[a-f0-9]{64}"$/.test(next || '') || (running !== 'true' && running !== 'false')) {
+          throw new Error('snapshot check failed');
+        }
+        if (running === 'false') {
+          stop();
+          if (next !== hash) { changed(); }
+        } else if (next !== hash && visible()) {
+          changedWhileActive(next);
+        } else if (next === hash) {
+          root.setAttribute('data-pgp-status', 'ready');
+        }
+      }).catch(offline).finally(function () { checking = false; schedule(); });
+    }
+    document.addEventListener('visibilitychange', schedule);
+    schedule();
   }
 
   // --- replay: frames.json on a timer ---
@@ -333,8 +393,6 @@
   function replay() {
     var bar = document.getElementById('replay');
     bar.hidden = false;
-    var report = document.getElementById('report-link');
-    if (report) { report.hidden = true; }
     fetch('frames.json').then(function (r) { return r.json(); }).then(function (data) {
       var frames = data.frames || [];
       var slider = document.getElementById('replay-slider'), play = document.getElementById('replay-play');
@@ -346,7 +404,7 @@
         var time = document.getElementById('replay-time');
         time.textContent = frameTime(frames[at].t);
         time.title = frames[at].t || '';
-        show(frames[at].state);
+        Promise.resolve().then(function () { return show(frames[at].state); }).catch(offline);
         root.setAttribute('data-pgp-frame', String(at));
       }
       function stop() { if (tick) { clearInterval(tick); tick = null; } play.textContent = 'Play'; }

@@ -306,7 +306,16 @@ pub fn assess(row: &Locus, m: &Means, q1: Option<&Means>, sex: Sex) -> Result<Bl
         return Ok(b.stop(Reason::SexUnknown));
     };
     let (tg, ct) = (&row.targets, &row.controls);
-    if m.is_empty() || tg.iter().chain(ct).any(|s| !m.contains_key(&s.name)) {
+    if m.is_empty()
+        || tg
+            .iter()
+            .chain(ct)
+            .any(|s| !m.get(&s.name).is_some_and(|v| v.is_finite()))
+        || q1.is_some_and(|q| {
+            tg.iter()
+                .any(|s| q.get(&s.name).is_some_and(|v| !v.is_finite()))
+        })
+    {
         return Ok(b.stop(Reason::NoData));
     }
     let get = |n: &str| m[n];
@@ -356,6 +365,10 @@ pub fn assess(row: &Locus, m: &Means, q1: Option<&Means>, sex: Sex) -> Result<Bl
     }
     let total = dp.scale * pl as f64 / 2.0 * t / c;
     let est = total - dp.offset;
+    if !t.is_finite() || !c.is_finite() || !est.is_finite() || share.is_some_and(|s| !s.is_finite())
+    {
+        return Ok(b.stop(Reason::NoData));
+    }
     b.total = Some(total);
     b.estimate = Some(est);
     // With no copy left there is no read to judge the aligner by (a row with
@@ -691,5 +704,40 @@ mod tests {
         let b = assess(&lpa, &m, Some(&scaled(&m, 0.1)), Sex::Unknown).unwrap();
         let (lo, hi) = b.ci95.unwrap();
         assert!(lo == hi && lo == b.estimate.unwrap(), "{lo} {hi}");
+    }
+
+    #[test]
+    fn nan_depth_is_rejected_and_not_called() {
+        let cat = catalog();
+        let rhd = &cat.loci["RHD"];
+        let mut m = means(rhd, 30.0, &[]);
+        m.insert(rhd.targets[0].name.clone(), f64::NAN);
+        let b = assess(rhd, &m, None, Sex::Female).unwrap();
+        assert_eq!(b.status, Status::NotAssessed);
+        assert_eq!(b.reason, Some(Reason::NoData));
+
+        let lpa = &cat.loci["LPA_KIV2"];
+        let mut ml = means(lpa, 30.0, &[]);
+        ml.insert(lpa.targets[0].name.clone(), f64::NAN);
+        let bl = assess(lpa, &ml, Some(&scaled(&ml, 0.1)), Sex::Unknown).unwrap();
+        assert_eq!(bl.status, Status::NotAssessed);
+        assert_eq!(bl.reason, Some(Reason::NoData));
+
+        let dir = std::env::temp_dir().join(format!("og-cn-nan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("nan.bedcov");
+        let mut lines = String::new();
+        for (i, (c, s, e, n)) in rhd.regions().into_iter().enumerate() {
+            let sum = if i == 0 {
+                "NaN".to_owned()
+            } else {
+                format!("{}", (e - s) * 30)
+            };
+            lines.push_str(&format!("{c}\t{s}\t{e}\t{n}\t{sum}\n"));
+        }
+        std::fs::write(&p, lines).unwrap();
+        let res = crate::input::read_bedcov(p.to_str().unwrap(), rhd);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "read_bedcov must reject NaN depth sum");
     }
 }

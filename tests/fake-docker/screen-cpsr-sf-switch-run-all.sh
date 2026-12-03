@@ -9,7 +9,7 @@
 #      in 'meta switches' and its value in 'meta command' (og recheck --rerun
 #      replays that command);
 #   3. CPSR_SECONDARY_FINDINGS=true: nothing passed, as unset;
-#   4. CPSR_SECONDARY_FINDINGS=false with cpsr not in TOOLS: nothing passed;
+#   4. A ClinVar-only rerun keeps the opt-out, even without an explicit switch.
 #   5. CPSR_SECONDARY_FINDINGS=no: exit 2 before nextflow, naming the switch.
 # A fake nextflow stands in (scripts/ci/fake-docker/nextflow logs its arguments).
 # shellcheck source=../../scripts/ci/fake-docker/lib.sh
@@ -50,14 +50,32 @@ meta switches | tr ' ' '\n' | grep -qx CPSR_SECONDARY_FINDINGS || miss "sf-off: 
 meta command | grep -q ' CPSR_SECONDARY_FINDINGS=false [^ ]*/run-all.sh sample1 male$' \
   || miss "sf-off: 'meta command' does not carry CPSR_SECONDARY_FINDINGS=false: $(meta command)"
 
+# A different tool list without the previous run_status.tsv uses the preference file.
+PREFERENCE="$G/sample1/.owngenome-secondary-findings"
+grep -qx false "$PREFERENCE" || miss "sf-off: the preference file was not saved"
+rm "$ST"
+run_expect 0 sf-partial env TOOLS=clinvar "${SCRIPTS}/run-all.sh" sample1 male
+nf_line | grep -q -- ' --cpsr_secondary_findings false' || miss "sf-partial: nextflow lost the saved opt-out"
+[ "$(meta cpsr_secondary_findings)" = false ] || miss "sf-partial: run status lost the saved opt-out"
+
+# Without a preference file, both forms of the recorded command still work.
+rm -f "$PREFERENCE"
+printf 'meta\tcommand\tcd /run && ./scripts/run-all.sh sample1 male --cpsr_secondary_findings=false\n' > "$ST"
+run_expect 0 sf-legacy env TOOLS=clinvar "${SCRIPTS}/run-all.sh" sample1 male
+nf_line | grep -q -- ' --cpsr_secondary_findings false' || miss "sf-legacy: nextflow lost the recorded switch"
+rm -f "$PREFERENCE"
+printf 'meta\tcommand\tcd /run && CPSR_SECONDARY_FINDINGS=false ./scripts/run-all.sh sample1 male\n' > "$ST"
+
 # 3. true: as unset
 run_expect 0 sf-on env TOOLS=cpsr CPSR_SECONDARY_FINDINGS=true "${SCRIPTS}/run-all.sh" sample1 male
 if nf_line | grep -q -- '--cpsr_secondary_findings'; then miss "sf-on: nextflow was given --cpsr_secondary_findings: $(nf_line)"; fi
 
-# 4. false, but CPSR does not run: nothing to switch off
+grep -qx true "$PREFERENCE" || miss "sf-on: the opt-in did not override the old command"
+
+# 4. false with CPSR skipped: the report still needs the preference.
 run_expect 0 sf-nocpsr env TOOLS=pharmcat CPSR_SECONDARY_FINDINGS=false "${SCRIPTS}/run-all.sh" sample1 male
 output_has sf-nocpsr '^  17 CPSR +skipped +\(not in TOOLS\)$'
-if nf_line | grep -q -- '--cpsr_secondary_findings'; then miss "sf-nocpsr: nextflow was given --cpsr_secondary_findings without CPSR: $(nf_line)"; fi
+nf_line | grep -q -- ' --cpsr_secondary_findings false' || miss "sf-nocpsr: nextflow lost the opt-out when CPSR was skipped"
 
 # 5. anything else: refused before nextflow
 before=$(nf_calls)

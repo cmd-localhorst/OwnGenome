@@ -23,6 +23,7 @@
 #         locityper/work/                    preproc/ (the sample's read depth,
 #                                            insert size and error profile) and
 #                                            gt/loci/<locus>/res.json.gz
+# LOCITYPER_MEM: container memory limit in GiB (default 24).
 # LOCITYPER_BG_REGION: the background region preproc measures depth on; by
 # default Locityper's own for GRCh38 (chr17:72062001-76562000).
 set -euo pipefail
@@ -33,6 +34,10 @@ GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 . "$(dirname "$0")/lib/common.sh"
 validate_sample "$SAMPLE"
 require_image LOCITYPER_IMAGE
+# shellcheck source=lib/resource-preflight.sh
+. "$(dirname "$0")/lib/resource-preflight.sh"
+LOCITYPER_MEM=${LOCITYPER_MEM:-24}
+check_step_memory "$CONTAINER_ENGINE" Locityper LOCITYPER_MEM "$LOCITYPER_MEM"
 
 S="${GENOME_DIR}/${SAMPLE}"
 BAM="${S}/${ALIGN_DIR:-aligned}/${SAMPLE}_sorted.bam"
@@ -63,11 +68,12 @@ rm -rf "$WORK" "$TABLE" "$LOG"
 mkdir -p "$WORK"
 
 echo "[1/2] Locityper preproc and genotype (${THREADS} threads)..."
-# Locityper's exit code goes to the table, not to this script: a run that
-# stops leaves its loci "not called", with the log beside the table.
+# Locityper's exit code goes to the table: a run that stops leaves its loci
+# "not called", with the log beside the table. A kill (137 or 143) also
+# fails the step, after the table (the end of this script).
 rc=0
 # shellcheck disable=SC2016  # $1 to $7 belong to the inner bash
-run_in --cpus "$THREADS" --memory 16g "$LOCITYPER_IMAGE" bash -c '
+run_in --cpus "$THREADS" --memory "${LOCITYPER_MEM}g" "$LOCITYPER_IMAGE" bash -c '
     { locityper preproc -a "$1" -r "$2" -j "$3/counts.jf" -o "$4/preproc" -@ "$5" ${6:+-b "$6"} \
         && locityper genotype -a "$1" -d "$3/db" -p "$4/preproc" -o "$4/gt" -@ "$5"; } > "$7" 2>&1' \
   _ "$(cpath "$BAM")" "$REF_FASTA_C" "$(cpath "$DATA")" "$(cpath "$WORK")" "$THREADS" \
@@ -83,3 +89,20 @@ run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" --cpus 1 --memory 1g "$LOCITYPER_IMAGE" 
 echo ""
 awk -F'\t' 'NR > 1 {printf "  %-9s %-7s %s %s\n", $1, $3, ($4 == "." ? "" : $4), ($12 == "." ? "" : "(filter " $12 ")")}' "$TABLE"
 echo "Table: ${TABLE}"
+
+# A kill is no result: 137 (as for memory) or 143 ends the step with that
+# code, so you, or a script that runs this one, see it fail. The table above
+# still marks the loci Locityper did not finish. run-all.sh runs step 53 as
+# the Nextflow LOCITYPER task instead, which retries such a kill once with
+# twice the memory.
+case "$rc" in
+  137|143)
+    why="" again="Run step 53 through run-all.sh"
+    if [ "$rc" -eq 137 ]; then
+      why=", most likely out of memory"
+      again="Run this step again with LOCITYPER_MEM above ${LOCITYPER_MEM} (GiB, at most what ${CONTAINER_ENGINE} has), or run step 53 through run-all.sh"
+    fi
+    echo "ERROR: 53-locityper.sh: Locityper was killed (exit ${rc})${why}, so the loci it did not finish read \"not called\". ${again} (TOOLS=...,locityper): its LOCITYPER task retries a kill once with twice the memory, up to --max_memory." >&2
+    exit "$rc"
+    ;;
+esac

@@ -22,7 +22,7 @@ use crate::family::{self, inside, realpath};
 use crate::ops::{self, Asker, Ctx};
 use crate::runs::{self, Run};
 use crate::server::{Req, quote};
-use crate::state::{Live, get, now, obj, s};
+use crate::state::{Live, get, has_act, now, obj, s};
 use crate::static_files as sf;
 use crate::viewer::{self, LIVE_CSP, unquote};
 use indexmap::IndexMap;
@@ -39,8 +39,10 @@ use std::path::{Path, PathBuf};
 pub const RUN_GLOBS: [&str; 3] = ["*_charts.json", "recheck/state.json", "*_search_index.json"];
 
 /// `results.json` of run `name` from its summary, given the files the
-/// run's report links (`None`: any).
-pub type BuildFn = fn(&str, &Value, Option<&BTreeSet<String>>) -> Result<Value, String>;
+/// run's report links (`None`: any) and the run's step states now
+/// (`state.json` `steps`; `None` when not known).
+pub type BuildFn =
+    fn(&str, &Value, Option<&BTreeSet<String>>, Option<&Value>) -> Result<Value, String>;
 
 /// Each person's results: what `og live results` gives the site.
 #[derive(Clone, Copy)]
@@ -90,12 +92,15 @@ pub fn state_hooks(
 pub const STATE_HOOK_NAMES: [&str; 5] = ["charts", "family", "ops", "recheck", "search"];
 
 pub(crate) fn state_hooks_with(live: &Live, d: &Path, ops: impl FnOnce() -> Value) -> Value {
+    let show_secondary = crate::state::secondary_findings_enabled(d);
+    let sidecar =
+        |suffix| crate::search::cached_file_state(d, suffix, &live.sidecars, show_secondary);
     let values: [_; STATE_HOOK_NAMES.len()] = [
-        crate::charts::state(d),
+        sidecar("_charts.json"),
         family_hook(live, d),
         ops(),
         crate::recheck::state(d),
-        crate::search::state(d),
+        sidecar("_search_index.json"),
     ];
     Value::Object(
         STATE_HOOK_NAMES
@@ -408,8 +413,7 @@ pub(crate) fn family_page(live: &Live, name: &str, d: &Path) -> Result<Value, St
             continue;
         }
         candidates.insert(sample.clone(), rd_s);
-        let (bst, events) = live.base_state(r);
-        let v = live.base_json(&bst, events.len());
+        let (bst, _) = live.base_state(r);
         let planned: Vec<_> = bst
             .steps
             .iter()
@@ -420,7 +424,7 @@ pub(crate) fn family_page(live: &Live, name: &str, d: &Path) -> Result<Value, St
             .filter(|x| x.state.as_str() == "done")
             .count();
         let (mut n, mtime) = live.attention(&rd);
-        if live.gated(sample, &rd, &v, Some(&listed)) {
+        if live.gated(sample, &rd, &bst, Some(&listed)) {
             n = None;
         }
         runs_o.insert(
@@ -512,21 +516,49 @@ fn metrics(req: &mut Req<'_>) -> io::Result<()> {
 // --- results ------------------------------------------------------------------------------
 
 /// What `GET /runs/<run>/results.json` sends, built the same way for the
-/// map: the results of the run's summary, or a note while no step is done.
+/// map: the run summary results, a saved cutoff error, or a note while no step is done.
 pub fn results_body(live: &Live, run: &Run, fns: &ResultsFns) -> Result<Value, String> {
     let d = run.folder(&live.root);
     let (st, events) = live.base_state(run);
     let v = live.base_json(&st, events.len());
-    match live.summary(&run.name, &d, &v) {
-        Some(sm) => {
+    results_from(
+        run,
+        fns,
+        live.summary_with_error(&run.name, &d, &st),
+        get(&v, "steps"),
+    )
+}
+
+fn results_from(
+    run: &Run,
+    fns: &ResultsFns,
+    summary: crate::state::SummaryRead,
+    steps: Option<&Value>,
+) -> Result<Value, String> {
+    match summary {
+        Ok(Some(sm)) => {
             let files = if run.dir.is_some() {
                 runs::run_files(&run.name, run.dir.as_deref())
             } else {
                 BTreeSet::new()
             };
-            (fns.build)(&run.name, &sm, Some(&files))
+            (fns.build)(&run.name, &sm, Some(&files), steps)
         }
-        None => Ok(note(&run.name, NO_STEP_NOTE)),
+        Ok(None) => Ok(note(&run.name, NO_STEP_NOTE)),
+        Err(crate::state::SummaryError::Unpublished) => {
+            let mut result = note(&run.name, "No results yet for this run.");
+            if let Value::Object(fields) = &mut result {
+                fields.insert("awaiting_publication".into(), Value::Bool(true));
+            }
+            Ok(result)
+        }
+        Err(crate::state::SummaryError::Cutoff) => Ok(note(
+            &run.name,
+            &format!(
+                "The saved summary could not be read. {}.",
+                og_summary::callability::CUTOFF_ERROR
+            ),
+        )),
     }
 }
 
@@ -539,6 +571,32 @@ fn note(name: &str, text: &str) -> Value {
     ])
 }
 
+pub(crate) fn run_results(
+    live: &Live,
+    run: &Run,
+    summary: crate::state::SummaryRead,
+    steps: Option<&Value>,
+) -> Result<Value, String> {
+    let Some(fns) = live.cfg.results.as_ref() else {
+        return Ok(note(&run.name, NO_RESULTS_NOTE));
+    };
+    let gated_overview = match summary.as_ref() {
+        Ok(Some(sm)) if live.child(&run.name, None) => (fns.overview)(sm).ok(),
+        _ => None,
+    };
+    let mut out = results_from(run, fns, summary, steps)?;
+    if has_act(gated_overview.as_ref())
+        && let Value::Object(o) = &mut out
+    {
+        let attention = gated_overview.as_ref().and_then(|v| get(v, "attention"));
+        o.insert(
+            "saved_attention".into(),
+            attention.cloned().unwrap_or(Value::Null),
+        );
+    }
+    Ok(out)
+}
+
 /// `GET /runs/<run>/results.json`: the person's results page data. A reader
 /// error gives no cards and a note, never a 500.
 fn results(req: &mut Req<'_>, name: &str) -> io::Result<()> {
@@ -547,44 +605,23 @@ fn results(req: &mut Req<'_>, name: &str) -> io::Result<()> {
         req.log("results", name, "-", 404);
         return req.send_body(404, TEXT, "not found\n");
     };
-    let out = match live.cfg.results {
-        None => note(&run.name, NO_RESULTS_NOTE),
-        Some(fns) => {
-            let d = run.folder(&live.root);
-            let (st, events) = live.base_state(&run);
-            let v = live.base_json(&st, events.len());
-            match results_body(live, &run, &fns) {
-                Ok(mut out) => {
-                    // A child whose report the site keeps closed: the
-                    // flagged-card count of summary.json, which the family
-                    // page shows once every result to act on is opened.
-                    if live.summary(&run.name, &d, &v).is_some()
-                        && live.gated(&run.name, &d, &v, None)
-                        && let Value::Object(o) = &mut out
-                    {
-                        o.insert(
-                            "saved_attention".into(),
-                            live.attention(&d).0.unwrap_or(Value::Null),
-                        );
-                    }
-                    out
-                }
-                Err(_) => {
-                    eprintln!("og live serve: results of {} not built", run.name);
-                    note(
-                        &run.name,
-                        "The results could not be read; the report and the Progress tab still work.",
-                    )
-                }
-            }
-        }
-    };
+    let d = run.folder(&live.root);
+    let (st, events) = live.base_state(&run);
+    let v = live.base_json(&st, events.len());
+    let summary = live.summary_with_error(name, &d, &st);
+    let out = run_results(live, &run, summary, get(&v, "steps")).unwrap_or_else(|_| {
+        eprintln!("og live serve: results of {} not built", run.name);
+        note(
+            &run.name,
+            "The results could not be read; the report and the Progress tab still work.",
+        )
+    });
     req.log("results", &run.name, "-", 200);
     req.send_json(&out)
 }
 
 /// `GET /runs/<run>/finding/<id>/`: one finding's page, 404 unless `id` is
-/// a finding of the run's results now; for a child with a result to act on,
+/// a finding of the run's results now, or one of its `aliases`; for a child with a result to act on,
 /// the page for any well-formed id (a 404 would tell a guessed id apart
 /// from a result the child has).
 fn finding(req: &mut Req<'_>, name: &str, id: &str) -> io::Result<()> {
@@ -597,17 +634,22 @@ fn finding(req: &mut Req<'_>, name: &str, id: &str) -> io::Result<()> {
         let d = run.folder(&live.root);
         let (st, events) = live.base_state(run);
         let v = live.base_json(&st, events.len());
-        let found = match live.summary(&run.name, &d, &v) {
-            Some(sm) => (fns.build)(&run.name, &sm, None).map(|b| match get(&b, "findings") {
-                Some(Value::Array(f)) => f.clone(),
-                _ => Vec::new(),
+        let found = match live.summary(&run.name, &d, &st) {
+            Some(sm) => (fns.build)(&run.name, &sm, None, get(&v, "steps")).map(|b| {
+                match get(&b, "findings") {
+                    Some(Value::Array(f)) => f.clone(),
+                    _ => Vec::new(),
+                }
             }),
             None => Ok(Vec::new()),
         };
         match found {
             Ok(found) => {
                 let is = |f: &Value, k: &str, want: &str| matches!(get(f, k), Some(Value::Str(x)) if x == want);
-                ok = found.iter().any(|f| is(f, "id", id))
+                // An id one of its sources gave the finding before (`aliases`)
+                // opens the same page, so a link holds while the run goes on.
+                let alias = |f: &Value| matches!(get(f, "aliases"), Some(Value::Array(a)) if a.iter().any(|x| matches!(x, Value::Str(x) if x == id)));
+                ok = found.iter().any(|f| is(f, "id", id) || alias(f))
                     || (found.iter().any(|f| is(f, "level", "act")) && live.child(&run.name, None));
             }
             Err(e) => eprintln!("og live serve: finding of {} not checked: {e}", run.name),

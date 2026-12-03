@@ -2,6 +2,16 @@
 
 Every failure encountered during pipeline development (Mar 2026), documented so they don't happen again.
 
+## MCP findings and the live journal
+
+Grouping source rows for the live journal before MCP applies its privacy rules
+can change which evidence and IDs a client receives. MCP reads each source row
+with its original ID, applies its privacy rules, then deduplicates the visible rows.
+
+## Setup A/B seed copies
+
+When an installer rewrote a seeded file in place, a hard link carried the write back to the source seed. The second installer then started with the first installer's changes. `tests/setup/ab.sh` now gives each installer its own copy and uses copy-on-write clones when supported.
+
 ## Docker Image Issues
 
 ### AnnotSV: Official image doesn't exist
@@ -113,7 +123,7 @@ macOS is arm64; most Linux servers are amd64. Images built on Mac without `--pla
 Always use `--rm` for analysis containers to avoid accumulating stopped containers. Use `-d` (detached) for long-running jobs.
 
 ### Run containers as the caller, not as root
-Most bioinformatics containers name a non-root user of their own, which may not be able to write to a bind-mounted host folder. The early scripts ran every container with `--user root`, which left root-owned files in the sample folder. The step scripts now start each container through `run_in` (`scripts/lib/common.sh`) as the caller (`--user` with the caller's UID and GID, `HOME=/tmp`), with only the sample folder writable, plus any folder the call names with `--rw` (a shared index, for example). A step whose image cannot run unprivileged passes `--root` at its call, with the reason in a comment. The Nextflow `docker` profile runs each task as the caller too (`-u ${UID}:${GROUPS}`, `HOME=/tmp`). `CPSR`, `CNVPYTOR` and `MITO_VARIANTS` (step 20's shifted-reference pass) run as root, and Nextflow (`docker.fixOwnership`) gives their work files back to the caller; a file they write outside their work directory stays root's.
+Most bioinformatics containers name a non-root user of their own, which may not be able to write to a bind-mounted host folder. The early scripts ran every container with `--user root`, which left root-owned files in the sample folder. The step scripts now start each container through `run_in` (`scripts/lib/common.sh`) as the caller (`--user` with the caller's UID and GID, `HOME=/tmp`), with only the sample folder writable, plus any folder the call names with `--rw` (a shared index, for example). A step whose image cannot run unprivileged passes `--root` at its call, with the reason in a comment. The Nextflow `docker` profile runs each task as the caller too (`-u ${UID}:${GROUPS}`, `HOME=/tmp`). `CNVPYTOR` and `MITO_VARIANTS` (step 20's shifted-reference pass) run as root, and each gives its work files back to the caller when its script ends, also when it fails; Nextflow's `docker.fixOwnership` does it only after a task that succeeds, and only in an image whose `chown` knows GNU's `--from` (BusyBox's does not). A file they write outside their work directory stays root's.
 
 ## CI / Workflow Issues
 
@@ -298,8 +308,12 @@ Most bioinformatics containers name a non-root user of their own, which may not 
 - **Note:** GRIDSS outputs ALL SVs as BND (breakend) notation. Standard DEL/DUP/INV types require post-processing conversion for SURVIVOR merge compatibility.
 
 ### GRIDSS: 32 GB memory requirement
-- **Observed:** GRIDSS assembly-based SV calling needs ~28 GB JVM heap for 30X WGS
-- **Fix:** Container runs with `--memory 32g` and `-Xmx28g` JVM argument. Will fail silently on machines with < 32 GB RAM.
+- **Observed:** A 28 GiB GRIDSS heap inside a 32 GiB container left 4 GiB for everything outside the heap, including BWA and samtools.
+- **Fix:** Run GRIDSS with `--memory 32g` and a 24,320 MiB heap, given as `--jvmheap` and as `JAVA_TOOL_OPTIONS`. The synthetic deletion test returned the same breakend records with a 28 GiB and a 24 GiB heap.
+
+### Java tools: the heap must leave room inside the container limit
+- **Observed:** A Java heap close to its container limit gets the container killed (exit 137): Java uses memory outside its heap (metaspace, thread stacks, buffers), and the file cache of the files it writes counts against the same limit. Picard's liftover failed at 8 GiB in a 10 GiB container and passed at 5 GiB. Without `-Xmx` the heap is whatever Java or the tool's wrapper picks, and several wrappers hard-code one (HaploGrep 3's asks for 10 GiB in a 2 GiB container).
+- **Fix:** Every Java launch gets an explicit heap of at most 75% of its limit less 256 MiB, from one helper per side: `jvm_xmx` in `scripts/lib/jvm-heap.sh` and `jvmXmx` in `modules/local/jvm_heap.nf`. A limit under 1 GiB is refused. A wrapper that hard-codes `-Xmx` gets `_JAVA_OPTIONS`, which Java reads after the command line. The fake docker refuses any JVM launch without a heap within the rule, and `tests/test_jvm_heap.sh` renders every Java process at 1 to 64 GB.
 
 ### GRIDSS: ENCODE blacklist download
 - **Observed:** GRIDSS benefits from an ENCODE blacklist to suppress known artifact regions
@@ -471,7 +485,13 @@ Most bioinformatics containers name a non-root user of their own, which may not 
 ### `maxRetries = 0` still allows one retry
 - **Failed:** to stop pgsc_calc retrying `FORMAT_SCOREFILES` under the same memory cap, the PRS steps first gave it `maxRetries = 0`. The Nextflow CI stand-in for pgsc_calc, which exits 2 on any attempt after the first, showed pgsc_calc retried it anyway.
 - **Why:** Nextflow 26.04.7, and still 26.10.0, reads `maxRetries` as `result ? result as int : 1` (`TaskConfig.getMaxRetries`). Zero is false in Groovy, so `maxRetries = 0` means one retry.
-- **Fix:** the PRS steps set `errorStrategy = 'finish'` on `FORMAT_SCOREFILES`, which never retries. To turn retries off for a process, set its `errorStrategy`, not `maxRetries`.
+- **Fix:** the PRS steps set an `errorStrategy` that never retries on `FORMAT_SCOREFILES`: first `'finish'`, now `'terminate'` (next entry). To turn retries off for a process, set its `errorStrategy`, not `maxRetries`.
+
+### `errorStrategy 'finish'` can leave a nested pgsc_calc running for ever
+- **Failed:** in a run on a test machine, a pgsc_calc task was killed for memory and the `PRS` task never ended. pgsc_calc logged the kill and "Execution cancelled -- Finishing pending tasks before exit". A pending ancestry task finished minutes later, and then pgsc_calc logged nothing more until it was stopped by hand. The outer run waited on `PRS` the whole time.
+- **Why:** with `'finish'`, Nextflow waits for the pending tasks and then for every dataflow operator to end. In pgsc_calc's ancestry branch an operator can stay open after its last task, so the wait never ends. It is a race: it did not happen on every run. With `'terminate'`, Nextflow kills the pending tasks and skips that wait (`Session.await` joins the operators only when the session was not aborted). pgsc_calc's own default is `'finish'` for every exit it does not retry.
+- **Fix:** both PRS entry points give every pgsc_calc task `'terminate'` for a failure it does not retry. A generic `errorStrategy` line in their config covers the tasks that take pgsc_calc's default, and a `withName` line covers `FORMAT_SCOREFILES` and the processes that set `errorStrategy` themselves (`MATCH_VARIANTS` and `PLINK2_SCORE` set `'finish'` at v2.3.0). The e2e case `t3-run-fixes-2-1-prs-kill-ends` kills `FORMAT_SCOREFILES`, then `MATCH_VARIANTS`, for memory while a task is still pending, and checks that `PRS` ends in seconds and is retried.
+- **Trap:** a process directive outranks a generic config line, so a generic `errorStrategy` does not reach a process that sets its own; only a `withName` (or `withLabel`) line does. The first fix gave pgsc_calc only the generic line, and `MATCH_VARIANTS` and `PLINK2_SCORE` kept `'finish'`. The `withName` list is not written by hand: `modules/local/prs/pgsc_error_override.sh` reads it from the pgsc_calc copy the run uses, and `tests/test_pgsc_error_strategy.sh` checks every `errorStrategy` of the pinned release against it, so a pgsc_calc update that adds one is either covered or fails that test.
 
 ### A PRS summary with a `Variants_Used` column comes from the old scoring path
 - **Failed:** before 2026-10-01 step 25 scored with plink2 directly and wrote `<sample>_prs_summary.tsv` with the columns `Condition`, `PGS_ID`, `Score`, `Variants_Used`, `Variants_Total`. `Score` held plink2's `SCORE1_AVG` (an average, not the sum), `Variants_Used` held `NAMED_ALLELE_DOSAGE_SUM` (a dosage sum, not a count of matched variants), and the condition labels came from a hard-coded list that named PGS000738, a vitiligo score, as schizophrenia.
@@ -484,21 +504,25 @@ Most bioinformatics containers name a non-root user of their own, which may not 
 - **Failed:** `admixture -P -B100 sample.bed 6` printed `Bootstrap replicate #0` and died with a segmentation fault, on the 1.3.0 BioContainer, on every input we tried: a planted person, a real one, 235 SNVs and 1,003 SNVs.
 - **Why:** not investigated beyond the crash; 1.3.0 is the only build BioContainers publishes, so a newer ADMIXTURE would need an image built here.
 - **Fix:** step 26b runs its own block bootstrap. `og ancestry-fine sample-bed` writes `run_admixture.sh`, which projects the sample once per level, then for each replicate draws 100 blocks of neighbouring SNVs with replacement (awk, seeded by the replicate number), writes them as a PLINK `.ped` with the matching rows of the frequency file, and projects that. 100 replicates of 1,003 SNVs take about a second in total.
+- **No longer used since 1.0.0:** step 26b runs no ADMIXTURE. `og ancestry-fine project` projects the sample and runs its own bootstrap of 5 cM blocks and reference people; `sample-bed` and `run_admixture.sh` are gone.
 
 ### ADMIXTURE reads a `.ped` the other way round from a `.bed`
 - **Failed:** the same genotypes projected as a `.bed` and as a `.ped` gave different fractions (0.96 against 0.46 for the largest group).
 - **Why:** in PLINK's "12" coding, allele 2 is the `.bim`'s A1 (what plink2 wrote as the ALT allele here), not allele 1. Writing homozygous-ALT as `1 1` mirrors every genotype.
-- **Fix:** `og ancestry-fine sample-bed` (`ped_alleles` in `rust/crates/og-ancestry/src/sample_bed.rs`) maps the `.bed` codes to `2 2`, `1 2` and `1 1`, and `tests/test_ancestry_fine_report.py` checks both encodings of the same three genotypes.
+- **Fix:** `og ancestry-fine sample-bed` (its `ped_alleles`) mapped the `.bed` codes to `2 2`, `1 2` and `1 1`.
+- **No longer used since 1.0.0:** step 26b writes no PLINK file (`.ped` or `.bed`) for the sample. `og ancestry-fine project` reads the genotypes from the VCF.
 
 ### ADMIXTURE stops on a SNV with no genotype, which for one person is every missing site
 - **Failed:** `admixture -P` exited 255 with `detected that all genotypes are missing for a SNP locus`.
 - **Why:** ADMIXTURE refuses a SNV whose genotypes are all missing. With one person in the input, every site where that person has no genotype is such a SNV.
 - **Fix:** the sample's input holds only the SNVs it has a genotype for, and each level's `.P.in` is cut to the same rows, so the frequencies still line up.
+- **No longer used since 1.0.0:** step 26b runs no ADMIXTURE. `og ancestry-fine project` skips a SNV the sample has no genotype for.
 
 ### RFMix dies with a segmentation fault on a short chromosome
 - **Failed:** RFMix 2.03 printed `mm::allocate() ... requesting zero or negative size (0)` at `setup_ref_haplotypes()` and segfaulted on the fixture's slices (0.1 to 2.7 cM each), while the same command on chr6:29.9-33.1 Mb and on chr22:20-35 Mb ran to the end.
 - **Why:** not investigated beyond its message: on those slices `setup_ref_haplotypes()` asks for a buffer of size zero, and the longer ranges do not hit it.
 - **Fix:** the step paints a chromosome only with 100 genotyped SNVs or more spanning 5 cM or more (`og ancestry-fine chroms`, from the panel's genetic map). Every autosome of a whole genome spans more than 40 cM; on a slice panel the step says it painted nothing instead of crashing.
+- **No longer used since 1.0.0:** step 26b paints with `og ancestry-fine paint` and runs no RFMix. The 100-SNV and 5 cM rule stays as a floor of information: below it the painter has too little evidence to tell the groups apart.
 
 ### htslib writes a remote index into the working directory
 - **Failed:** `bcftools view https://.../hgdp1kgp_chr1...bcf` inside the container could not create `hgdp1kgp_chr1....bcf.csi` in its working directory, so it could not read the index and failed.
@@ -646,7 +670,7 @@ Most bioinformatics containers name a non-root user of their own, which may not 
 ### One bad transfer of a large file failed the whole setup
 - **Failed:** `setup.sh --archaic` stopped on a wrong md5 for the 1000 Genomes phase 3 sites VCF (about 1.5 GB) in the e2e case `archaic-ancestry-1`. Other runs on the same day downloaded the same file with the right md5.
 - **Why:** `fetch` tried a download again only when the transfer itself failed. A transfer that finished with the wrong bytes failed its check, and `fetch` deleted it and returned 1 at once, so one bad transfer ended the run.
-- **Fix:** a download that fails its checksum, `gzip -t` or non-empty check is deleted and downloaded again from the start, up to `FETCH_TRIES` tries `FETCH_WAIT` apart, the same budget as a broken transfer. A broken transfer still keeps its `.part` and the next try resumes it. `tests/test_fetch_retry.sh` serves a bad file once and then the right one, and a bad file every time, and checks both against a mutant that returns at the first failed check.
+- **Fix:** a download that fails its checksum, `gzip -t` or non-empty check is deleted and downloaded again from the start, up to `FETCH_TRIES` tries `FETCH_WAIT` apart, the same budget as a broken transfer. A broken transfer still keeps its `.part` and the next try resumes it. The Rust tests of `og setup fetch` (`rust/crates/og-setup/tests/fetch.rs`) cover a server that fails the first tries and a download that fails its checksum.
 
 ## CI flakes (2026-11)
 

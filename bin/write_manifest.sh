@@ -8,9 +8,10 @@
 #   run      written_utc, written_by, git_commit, og_tree_hash (the rust/ tree
 #            the og binary in bin/.og was built from, or "not built"),
 #            pipeline_version (the OwnGenome release: the version in
-#            nextflow.config's manifest block), declared_sex, intervals (the
-#            regions the run called, INTERVALS as run-all.sh passes it to
-#            --intervals; no row for a whole-genome run, nor for step 29's
+#            nextflow.config's manifest block), declared_sex,
+#            model_type (WES for an exome), intervals (the regions the run
+#            called, INTERVALS as run-all.sh passes it to --intervals; no
+#            row for a whole-genome run, nor for step 29's
 #            genome and chip)
 #   version  every NAME=VALUE line of versions.env
 #   image    each *_IMAGE reference and the digest Docker resolved it to
@@ -25,6 +26,8 @@
 #            named in the hla.dat the run used), pgs:<ID> (the header lines of
 #            each PGS scoring file)
 #
+# MODEL_TYPE: WES records the exome model; WGS clears it. If unset, preserve
+# a WES row from the existing manifest when refreshing its other rows.
 # HLA_DAT: the hla.dat the run used (run-all.sh passes it). Without it the
 # script reads the one setup.sh installs (data_file hla_dat), then an older
 # t1k_idx/hlaidx/hla.dat, then the release in the name of the T1K index folder
@@ -82,6 +85,7 @@ if [ ! -r "${PGP_ROOT}/nextflow.config" ]; then
 fi
 [ -z "$release" ] || row run pipeline_version "$release"
 [ -z "$DECLARED_SEX" ] || row run declared_sex "$DECLARED_SEX"
+
 # The regions the run was limited to (INTERVALS, run-all.sh's --intervals), on
 # one line with single spaces, so a tab or newline in the value cannot break
 # the row. og summary collect reads it and marks the genome-wide sections
@@ -231,5 +235,29 @@ for f in "${GENOME_DIR}"/prs_scores/*.txt.gz; do
   row data "pgs:${id}" "${head:-no header lines}"
 done
 
-mv "$TMP" "$OUT"
+# Serialize the short publication step. During image and data lookups,
+# another writer can publish an explicit model. Read it only under the
+# lock so a refresh that finishes later inherits the latest model.
+perl -MFcntl=LOCK_EX,O_RDONLY -e '
+  use strict;
+  use warnings;
+  my ($dir, $out, $tmp, $model) = @ARGV;
+  sysopen my $lock, $dir, O_RDONLY or die "open $dir: $!\n";
+  flock $lock, LOCK_EX or die "lock $dir: $!\n";
+  if ($model eq "" && -e $out) {
+    open my $previous, "<", $out or die "read $out: $!\n";
+    while (<$previous>) {
+      if ($_ eq "run\tmodel_type\tWES\n") {
+        $model = "WES";
+        last;
+      }
+    }
+  }
+  if ($model eq "WES") {
+    open my $manifest, ">>", $tmp or die "open $tmp: $!\n";
+    print {$manifest} "run\tmodel_type\tWES\n" or die "write $tmp: $!\n";
+    close $manifest or die "close $tmp: $!\n";
+  }
+  rename $tmp, $out or die "publish $out: $!\n";
+' "${GENOME_DIR}/${SAMPLE}" "$OUT" "$TMP" "${MODEL_TYPE:-}"
 echo "Run manifest: ${OUT} ($(grep -c '^image' "$OUT" || true) images)"

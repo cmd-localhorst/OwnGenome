@@ -34,6 +34,7 @@ og-render.workspace = true
 og-live.workspace = true
 og-couple.workspace = true
 og-facts.workspace = true
+og-mcp.workspace = true
 
 [features]
 # BAM reading (og-bam, on a statically linked htslib written in C) is on by
@@ -49,6 +50,10 @@ bam = ["dep:og-bam"]
 # glibc); mimalloc keeps the release builds at their live size.
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
+
+[dev-dependencies]
+# tests/mcp_protocol.rs reads og mcp's JSON-RPC frames.
+serde_json = "1"
 
 [lints]
 workspace = true

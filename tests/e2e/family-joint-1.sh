@@ -61,7 +61,7 @@ export GENOME_DIR="$F"
 # --- 2. HG003 and HG004: stream, sample to about 30x, align, call ----------------------------------
 for s in HG003 HG004; do
   mkdir -p "${F}/${s}/fastq" "${F}/stream"
-  curl -fsSL --retry 5 -o "${F}/stream/${s}.bai" "${BAM_URL[$s]}.bai"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${F}/stream/${s}.bai" "${BAM_URL[$s]}.bai"
   for attempt in 1 2 3; do
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
       -v /etc/ssl/certs:/etc/ssl/certs:ro -e CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
@@ -102,8 +102,8 @@ HG001_VCF=https://giab.s3.amazonaws.com/release/NA12878_HG001/NISTv4.2.1/GRCh38/
 AUTO=$(printf '%s\n' "${REGIONS[@]}" | grep -v '^chrX' | paste -sd, -)
 mkdir -p "$(dirname "$SITES")" "${F}/hg001"
 # The whole file (126 MB) and its index, then a local query of the slices
-curl -fsSL --retry 5 -o "${F}/hg001/hg001.vcf.gz" "$HG001_VCF"
-curl -fsSL --retry 5 -o "${F}/hg001/hg001.vcf.gz.tbi" "${HG001_VCF}.tbi"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${F}/hg001/hg001.vcf.gz" "$HG001_VCF"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${F}/hg001/hg001.vcf.gz.tbi" "${HG001_VCF}.tbi"
 bcf view -H -v snps -m2 -M2 -r "$AUTO" hg001/hg001.vcf.gz > "${CASE_TMP}/hg001.vcf" 2> "${CASE_TMP}/hg001.log"
 check_eq "HG001's benchmark SNVs read from GIAB's file" "$?" 0
 cut -f1,2,4,5 "${CASE_TMP}/hg001.vcf" > "${CASE_TMP}/snvs.tsv"
@@ -176,8 +176,9 @@ cat "${CASE_TMP}/seg.log"
 read -r SEG_P SEG_M <<< "${SEGN:-0 0}"
 check_ge "HG002 segments from the father" "${SEG_P:-0}" 5
 check_ge "HG002 segments from the mother" "${SEG_M:-0}" 5
+# shellcheck disable=SC2016  # awk program
 check_eq "no segment from the father on chrX (HG002 is a son)" \
-  "$(awk -F'\t' '$2 == "paternal" && $4 == "chrX"' "$SEG" 2>/dev/null | wc -l | tr -d ' ')" 0
+  "$(awk_count "$SEG" -F'\t' '$2 == "paternal" && $4 == "chrX"')" 0
 sed '1s/^Chr,/Chromosome,/' "$CSV" > "${CASE_TMP}/broken_dnapainter.csv" 2>/dev/null
 seg_parse "$SEG" "${CASE_TMP}/broken_dnapainter.csv" > /dev/null 2>&1
 check "the parse fails on a copy of the CSV with a broken header" test "$?" -ne 0
@@ -273,8 +274,9 @@ SITE=$(bcf query -s HG002,HG003,HG004 -i 'TYPE="snp"' -f '%CHROM\t%POS[\t%GT\t%G
   | awk -F'\t' '$3 == "0/1" && $5 == "0/0" && $7 == "0/1" && $4 >= 30 && $6 >= 30 && $8 >= 30 {print $1 "\t" $2; exit}')
 read -r P_CHR P_POS <<< "${SITE:-none 0}"
 check "a site HG002 inherited from HG004 to plant at (${P_CHR}:${P_POS})" test "$P_POS" -gt 0
+# shellcheck disable=SC2016  # awk program
 check_eq "it is not a de novo candidate of the clean run" \
-  "$(awk -F'\t' -v c="$P_CHR" -v p="$P_POS" '$2 == c && $3 == p' "${NF}/de_novo.tsv" 2>/dev/null | wc -l | tr -d ' ')" 0
+  "$(awk_count "${NF}/de_novo.tsv" -F'\t' -v c="$P_CHR" -v p="$P_POS" '$2 == c && $3 == p')" 0
 mkdir -p "${F}/planted"
 gzip -dc "${F}/HG004/vcf/HG004.g.vcf.gz" | awk -F'\t' -v OFS='\t' -v c="$P_CHR" -v p="$P_POS" '
   !/^#/ && $1 == c && $2 == p { print $1, $2, ".", $4, "<*>", "0", ".", "END=" p, "GT:GQ:MIN_DP:PL", "0/0:50:30:0,90,990"; n++; next }
@@ -295,11 +297,14 @@ check_eq "with both parents homozygous reference" "$(cut -f7,8 <<< "$DN" | cut -
 # the md5 of its text without the lines that hold a date or a command line.
 # An index (.tbi, .csi) is listed by name only: it holds byte offsets into the
 # compressed file, and those move when the dated header compresses to another
-# size, so two runs with the same records give different indexes.
+# size, so two runs with the same records give different indexes. The run's
+# publication files (logs/run_snapshot.json, logs/run_status.tsv) are listed
+# by name only: they hold the run's own id and times.
 norm() {
   ( cd "$1" && find . -type f ! -path './pipeline_info/*' | LC_ALL=C sort | while read -r f; do
       case "$f" in
         *.tbi|*.csi) printf '%s index\n' "$f" ;;
+        */logs/run_snapshot.json|*/logs/run_status.tsv) printf '%s run\n' "$f" ;;
         *) printf '%s %s\n' "$f" "$(gzip -cdf "$f" | grep -avE 'Date=|^##[A-Za-z_]*[Cc]ommand(line)?=|^# The command line' | md5sum | cut -d' ' -f1)" ;;
       esac
     done )
@@ -326,7 +331,7 @@ check "the trio run publishes every file the single-sample run does for HG002, w
 check "no family/ folder without --pedigree" test ! -e "${SINGLE}/out/family"
 # Not a .gz file: norm() reads through gzip -cdf, which drops trailing
 # garbage after a gzip stream, so a line added to one would not show.
-F1=$(awk '$2 != "index" && $1 !~ /\.gz$/ {print $1; exit}' "${SINGLE}/files.txt")
+F1=$(awk '$2 != "index" && $2 != "run" && $1 !~ /\.gz$/ {print $1; exit}' "${SINGLE}/files.txt")
 rm -rf "${CASE_TMP}/single-planted"
 cp -r "${SINGLE}/out" "${CASE_TMP}/single-planted"
 echo "planted" >> "${CASE_TMP}/single-planted/${F1#./}"

@@ -23,9 +23,9 @@
 //! repeats STRchive leaves out, each checked first. `--ranges` writes the
 //! size ranges as a table. `docs/09-str-expansions.md` has the rest.
 //!
-//! The output is what `bin/strchive_convert.py` wrote, byte for byte
-//! (`tests/parity`, tool `str-catalog`). Deliberate differences, all on
-//! input the Python could not take: every input error exits 2 with
+//! The catalog matches the archived `bin/strchive_convert.py` output
+//! (`tests/parity`, tool `str-catalog`). The ranges header names
+//! `og str catalog`. Every input error exits 2 with
 //! `ERROR: ...` and writes nothing, where some (a `null` coordinate, a
 //! locus structure without a repeat, a value of the wrong type) were a
 //! Python traceback and exit 1; a JSON input that is not a list, or a
@@ -739,7 +739,7 @@ pub fn ranges(cat: &[IndexMap<String, Value>], loci: &Value, release: &str) -> R
             .unwrap_or_default()
     };
     let mut s = format!(
-        "# STRchive {release} repeat ranges, one row per ExpansionHunter locus (bin/strchive_convert.py)\n{RANGE_COLUMNS}\n"
+        "# STRchive {release} repeat ranges, one row per ExpansionHunter locus (og str catalog)\n{RANGE_COLUMNS}\n"
     );
     for e in cat {
         let source_id = get(e, "SourceId")?;

@@ -151,12 +151,32 @@ pub struct Summary {
     blank: Value,
 }
 
+/// Older saved summaries used a different label for unread MEI sites.
+fn normalize_mei_sites(mut data: &mut Value) {
+    for key in ["sections", "mei", "data", "sites"] {
+        let Value::Object(fields) = data else {
+            return;
+        };
+        let Some(value) = fields.get_mut(key) else {
+            return;
+        };
+        data = value;
+    }
+    if let Value::Array(sites) = data {
+        sites
+            .iter_mut()
+            .for_each(og_summary::collect::group_c::normalize_mei_site_status);
+    }
+}
+
 impl Summary {
     /// Reads summary.json's text. The top level must be an object holding
     /// `sections`; the frame's other keys are checked where they are read.
     pub fn parse(text: &str) -> Result<Summary, Malformed> {
-        let root = pycompat::json::loads(text).map_err(|e| Malformed(e.to_string()))?;
+        let mut root =
+            og_summary::callability::load_summary(text).map_err(|e| Malformed(e.to_string()))?;
         need(&root, "sections", "summary")?;
+        normalize_mei_sites(&mut root);
         Ok(Summary {
             root,
             empty: Value::Object(IndexMap::new()),

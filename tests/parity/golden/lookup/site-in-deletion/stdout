@@ -1,6 +1,6 @@
 == chr7:502: chr7:502 (GRCh38; from position)
-  genotype: ref/ref (homozygous reference, inside the reference block chr7:501-520)
-  evidence: lowest depth in the block 28, genotype quality 40
+  genotype: this position lies inside the variant called at chr7:500 ACGT>A, genotype ACGT/A (heterozygous)
+  evidence: depth 29, genotype quality 35, QUAL 38
   variant: chr7:500 ACGT>A ACGT/A (heterozygous)
     gene: GENEA
     consequence: inframe_deletion

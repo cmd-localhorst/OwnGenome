@@ -336,15 +336,26 @@ run_in "${BCFTOOLS_IMAGE}" \
 echo ""
 echo "--- Stage 2: Liftover to GRCh38 (Picard LiftoverVcf, chrM kept in place) ---"
 
-run_in --cpus 2 --memory 8g \
-  "${PICARD_IMAGE}" \
-  java -jar /usr/picard/picard.jar LiftoverVcf \
-    I="/genome/${SAMPLE}/raw/${SAMPLE}_hg19_nuclear.vcf.gz" \
-    O="/genome/${SAMPLE}/raw/${SAMPLE}_lifted.vcf.gz" \
-    CHAIN=/genome/liftover/hg19ToHg38.over.chain.gz \
-    R="${REF_FASTA_C}" \
-    REJECT="/genome/${SAMPLE}/raw/${SAMPLE}_liftover_rejected.vcf.gz" \
-    WARN_ON_MISSING_CONTIG=true
+# A 4 GiB Java heap in the 8 GiB container, under the 5.75 GiB
+# scripts/lib/jvm-heap.sh allows there: Picard fills whatever heap it is
+# given, and the container's limit also counts the page cache. A 4 GiB heap
+# was measured with byte-identical output. Spill Picard's sort buffer after
+# 50,000 records.
+(
+  liftover_tmp=$(mktemp -d "${RAW_DIR}/.liftover.XXXXXX")
+  trap 'rm -rf "$liftover_tmp"' EXIT
+  run_in --cpus 2 --memory 8g \
+    "${PICARD_IMAGE}" \
+    java -Xmx4g -XX:+ExitOnOutOfMemoryError -jar /usr/picard/picard.jar LiftoverVcf \
+      I="/genome/${SAMPLE}/raw/${SAMPLE}_hg19_nuclear.vcf.gz" \
+      O="/genome/${SAMPLE}/raw/${SAMPLE}_lifted.vcf.gz" \
+      CHAIN=/genome/liftover/hg19ToHg38.over.chain.gz \
+      R="${REF_FASTA_C}" \
+      REJECT="/genome/${SAMPLE}/raw/${SAMPLE}_liftover_rejected.vcf.gz" \
+      WARN_ON_MISSING_CONTIG=true \
+      MAX_RECORDS_IN_RAM=50000 \
+      TMP_DIR="$(cpath "$liftover_tmp")"
+)
 
 # The lifted records and chrM in one file, sorted in the GRCh38 contig order.
 run_in --cpus 2 --memory 2g "${BCFTOOLS_IMAGE}" \

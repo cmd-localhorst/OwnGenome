@@ -1,0 +1,240 @@
+{
+  "base": "106cd6c65325639d2fdfd6c656e32247a4c00ea0",
+  "cases": [
+    [
+      "shell/01-parameter-hash.sh",
+      1,
+      0,
+      "result=\"$(printf '%s' ${tag:-word #fragment}; python3 -V)\"\nprintf '%s\\n' \"$result\"\n"
+    ],
+    [
+      "shell/02-parameter-hash-image.sh",
+      1,
+      0,
+      "result=\"$(docker run -i --env LABEL=${name:-task#suffix} python:3 </dev/null)\"\nprintf '%s\\n' \"$result\"\n"
+    ],
+    [
+      "shell/03-docker-twice.sh",
+      1,
+      0,
+      "docker run --interactive --rm python:3.14 </dev/null; docker run -it --rm pypy:3 </dev/null\n"
+    ],
+    [
+      "shell/04-docker-redirect-parameter.sh",
+      1,
+      0,
+      "docker run --rm --interactive --env \"MODE=${MODE:-fit;score}\" 0<input.txt 2>errors.txt python:3.14\n"
+    ],
+    [
+      "shell/05-runtime-array.sh",
+      1,
+      0,
+      "interpreter=(/opt/local/bin/pypy3.11 -B -V)\n\"${interpreter[@]}\"\n"
+    ],
+    [
+      "shell/06-case-pipeline.sh",
+      1,
+      0,
+      "case \"$1\" in\n  demo|dev) command -p /usr/bin/python3 -B -V | sed -n '1p' ;;\nesac\n"
+    ],
+    [
+      "shell/07-heredoc-stdin.sh",
+      1,
+      0,
+      "env -S 'python3 -I' - <<'SCRIPT'\nprint(4)\nSCRIPT\n"
+    ],
+    [
+      "shell/08-pypy-image-process-sub.sh",
+      1,
+      0,
+      "cat <(docker run --rm -i pypy:3 < demo.txt) > sample.out\n"
+    ],
+    [
+      "shell/09-nested-param-hash.sh",
+      1,
+      0,
+      "out=\"$(printf '%s' ${label:-${fallback:-one #fragment}}; command pypy3 -V)\"\nprintf '%s\\n' \"$out\"\n"
+    ],
+    [
+      "shell/10-ansi-c-control-char.sh",
+      1,
+      0,
+      "bash -c $'printf \"%s\\\\n\" ready\\ncommand /opt/bin/python3.14 -V'\n"
+    ],
+    [
+      "shell/11-comment-substitution-control.sh",
+      0,
+      0,
+      "printf '%s\\n' ready # example only: $(python3 -V)\n"
+    ],
+    [
+      "shell/12-comment-image-control.sh",
+      0,
+      0,
+      "true # example only: $(docker run -i pypy:3 </dev/null)\n"
+    ],
+    [
+      "shell/13-double-quote-param.sh",
+      0,
+      0,
+      "out=\"$(printf '%s' \"${label:-some #literal}\"; exec python3 -V)\"\nprintf '%s\\n' \"$out\"\n"
+    ],
+    [
+      "shell/14-empty-program-expansion.sh",
+      0,
+      0,
+      "docker run --rm -i python:3.14 ${PY_ARGS:-} </dev/null\n"
+    ],
+    [
+      "shell/15-two-heredocs.sh",
+      1,
+      0,
+      "cat <<'NOTE' | docker run --rm -i python:3 <<'SOURCE'\nthis is data\nNOTE\nprint(8)\nSOURCE\n"
+    ],
+    [
+      "shell/16-actual-comment-control.sh",
+      0,
+      0,
+      "printf '%s' 'ready' # ordinary example: python3 -V\n"
+    ],
+    [
+      "shell/17-parameter-hash-only-image.sh",
+      1,
+      0,
+      "result=\"$(docker run --rm -i --env LABEL=${label:-#literal} python:3 </dev/null)\"\nprintf '%s\\n' \"$result\"\n"
+    ],
+    [
+      "shell/18-quoted-comment-control.sh",
+      1,
+      0,
+      "message=\"$(printf '%s' ok # demonstration: ${unused} python3 -V\n)\"\nprintf '%s' \"$message\"\n"
+    ],
+    [
+      "rust/01-env-path.rs",
+      1,
+      0,
+      "fn main() { std::process::Command::new(\"/usr/bin/env\").args([\"-S\", \"python3 -B\", \"-V\"]).status().unwrap(); }\n"
+    ],
+    [
+      "rust/02-hex-interpreter.rs",
+      1,
+      0,
+      "fn main() { std::process::Command::new(\"\\x70ython\\x33.14\").arg(\"-V\").status().unwrap(); }\n"
+    ],
+    [
+      "rust/03-char-and-lifetime.rs",
+      1,
+      0,
+      "fn run<'a>(_: &'a char) { std::process::Command::new(\"pypy3.10\").arg(\"-V\").status().unwrap(); }\nfn main() { run(&'\\''); }\n"
+    ],
+    [
+      "rust/04-decoded-script-newline.rs",
+      1,
+      0,
+      "fn main() { std::process::Command::new(\"sh\").args([\"-c\", \"echo ready\\nPATH=/opt/tools/bin:$PATH python3 -V\"]).status().unwrap(); }\n"
+    ],
+    [
+      "rust/05-comments-and-two-programs.rs",
+      2,
+      0,
+      "fn main() { let _ = std::process::Command::new(/* first */ \"python3.11\").arg(\"-V\").status(); let _ = std::process::Command::new(/* next */ r###\"pypy3.10\"###).arg(\"-V\").status(); }\n"
+    ],
+    [
+      "rust/06-shell-hash.rs",
+      1,
+      0,
+      "fn main() { std::process::Command::new(\"bash\").args([\"-c\", r#\"echo \"$(printf '%s' ${note:-value #data}; python3 -V)\"\"#]).status().unwrap(); }\n"
+    ],
+    [
+      "rust/07-comment-control.rs",
+      0,
+      0,
+      "fn main() { let msg = r#\"echo ready # illustrative only: $(pypy3 -V)\"#; assert!(!msg.is_empty()); }\n"
+    ],
+    [
+      "rust/08-overlapping-oracle.rs",
+      2,
+      0,
+      "fn main() { std::process::Command::new(\"/tmp/OG_PYTHON/pypy3\").arg(\"-V\").status().unwrap(); }\n"
+    ],
+    [
+      "nextflow/01-process-image.nf",
+      1,
+      0,
+      "nextflow.enable.dsl=2\nprocess VERSION {\n  output:\n  stdout\n  script:\n  '''\n  podman run --rm -i --env MODE=check pypy:3 < demo.txt\n  '''\n}\nworkflow { VERSION() }\n"
+    ],
+    [
+      "nextflow/02-groovy-process-list.nf",
+      1,
+      0,
+      "nextflow.enable.dsl=2\nworkflow {\n  def p = ['/usr/bin/env', 'python3.11', '-V'].execute()\n  println p.text\n}\n"
+    ],
+    [
+      "nextflow/03-stub-process.nf",
+      1,
+      0,
+      "nextflow.enable.dsl=2\nprocess VERSION {\n  output:\n  stdout\n  script:\n  '''echo ready'''\n  stub:\n  '''\n  exec /opt/py/bin/pypy3.10 -V\n  '''\n}\nworkflow { VERSION() }\n"
+    ],
+    [
+      "nextflow/04-execution-config.config",
+      1,
+      0,
+      "env {\n  BUILD_PY = 'python3.14'\n}\nprocess.beforeScript = 'command \"$BUILD_PY\" -V'\n"
+    ],
+    [
+      "nextflow/05-groovy-comment-control.nf",
+      0,
+      0,
+      "nextflow.enable.dsl=2\nworkflow {\n  println 'ok' // illustrative only: python3 -V\n}\n"
+    ],
+    [
+      ".github/workflows/01-env-shell.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: env -C /tmp /opt/tool/bin/pypy3 -V\n"
+    ],
+    [
+      ".github/workflows/02-python-container.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |-\n          docker run --rm -i --env PIP_DISABLE_PIP_VERSION_CHECK=1 python:3.14 <<'SCRIPT'\n          print(4)\n          SCRIPT\n"
+    ],
+    [
+      ".github/workflows/03-composite-uv.yml",
+      2,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: astral-sh/setup-uv@v6\n      - run: uv run --isolated --script probe.txt\n"
+    ],
+    [
+      ".github/workflows/04-inline-literal.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'timeout 5 python3 -I -V'\n"
+    ],
+    [
+      ".github/workflows/05-shell-hash.yml",
+      1,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: bash\n        run: |\n          echo \"$(printf '%s' ${tag:-word #fragment}; python3 -V)\"\n"
+    ],
+    [
+      ".github/workflows/06-label-only-control.yml",
+      0,
+      0,
+      "on: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - name: python3 -V alternative example\n        run: printf '%s\\n' done\n"
+    ],
+    [
+      ".github/actions/version/action.yml",
+      1,
+      0,
+      "name: Version\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: |+\n        command -p python3.10 -I -V\n"
+    ],
+    [
+      "nextflow/06-launcher.groovy",
+      1,
+      0,
+      "def process = new ProcessBuilder(['/usr/bin/env', 'pypy3', '-V']).start()\nassert process.waitFor() == 0\n"
+    ]
+  ],
+  "mark_borrow": "python3 -V; printf \"%s\\n\" /tool/pre\n"
+}

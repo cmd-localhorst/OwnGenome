@@ -1,15 +1,11 @@
 //! The live run page served by `og live serve`, in a headless Chrome
-//! (og-browser; skipped without Chrome, except in CI): the step map, a box
-//! that repaints after a stored message, a stream refused with 503 and
-//! opened again, a box's detail with its tasks and its report anchors, and
-//! no policy violation.
+//! (og-browser; skipped without Chrome, except in CI): the step map, a
+//! snapshot reload after a stored message, report anchors and the site's policy.
 
 #[path = "port_live_server_util.rs"]
 mod util;
 
 use og_browser::{Browser, Value, chrome_or_skip};
-use std::sync::atomic::Ordering;
-use std::thread;
 use std::time::Duration;
 use util::*;
 
@@ -27,7 +23,7 @@ fn box_state(b: &mut Browser, step: &str) -> String {
 }
 
 #[test]
-fn the_run_page_draws_the_steps_and_follows_the_stream() {
+fn the_run_page_draws_steps_from_a_fresh_document() {
     let Some(chrome) = chrome_or_skip("load the live run page") else {
         return;
     };
@@ -69,7 +65,8 @@ fn the_run_page_draws_the_steps_and_follows_the_stream() {
     assert!(n.parse::<usize>().is_ok_and(|n| n >= 4), "boxes: {n}");
     assert_eq!(box_state(&mut b, "06"), "done");
 
-    // A stored message repaints its box.
+    // A stored message produces a new document.
+    b.eval("window.previousDocument = true").unwrap();
     assert_eq!(box_state(&mut b, "07"), "waiting");
     store(
         &w,
@@ -85,42 +82,9 @@ fn the_run_page_draws_the_steps_and_follows_the_stream() {
     );
     assert_eq!(text(after), "running", "07 did not repaint");
 
-    // Every stream slot taken: the stream answers 503, and the page opens it
-    // again once a slot is free.
-    let live = srv.live();
-    let keep = live.max_streams.swap(0, Ordering::SeqCst);
-    b.go(&format!("{base}/runs/{RUN}/")).unwrap();
-    let refused = wait(
-        &mut b,
-        "document.documentElement.dataset.pgpStatus === 'offline' || \
-         (document.documentElement.dataset.pgpStreams === '1' && \
-          document.documentElement.dataset.pgpStatus === 'ready' && window.PGP.state && 'loaded')",
-        10,
-    );
-    thread::sleep(Duration::from_secs(1));
-    live.max_streams.store(keep, Ordering::SeqCst);
-    let reopened = wait(
-        &mut b,
-        "Number(document.documentElement.dataset.pgpStreams) >= 2 && 'reopened'",
-        15,
-    );
-    let n0 = text(b.eval("window.PGP.state.events").ok());
-    thread::sleep(Duration::from_secs(1));
-    store(
-        &w,
-        RUN,
-        &[
-            r#"{"event": "pgp_step", "step": "07", "state": "ok", "utcTime": "2026-01-02T10:07:30Z"}"#,
-        ],
-    );
-    let n1 = wait(
-        &mut b,
-        &format!("window.PGP.state && window.PGP.state.events > {n0} && window.PGP.state.events"),
-        10,
-    );
-    assert!(
-        refused.is_some() && text(reopened.clone()) == "reopened" && n1.is_some(),
-        "{refused:?} {reopened:?} {n0} {n1:?}"
+    assert_eq!(
+        b.eval("typeof window.previousDocument").unwrap(),
+        Value::Str("undefined".into())
     );
 
     // A box's detail: its tasks, and a link to each section's report anchor.
@@ -149,4 +113,116 @@ fn the_run_page_draws_the_steps_and_follows_the_stream() {
     assert_eq!(blocked, "", "the policy blocked what the page needed");
     let errors = b.page_errors();
     assert!(errors.is_empty(), "page errors: {errors:?}");
+}
+
+/// What the hook below keeps of the page: the person plugin as person.js
+/// registers it, and the last state it was given.
+const KEEP_PERSON: &str = "(function () {
+  var real;
+  Object.defineProperty(window, 'PGP', { configurable: true, get: function () { return real; }, set: function (v) {
+    var reg = v.register;
+    v.register = function (p) {
+      if (p && p.name === 'person') {
+        window.__person = p;
+        var on = p.onState;
+        p.onState = function (s) { window.__state = s; return on.apply(this, arguments); };
+      }
+      return reg.apply(this, arguments);
+    };
+    real = v;
+  } });
+}());";
+
+#[test]
+fn the_report_reads_a_state_without_a_step_list_and_an_older_finding_link() {
+    let Some(chrome) = chrome_or_skip("load the live report and a finding page") else {
+        return;
+    };
+    let w = Work::new("browser-report");
+    make_root(&w);
+    write(
+        &w.root().join(RUN).join("summary.json"),
+        r#"{"databases": {}, "sections": {
+          "clinical": {"state": "ok", "step": "23", "data": {"variants": 1, "acmg_sf": {
+            "version": "ACMG SF v3.3", "genes_on_list": 84, "high_impact_checked": false,
+            "high_impact": [], "clinvar_hits": [{"gene": "BRCA1", "variant": "chr17:43057100 C>T",
+              "genotype": "het", "significance": "Pathogenic", "stars": 3, "low_confidence": false,
+              "rule": "All P and LP"}]}}},
+          "cpsr": {"state": "ok", "step": "17", "data": {"plp": [{"gene": "BRCA1",
+            "variant": "17:43057100 C>T", "final": "Pathogenic", "clinvar": "Pathogenic",
+            "low_confidence": false}]}}}}"#,
+    );
+    let ev = fixture_events();
+    store(&w, RUN, &ev.iter().map(String::as_str).collect::<Vec<_>>());
+    store(
+        &w,
+        RUN,
+        &[
+            r#"{"event": "process_completed", "utcTime": "2026-01-02T10:06:30Z", "trace": {"task_id": 9, "name": "CLINICAL:CLINVAR_SCREEN (DEMO-001)", "process": "CLINICAL:CLINVAR_SCREEN", "tag": "DEMO-001", "status": "COMPLETED", "exit": 0, "start": 1767348360000, "complete": 1767348390000}}"#,
+            r#"{"event": "process_completed", "utcTime": "2026-01-02T10:17:30Z", "trace": {"task_id": 31, "name": "CLINICAL:CPSR (DEMO-001)", "process": "CLINICAL:CPSR", "tag": "DEMO-001", "status": "COMPLETED", "exit": 0, "start": 1767348960000, "complete": 1767349050000}}"#,
+            r#"{"event": "process_completed", "utcTime": "2026-01-02T10:19:00Z", "trace": {"task_id": 32, "name": "CLINICAL:CLINICAL_FILTER (DEMO-001)", "process": "CLINICAL:CLINICAL_FILTER", "tag": "DEMO-001", "status": "COMPLETED", "exit": 0, "start": 1767349080000, "complete": 1767349140000}}"#,
+        ],
+    );
+    let mut c = config(&w);
+    c.results = Some(og_live::results::FNS);
+    let srv = start(c);
+    let base = format!("http://127.0.0.1:{}", srv.port());
+    let mut b = Browser::launch(&chrome, &w.dir.join("chrome")).unwrap();
+    let wait = |b: &mut Browser, expr: &str, secs: u64| b.wait(expr, Duration::from_secs(secs));
+    let hook = format!(r#"{{"source": {}}}"#, og_browser::js_str(KEEP_PERSON));
+    b.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        pycompat::json::loads(&hook).unwrap(),
+    )
+    .unwrap();
+
+    // 1. A state whose steps is an object, not a list, draws as one with
+    // no steps: no exception.
+    b.go(&format!("{base}/runs/{RUN}/")).unwrap();
+    let ready = wait(
+        &mut b,
+        "document.documentElement.dataset.pgpStatus === 'ready' && window.__person && window.__state && 'ready'",
+        30,
+    );
+    assert_eq!(text(ready), "ready", "the report page did not load");
+    let got = text(
+        b.eval(
+            "(function () { try { window.__person.onState(Object.assign({}, window.__state, \
+             { steps: { '06': { step: '06', state: 'done' } } })); return 'drawn'; } \
+             catch (e) { return 'threw: ' + e.message; } }())",
+        )
+        .ok(),
+    );
+    assert_eq!(got, "drawn");
+    std::thread::sleep(Duration::from_secs(1));
+    let errors = b.page_errors();
+    assert!(errors.is_empty(), "{errors:?}");
+
+    // 2. The CPSR finding's link from while step 23 waited opens the finding
+    // once step 23 is done and the SF card presents it.
+    b.go(&format!(
+        "{base}/runs/{RUN}/finding/cpsr-brca1-17-43057100-c-t/"
+    ))
+    .unwrap();
+    let back = text(wait(
+        &mut b,
+        "document.documentElement.dataset.pgpStatus === 'ready' && \
+         (document.querySelector('a.back') || {}).getAttribute && document.querySelector('a.back').getAttribute('href')",
+        30,
+    ));
+    assert!(
+        back.ends_with("#f/variant-17-43057100-c-t"),
+        "{back} {}",
+        text(
+            b.eval("document.querySelector('main') && document.querySelector('main').textContent")
+                .ok()
+        )
+    );
+    let main = text(b.eval("document.querySelector('main').textContent").ok());
+    assert!(
+        !main.contains("not in the results of this run now"),
+        "{main}"
+    );
+    let errors = b.page_errors();
+    assert!(errors.is_empty(), "{errors:?}");
 }

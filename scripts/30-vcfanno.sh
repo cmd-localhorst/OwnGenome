@@ -144,25 +144,8 @@ else
   echo "  Skipping: SpliceAI indels (not found at ${SPLICEAI_INDEL})"
 fi
 
-# Check REVEL. vcfanno reads the last '#' line of a table as its header and
-# matches alleles at the columns named ref and alt there. The data columns are
-# chr, pos, ref, alt, REVEL, so a header copied from the original
-# 9-column REVEL file (ref and alt as columns 4 and 5) makes every allele
-# comparison miss and the REVEL tier vanish without an error. Stop instead.
 if [ -f "$REVEL" ] && [ -f "${REVEL}.tbi" ]; then
-  REVEL_HEADER=$({ gzip -dc "$REVEL" 2>/dev/null || true; } | awk '/^#/ {h = $0; next} {exit} END {print h}')
-  if [ -n "$REVEL_HEADER" ]; then
-    if ! printf '%s\n' "$REVEL_HEADER" | awk -F'\t' '{r = tolower($3); a = tolower($4); exit !((r == "ref" || r == "reference") && (a == "alt" || a == "alternate") && tolower($5) ~ /revel/)}'; then
-      echo "ERROR: ${REVEL} has the header line" >&2
-      echo "  ${REVEL_HEADER}" >&2
-      echo "  but its data columns must be chr, pos, ref, alt, REVEL and the header must name them so" >&2
-      echo "  (vcfanno matches alleles at the columns the header calls ref and alt)." >&2
-      echo "  Rebuild the table as docs/00-reference-setup.md (REVEL v1.3) shows: header '#chr<TAB>pos<TAB>ref<TAB>alt<TAB>REVEL'." >&2
-      exit 1
-    fi
-  else
-    echo "  NOTICE: ${REVEL} has no '#' header line; vcfanno will match REVEL rows by position only, not by allele."
-  fi
+  "${PGP_ROOT}/bin/check_revel_header.sh" "$REVEL"
   CHR_TRACKS+=("revel")
   APPLIED_NAMES+=("REVEL")
   echo "  Found: REVEL"

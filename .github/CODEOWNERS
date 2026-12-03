@@ -8,3 +8,5 @@ scripts/run-all.sh  @GeiserX
 scripts/validate-setup.sh @GeiserX
 .coderabbit.yaml    @GeiserX
 assets/output_contract.tsv @GeiserX
+rust/crates/og-setup/ @GeiserX
+assets/data-sources.tsv @GeiserX

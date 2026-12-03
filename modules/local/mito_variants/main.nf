@@ -30,6 +30,8 @@
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
+include { jvmXmx } from '../jvm_heap'
+
 process MITO_VARIANTS {
     tag "$meta.id"
     label 'process_medium'
@@ -39,7 +41,8 @@ process MITO_VARIANTS {
     // "invalid null input: name"; HADOOP_USER_NAME and SPARK_USER do not
     // help). Step 20 runs that container as root too. A later --user wins.
     // docker.fixOwnership gives the work directory back only after a task
-    // that succeeds, so the script gives it back itself on any exit (below).
+    // that succeeds, so the script gives it back itself on any exit (below),
+    // to the directory's owner, also with docker.fixOwnership = false.
     // A process's containerOptions replaces the run's process.containerOptions
     // (the docker profile's '--network none', or any extra option of yours),
     // so '--network none' is repeated here unless the run's docker.runOptions
@@ -77,10 +80,15 @@ process MITO_VARIANTS {
         error "MITO_VARIANTS got no mosdepth output for '${meta.id}' although mosdepth is in --tools: the NuMT filter would run at depth 0"
     }
     def depth_files = mosdepth_summary ? "${mosdepth_summary} ${mosdepth_dist}" : ''
+    // Every GATK JVM of the task gets the heap jvm_heap.nf allows in its memory.
+    def xmx = jvmXmx(task.memory)
     """
     # Root under Docker (above): give every file back on any exit, also when
-    # the task fails. NXF_OWNER is set under docker.fixOwnership.
-    trap '[ -z "\${NXF_OWNER:-}" ] || chown -R "\${NXF_OWNER}" . 2>/dev/null || true' EXIT
+    # the task fails, to the owner of the work directory, who made it (you),
+    # whatever docker.fixOwnership says.
+    OWNER=\$(stat -c %u:%g .)
+    trap 'chown -R "\$OWNER" . 2>/dev/null || true' EXIT
+    export JAVA_TOOL_OPTIONS="${xmx}"
 
     # Step 1: Extract chrM reads
     gatk PrintReads \\
@@ -102,13 +110,13 @@ process MITO_VARIANTS {
     # with the linear ones outside it. A failure leaves the linear calls alone.
     shifted_pass() {
         rm -rf shifted && mkdir shifted || return 1
-        # Under Docker the task runs as root (above), and NXF_OWNER names
-        # you: shifted/ is yours from the start and the large files go to the
+        # Under Docker the task runs as root (above), and OWNER names you:
+        # shifted/ is yours from the start and the large files go to the
         # container's own /tmp, so a task killed outright (no EXIT trap)
         # leaves in shifted/ only plain files, which you can remove.
         # Elsewhere the task runs as you, and they stay in shifted/.
-        if [ -n "\${NXF_OWNER:-}" ]; then
-            chown "\${NXF_OWNER}" shifted || return 1
+        if [ "\$(id -u)" = 0 ]; then
+            chown "\$OWNER" shifted || return 1
             T=\$(mktemp -d) || return 1
         else
             T=shifted/tmp && mkdir "\$T" || return 1
@@ -139,7 +147,7 @@ process MITO_VARIANTS {
             echo "the chrM reads are not paired (under 90% kept): the rotated pass needs read pairs" >&2
             return 1
         fi
-        gatk --java-options -Xmx4g BwaSpark -I "\$T/paired.sam" -R shifted/chrM_shifted.fasta \\
+        gatk BwaSpark -I "\$T/paired.sam" -R shifted/chrM_shifted.fasta \\
             --bwa-mem-index-image shifted/chrM_shifted.img --spark-master "local[${task.cpus}]" \\
             -O "\$T/aligned.bam" || return 1
         gatk SortSam -I "\$T/aligned.bam" -O "\$T/sorted.bam" --SORT_ORDER coordinate \\
@@ -324,8 +332,9 @@ process MITO_DELETIONS {
     # report then says the deletions were not looked for.
     # A failed run can leave a partial CSV, so it is not read.
     CSV=
-    if python3 "\$EK" -in eklipse_input.tsv -ref "\$(dirname "\$EK")/data/NC_012920.1.gb" \\
-        -out eklipse_out -tmp eklipse_tmp -thread ${task.cpus}; then
+    ref="\$(dirname "\$EK")/data/NC_012920.1.gb"
+    if python3 "\$EK" -in eklipse_input.tsv -ref "\$ref" -out eklipse_out -tmp eklipse_tmp -thread ${task.cpus}
+    then
         CSV=\$(find eklipse_out -name eKLIPse_deletions.csv | head -n 1)
     else
         echo "WARNING: eKLIPse failed: no deletion table" >&2

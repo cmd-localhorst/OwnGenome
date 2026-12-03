@@ -7,9 +7,8 @@
 # e2e case), so the row checks that it read depth.
 set -e
 : "${CYRIUS_VERSION:?versions.env sets it}"
-pip install --no-cache-dir --disable-pip-version-check -q --require-hashes --no-deps \
-  --only-binary :all: --target /out/cyrius -r /in/cyrius-constraints.txt
-# The version pip installed, from the wheel's own metadata.
+pip install --no-cache-dir --disable-pip-version-check -q --require-hashes --no-deps --only-binary :all: --target /out/cyrius -r /in/cyrius-constraints.txt
+# The installed version, from the wheel's own metadata.
 printf 'cyrius %s\n' "$(sed -n 's/^Version: //p' /out/cyrius/cyrius-*.dist-info/METADATA)" > installed.txt
 cat installed.txt
 echo /in/HG002_cyrius.bam > manifest.txt

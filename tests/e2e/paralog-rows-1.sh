@@ -21,7 +21,7 @@
 . "$(dirname "$0")/lib.sh"
 
 echo "+ scripts/setup.sh --parascopy-data"
-"${REPO}/scripts/setup.sh" --parascopy-data "$GENOME_DIR"
+"${REPO}/bin/og" setup install --parascopy-data "$GENOME_DIR"
 LOCI_ALL="${REPO}/assets/paralog_loci.tsv"
 
 # --- the stand-in reference (as paralog-catalog-1-gba) ----------------------------

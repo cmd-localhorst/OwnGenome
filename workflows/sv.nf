@@ -108,6 +108,7 @@ workflow SV {
     // with the Delly and CNVpytor calls of the same sample when those ran
     // ([] otherwise)
     //
+    ch_annotsv_raw     = Channel.empty()
     ch_annotsv_tsv     = Channel.empty()
     ch_annotsv_checked = Channel.empty()   // [meta, <id>_sv_class4_5_checked.tsv]
     if (params.tools && params.tools.split(',').collect{it.trim()}.contains('annotsv') && !params.tools.split(',').collect{it.trim()}.contains('duphold')) {
@@ -122,6 +123,7 @@ workflow SV {
         ANNOTSV(ch_annotsv_input, ch_annotsv_annotations,
                 Channel.value(file("${projectDir}/assets/par_grch38.bed", checkIfExists: true)),
                 Channel.value(file("${projectDir}/assets/sv_rule_regions.tsv", checkIfExists: true)))
+        ch_annotsv_raw     = ANNOTSV.out.input_vcf
         ch_annotsv_tsv     = ANNOTSV.out.annotated_tsv
         ch_annotsv_checked = ANNOTSV.out.class4_5_checked
         ch_versions    = ch_versions.mix(ANNOTSV.out.versions)
@@ -158,6 +160,7 @@ workflow SV {
     cnvpytor_calls   = ch_cnvpytor_calls
     cnvpytor_vcf     = ch_cnvpytor_vcf     // [meta, <id>_cnvs.vcf.gz]
     duphold_vcf      = ch_duphold_vcf
+    annotsv_input    = ch_annotsv_raw
     annotsv_tsv      = ch_annotsv_tsv
     annotsv_class4_5 = ch_annotsv_checked   // [meta, <id>_sv_class4_5_checked.tsv]
     merged_sv        = ch_merged_sv

@@ -114,6 +114,102 @@ fn csv_error(e: pycompat::csv::Error) -> ReadError {
     }
 }
 
+/// A clinical evidence reader decodes each record before selecting the
+/// records it needs. A decoding error retains the other records and marks
+/// the source incomplete automatically.
+#[derive(Default)]
+pub(super) struct EvidenceRows {
+    rejected: usize,
+    first_error: Option<String>,
+}
+
+impl EvidenceRows {
+    pub(super) fn row<T, E: Into<String>>(&mut self, decoded: Result<T, E>) -> Option<T> {
+        match decoded {
+            Ok(value) => Some(value),
+            Err(reason) => {
+                self.rejected += 1;
+                self.first_error.get_or_insert_with(|| reason.into());
+                None
+            }
+        }
+    }
+
+    pub(super) fn collect<I: IntoIterator, T, E: Into<String>>(
+        &mut self,
+        input: I,
+        decode: impl FnMut(I::Item) -> Result<T, E>,
+    ) -> Vec<T> {
+        input
+            .into_iter()
+            .map(decode)
+            .filter_map(|row| self.row(row))
+            .collect()
+    }
+
+    /// Decode each data line before applying any source-specific selection.
+    pub(super) fn lines(
+        &mut self,
+        path: &str,
+        mut decode: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let lines = og_io::Lines::new(
+            og_io::open(path).map_err(|e| os_error(&e, path))?,
+            og_io::Utf8::Strict,
+        );
+        for line in lines {
+            self.row(decode(&line.map_err(|e| gz_text(&e))?));
+        }
+        Ok(())
+    }
+
+    pub(super) fn table<T>(
+        &mut self,
+        path: &str,
+        required: &[&str],
+        mut decode: impl FnMut(DictRow) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
+        let header = columns(path).map_err(|e| e.text())?;
+        if required.iter().any(|k| !header.iter().any(|h| h == k)) {
+            return Err(format!("required columns: {}", required.join(", ")));
+        }
+        let data = rows(path).map_err(|e| e.text())?;
+        Ok(self.collect(data, |row| {
+            if row.cells().len() != header.len() {
+                return Err("a table row has the wrong number of fields".into());
+            }
+            decode(row)
+        }))
+    }
+
+    pub(super) fn diagnostic(&self) -> Option<String> {
+        self.first_error
+            .as_ref()
+            .map(|why| format!("{} malformed row(s) ({why})", self.rejected))
+    }
+}
+
+/// The required VCF fields and the optional FORMAT/sample cells, without a heap allocation.
+pub(super) fn vcf_record(line: &str) -> Result<([&str; 8], &str), &'static str> {
+    let mut fields = line.splitn(9, '\t');
+    let mut required = [""; 8];
+    for cell in &mut required {
+        *cell = fields
+            .next()
+            .ok_or("a VCF record has fewer than eight fields")?;
+    }
+    Ok((required, fields.next().unwrap_or_default()))
+}
+
+pub(super) fn vcf_fields(line: &str) -> Result<Vec<&str>, &'static str> {
+    let (required, rest) = vcf_record(line)?;
+    let mut fields = required.to_vec();
+    if !rest.is_empty() {
+        fields.extend(rest.split('\t'));
+    }
+    Ok(fields)
+}
+
 /// The rows of a tab-separated table with a header (`csv.DictReader`).
 pub fn rows(path: &str) -> Result<Vec<DictRow>, ReadError> {
     DictReader::new(table_lines(path)?, '\t', Quoting::Minimal)

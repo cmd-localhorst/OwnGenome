@@ -464,7 +464,10 @@ if ! run_in --cpus 1 --memory 2g -v "${PGP_ROOT}/bin:/pgp-bin:ro" -w "$(cpath "$
   rm -f "${COMPHET_PAIRS_TSV}.part" "${COMPHET_TSV}.part"
   exit 1
 fi
-mv "${COMPHET_PAIRS_TSV}.part" "$COMPHET_PAIRS_TSV"
+awk -v sample="$SAMPLE" 'BEGIN { OFS="\t" } NR == 1 { print $0, "PGP_READ_PHASE_V1"; next } { print $0, sample }' \
+  "${COMPHET_PAIRS_TSV}.part" > "${COMPHET_PAIRS_TSV}.tagged"
+mv "${COMPHET_PAIRS_TSV}.tagged" "$COMPHET_PAIRS_TSV"
+rm -f "${COMPHET_PAIRS_TSV}.part"
 mv "${COMPHET_TSV}.part" "$COMPHET_TSV"
 rm -f "${COMPHET_TSV}.unphased"
 PHASE_TRANS=$(awk -F'\t' 'NR > 1 && $10 == "trans"' "$COMPHET_PAIRS_TSV" | wc -l | tr -d ' ')

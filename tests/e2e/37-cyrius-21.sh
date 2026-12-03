@@ -16,7 +16,7 @@ cp "${FIXTURE_DIR}/${SAMPLE}_cyrius.bam" "${GENOME_DIR}/${CY}/aligned/${CY}_sort
 cp "${FIXTURE_DIR}/${SAMPLE}_cyrius.bam.bai" "${GENOME_DIR}/${CY}/aligned/${CY}_sorted.bam.bai"
 
 echo "+ scripts/setup.sh --cyrius"
-"${REPO}/scripts/setup.sh" --cyrius "$GENOME_DIR" 2>&1 | tee "${CASE_TMP}/setup.log"
+"${REPO}/bin/og" setup install --cyrius "$GENOME_DIR" 2>&1 | tee "${CASE_TMP}/setup.log"
 check "setup.sh --cyrius installed Cyrius ${CYRIUS_VERSION}" test -s "${GENOME_DIR}/tools/cyrius-${CYRIUS_VERSION}/INSTALLED"
 
 run_step 21-cyrius.sh "$CY"

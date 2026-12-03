@@ -193,8 +193,16 @@ fn to_float(s: &str) -> Option<f64> {
 
 /// Python's `float(s)`, or the input error that names the file.
 fn need_float(s: &str, path: &Path) -> Result<f64> {
-    pycompat::num::parse_float(s)
-        .map_err(|_| Fail(format!("{}: {} is not a number", path.display(), repr(s))))
+    let v = pycompat::num::parse_float(s)
+        .map_err(|_| Fail(format!("{}: {} is not a number", path.display(), repr(s))))?;
+    if !v.is_finite() {
+        return Err(Fail(format!(
+            "{}: {} is not a finite number",
+            path.display(),
+            repr(s)
+        )));
+    }
+    Ok(v)
 }
 
 /// Python's `f >= i` for a float and an int: exact, whatever their sizes.
@@ -874,7 +882,7 @@ fn axis_signs(
             y.push(pc(run.get(id).expect("shared").1, k, id, run_path)?);
         }
         let r = correlation(&x, &y);
-        if r.abs() < MIN_AXIS_CORRELATION {
+        if !r.is_finite() || r.abs() < MIN_AXIS_CORRELATION {
             return Err(Fail(format!(
                 "PC{} of this run correlates {} with the panel's over {} present-day people: \
                  the axes differ. Install the panel again (setup.sh --ancient-panel).",
@@ -1088,6 +1096,11 @@ fn nearest_populations(
             },
         ))
         .sqrt();
+        if !distance.is_finite() {
+            return Err(Fail(format!(
+                "the ancient group {g} has a non-finite distance"
+            )));
+        }
         let dates: Vec<f64> = members
             .iter()
             .filter_map(|(_, r)| r.date_bp.as_deref().and_then(to_float))
@@ -1126,8 +1139,7 @@ fn nearest_populations(
     }
     rows.sort_by(|a, b| {
         a.distance
-            .partial_cmp(&b.distance)
-            .unwrap_or(std::cmp::Ordering::Equal)
+            .total_cmp(&b.distance)
             .then_with(|| a.group.cmp(&b.group))
     });
     for (i, r) in rows.iter_mut().enumerate() {
@@ -1682,5 +1694,65 @@ mod tests {
             assert!(!d.join("o.tsv").exists());
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn axis_signs_rejects_nan_correlation() {
+        let mut panel = Evec {
+            evals: vec![1.0],
+            rows: Vec::new(),
+            index: HashMap::new(),
+        };
+        let mut run = Evec {
+            evals: vec![1.0],
+            rows: Vec::new(),
+            index: HashMap::new(),
+        };
+        for i in 0..10 {
+            let id = format!("M{i}");
+            let v = if i % 2 == 0 { 1e200 } else { -1e200 };
+            panel.index.insert(id.clone(), panel.rows.len());
+            panel.rows.push((id.clone(), "EUR".into(), vec![v]));
+            run.index.insert(id.clone(), run.rows.len());
+            run.rows.push((id, "EUR".into(), vec![v]));
+        }
+        assert!(
+            axis_signs(&panel, "panel.evec", &run, "run.evec", 1).is_err(),
+            "overflowing correlation (NaN) must be rejected"
+        );
+    }
+
+    #[test]
+    fn nearest_populations_rejects_nan_ancient_pc() {
+        let mut panel = Evec {
+            evals: vec![1.0, 1.0],
+            rows: Vec::new(),
+            index: HashMap::new(),
+        };
+        panel.index.insert("A1".into(), 0);
+        panel
+            .rows
+            .push(("A1".into(), ANCIENT_LABEL.into(), vec![f64::NAN, 0.0]));
+        let ancients = vec![(
+            "A1".into(),
+            AncientRow {
+                group: "G1".into(),
+                date_bp: None,
+                country: None,
+                locality: None,
+            },
+        )];
+        assert!(
+            nearest_populations(&[0.0, 0.0], &panel, &ancients, 2).is_err(),
+            "NaN ancient PC must be rejected"
+        );
+
+        let dir = std::env::temp_dir().join(format!("og-ancient-nan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("bad.evec");
+        std::fs::write(&p, "#eigvals: 1.0 1.0\nA1 NaN 0.0 Ancient\n").unwrap();
+        let res = read_evec(p.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "read_evec must reject NaN PC");
     }
 }

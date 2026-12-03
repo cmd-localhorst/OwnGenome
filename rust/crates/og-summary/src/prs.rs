@@ -279,7 +279,7 @@ fn totals(scores: &str) -> Result<BTreeMap<String, (i64, Option<String>)>, Strin
             out.get(&pid)
                 .and_then(|(_, l): &(i64, Option<String>)| l.clone())
         });
-        out.insert(pid, (n - 1, label));
+        out.insert(pid, ((n - 1).max(0), label));
     }
     if out.is_empty() {
         return Err(format!("no formatted scoring file in {scores}"));

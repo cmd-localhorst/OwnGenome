@@ -51,6 +51,7 @@ process VCFANNO {
     script:
     // Match step 30. The max op writes TSV scores as Float for numeric filters.
     def toml = ""
+    def check_revel = ''
     if (cadd_snv) {
         toml += """
 [[annotation]]
@@ -88,6 +89,8 @@ ops=["self"]
 """
     }
     if (revel) {
+        def revel_path = revel.toString().replace("'", "'\\''")
+        check_revel = "check_revel_header.sh '${revel_path}'"
         toml += """
 [[annotation]]
 file="${revel}"
@@ -109,6 +112,8 @@ ops=["max","self"]
         error "VCFANNO needs at least one score file (--cadd_snv, --cadd_indel, --spliceai_snv, --spliceai_indel, --revel or --alphamissense)"
     }
     """
+    ${check_revel}
+
     cat > vcfanno.toml <<'TOML_END'
 ${toml}
 TOML_END

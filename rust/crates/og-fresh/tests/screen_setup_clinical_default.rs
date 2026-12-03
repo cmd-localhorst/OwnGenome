@@ -66,14 +66,13 @@ fn check(missing: bool, bad_length: bool, bad_checksum: bool) {
         "VEP_CACHE_RELEASE=\"116\"\nPCGR_VEP_CACHE_RELEASE=\"115\"\nPCGR_DATA_BUNDLE=\"20260620\"\nPCGR_DATA_BYTES=\"7664082467\"\n",
     );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let common = root.join("scripts/lib/common.sh");
+    let sources = root.join("assets/data-sources.tsv");
     let c = Ctx {
         fetch: &fetch,
         registry: &registry,
         pins: &pins,
         versions: Path::new("unused"),
-        setup: Path::new("unused"),
-        common: &common,
+        sources: &sources,
         now: "2026-11-15T00:00:00Z".parse().unwrap(),
     };
     for name in [
@@ -118,8 +117,7 @@ fn clinical_downloads_live() {
     use og_fresh::registry::Online;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let versions = root.join("versions.env");
-    let setup = root.join("scripts/setup.sh");
-    let common = root.join("scripts/lib/common.sh");
+    let sources = root.join("assets/data-sources.tsv");
     let client = Client::default();
     let registry = Online(&client);
     let pins = Pins::read(&versions).unwrap();
@@ -128,8 +126,7 @@ fn clinical_downloads_live() {
         registry: &registry,
         pins: &pins,
         versions: &versions,
-        setup: &setup,
-        common: &common,
+        sources: &sources,
         now: "2026-11-15T00:00:00Z".parse().unwrap(),
     };
     for name in [

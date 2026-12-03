@@ -63,7 +63,7 @@ copy() {  # copy NAME SEX_CODE: a copy of the sample with an indexcov .ped of th
 other_contigs() { sam idxstats "$1" 2>/dev/null | awk -F'\t' '$1 != "chrY" { n += $3 } END { print n + 0 }'; }
 
 # Yleaf's marker tables, which the image does not ship (setup.sh --yleaf-data).
-check "Yleaf's marker tables install" "${REPO}/scripts/setup.sh" --yleaf-data "$G"
+check "Yleaf's marker tables install" "${REPO}/bin/og" setup install --yleaf-data "$G"
 XM="${SAMPLE}xm"
 copy "$XM" 1
 run_step 37-y-haplogroup.sh "$XM"

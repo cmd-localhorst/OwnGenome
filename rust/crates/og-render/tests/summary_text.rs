@@ -1242,6 +1242,16 @@ fn roh_af_panel_report_and_chart_name_the_frequency_source() {
     for (af, expected) in [
         (
             "global (panel roh_af_gnomad_v4.1.tsv.gz); no step 26 group at 0.8 or more",
+            "Allele frequencies came from the global panel: no step 26 ancestry group reached 0.8.",
+        ),
+        (
+            "global (panel roh_af_gnomad_v4.1.tsv.gz); no step 26 ancestry table",
+            "Allele frequencies came from the global panel: there was no step 26 ancestry table \
+             (no ancestry was run, or PRS failed).",
+        ),
+        // A global header with no reason, as before the reason was written.
+        (
+            "global (panel roh_af_gnomad_v4.1.tsv.gz)",
             "Allele frequencies came from the global panel.",
         ),
         (
@@ -1608,9 +1618,58 @@ fn both_reports_name_each_academic_score_left_out() {
                     "Atrial fibrillation (PGS000016) skipped: academic-only licence",
                     "Inflammatory bowel disease (PGS000017) skipped: academic-only licence",
                     "Body mass index (BMI) (PGS000027) skipped: academic-only licence",
-                    "(setup.sh --prs-academic, then PRS_ACADEMIC=true, to include)",
+                    "(setup.sh --prs-academic, then PRS_ACADEMIC=true, or --pgs_academic true in Nextflow, to include)",
                 ],
             );
         }
     });
+}
+
+#[test]
+fn rendering_an_opted_out_report_requires_a_filtered_summary_and_marks_the_output() {
+    let d = Sample::new("report-filtered", "S");
+    put_acmg_secondary_findings(&d);
+    d.put(
+        CPIC,
+        "Gene\tDiplotype\tPhenotype\tStatus\nRYR1\tfixture\tMalignant Hyperthermia Susceptibility\tnon-normal\n",
+    );
+    let summary_path = d.path("summary.json").display().to_string();
+    let report_path = d.path("S_report.html").display().to_string();
+    let write_summary = || {
+        let value = d.collect();
+        d.put("summary.json", dumps(&value, &Dump::default()).unwrap());
+    };
+    let args = ["--summary".into(), summary_path, "-o".into(), report_path];
+    write_summary();
+    d.put(".owngenome-secondary-findings", "false\n");
+    let mut err = Vec::new();
+    assert_eq!(
+        og_render::render::cli(&args, &mut std::io::sink(), &mut err),
+        1
+    );
+    assert!(
+        String::from_utf8(err)
+            .unwrap()
+            .contains("Generate a filtered summary first.")
+    );
+    assert!(!d.path("S_report.html").exists());
+    write_summary();
+
+    let mut err = Vec::new();
+    assert_eq!(
+        og_render::render::cli(&args, &mut std::io::sink(), &mut err),
+        0,
+        "{}",
+        String::from_utf8_lossy(&err)
+    );
+    let report = std::fs::read_to_string(d.path("S_report.html")).unwrap();
+    assert!(report.contains(og_summary::secondary_findings::REPORT_MARKER));
+    assert!(report.contains("Malignant Hyperthermia Susceptibility"));
+    for hidden in [
+        "Secondary-Findings Genes (ACMG SF v3.3)",
+        "<td>TTN</td>",
+        "<td>MYH7</td>",
+    ] {
+        assert!(!report.contains(hidden), "{hidden}");
+    }
 }

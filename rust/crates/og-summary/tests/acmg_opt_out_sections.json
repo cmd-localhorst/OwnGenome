@@ -1,0 +1,11 @@
+{
+  "clinical_variants": 1,
+  "slivar_prioritized": 1,
+  "carrier_gene": "CFTR",
+  "annotsv_variants": 1,
+  "exomiser_gene": "CFTR",
+  "couple_one_partner": 1,
+  "cpic_non_normal": 1,
+  "cpic_gene": "RYR1",
+  "cpic_phenotype": "Malignant Hyperthermia Susceptibility"
+}

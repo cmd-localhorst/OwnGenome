@@ -22,7 +22,7 @@ run_expect 0 imputation "${SCRIPTS}/14-imputation-prep.sh" sample1
 n=$(grep -c '^run ' "$FAKE_DOCKER_LOG" || true)
 [ "$n" -eq 1 ] || fail "step 14 started ${n} containers, want 1"
 docker_log_has '^run .* chr22 chrX( |$)' "step 14 did not prepare chrX"
-docker_log_has "^run .*bcftools view -f PASS,\\\\. -r " "step 14 does not select PASS records per chromosome in one bcftools view"
+docker_log_has '^run .*bcftools view -f PASS,\. -r ' "step 14 does not select PASS records per chromosome in one bcftools view"
 
 # --- benchmark: one normalisation per caller --------------------------------------------
 S="${GENOME_DIR}/sample1"
@@ -56,5 +56,11 @@ docker_log_has '^run .* cpsr .*--secondary_findings ' "CPSR ran without --second
 : > "$FAKE_DOCKER_LOG"
 CPSR_SECONDARY_FINDINGS=false run_expect 0 cpsr-off "${SCRIPTS}/17-cpsr.sh" sample1
 if grep -q -- '--secondary_findings' "$FAKE_DOCKER_LOG"; then fail "CPSR_SECONDARY_FINDINGS=false still passed --secondary_findings"; fi
+PREFERENCE="$GENOME_DIR/sample1/.owngenome-secondary-findings"
+grep -qx false "$PREFERENCE" || fail "Standalone CPSR did not save the opt-out"
+rm -f "$GENOME_DIR/sample1/logs/run_status.tsv"
+: > "$FAKE_DOCKER_LOG"
+run_expect 0 cpsr-partial "${SCRIPTS}/17-cpsr.sh" sample1
+if grep -q -- '--secondary_findings' "$FAKE_DOCKER_LOG"; then fail "Standalone CPSR forgot the saved opt-out"; fi
 CPSR_SECONDARY_FINDINGS=no run_expect 1 cpsr-bad "${SCRIPTS}/17-cpsr.sh" sample1
 output_has cpsr-bad 'CPSR_SECONDARY_FINDINGS must be true or false'

@@ -177,7 +177,7 @@ ln -f "${HG_BAM}.bai" "${SD}/aligned/${S}_sorted.bam.bai"
 GN_PLACED=""
 if [ ! -s "$GN" ]; then
   mkdir -p "$(dirname "$GN")"
-  curl -fsSL --retry 3 -o "${GN}.part" "$GNOMAD_MITO_URL"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${GN}.part" "$GNOMAD_MITO_URL"
   check_eq "the gnomAD chrM download has the pinned sha256" "$(sha256sum "${GN}.part" 2>/dev/null | awk '{print $1}')" "$GNOMAD_MITO_SHA256"
   mv -f "${GN}.part" "$GN"
   GN_PLACED=1

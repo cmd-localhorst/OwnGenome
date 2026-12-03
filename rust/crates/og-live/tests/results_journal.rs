@@ -22,7 +22,7 @@ const JOURNAL: &str = r#"{"sample":"JOURNAL","sections":{
         {"gene":"GENEC","variant":"c.5A>G","condition":"Invented condition","significance":"Pathogenic",
          "stars":2,"inheritance":"AR","genotype":"het"},
         {"gene":"GENED","variant":"c.9C>T","condition":"Another invented condition","significance":"Pathogenic",
-         "stars":2,"inheritance":"AR","genotype":"hom"}]}},
+         "stars":2,"inheritance":"AR","genotype":"hom","clinical_assessment":{"version":4,"outcome":"hom","witness":["c.9C>T"]}}]}},
     "expansions":{"state":"ok","data":{"loci":[
         {"locus":"LOCUS1","repeat_count":"30/250","status":"pre_mutation,full_mutation",
          "ci":"29-31/240-260","allele_sizing":"spanning/flanking"}]}},
@@ -378,7 +378,10 @@ fn cards_keep_the_report_order_and_caveats_word_for_word() {
             assert_eq!(text(field(card, "id")), section.id);
             let want: Vec<_> = notes::section_notes(section.id)
                 .iter()
-                .map(|name| notes::text(name).unwrap())
+                .map(|name| match *name {
+                    "MEI_NOTE" => og_render::sections::mei::note(),
+                    name => notes::text(name).unwrap(),
+                })
                 .collect();
             let got: Vec<_> = list(field(card, "caveat")).iter().map(text).collect();
             assert!(!got.is_empty(), "{}", section.id);
@@ -421,9 +424,15 @@ fn journal_rules_assign_levels_and_use_safe_finding_ids() {
     ];
     assert_eq!(findings.len(), want.len());
     for (prefix, level, section) in want {
+        // A finding of one variant takes the variant's id; the id its source
+        // gave it stays among its aliases.
         let found: Vec<_> = findings
             .iter()
-            .filter(|f| text(field(f, "id")).starts_with(prefix))
+            .filter(|f| {
+                text(field(f, "id")).starts_with(prefix)
+                    || matches!(f, Value::Object(o) if matches!(o.get("aliases"),
+                        Some(Value::Array(a)) if a.iter().any(|a| text(a).starts_with(prefix))))
+            })
             .collect();
         assert_eq!(found.len(), 1, "{prefix}");
         let id = text(field(found[0], "id"));
@@ -461,7 +470,7 @@ fn lead_puts_data_quality_first_and_names_the_findings_for_a_doctor() {
             "Read the data-quality section first: Another person's DNA may be mixed in. ",
             "Of everything this genome was screened for, three findings should go to a doctor: ",
             "Cancer predisposition (GENEA), LOCUS1 repeat in the full-mutation range and ",
-            "Another invented condition: two changed copies. ",
+            "GENED: two pathogenic alleles. ",
             "One medicine result bears on how drugs work (GENEE): tell whoever prescribes. ",
             "A carrier of Invented condition carrier: carriers are not affected; ",
             "it matters when a partner carries the same gene. ",

@@ -36,7 +36,7 @@ check "step 26 without a panel wrote no ancestry table" test ! -e "${D}/ancestry
 # Red control: with the network blocked and no panel, setup.sh must fail, or
 # the cached run would prove nothing about EBI.
 mkdir -p "${CASE_TMP}/blocked"
-"${NET_BLOCKED[@]}" ANCESTRY_PANEL_NAME="$PANEL_NAME" "${REPO}/scripts/setup.sh" --ancestry-panel "${CASE_TMP}/blocked" \
+"${NET_BLOCKED[@]}" ANCESTRY_PANEL_NAME="$PANEL_NAME" "${REPO}/bin/og" setup install --ancestry-panel "${CASE_TMP}/blocked" \
   > "${CASE_TMP}/blocked.log" 2>&1
 BRC=$?
 tail -n 3 "${CASE_TMP}/blocked.log"

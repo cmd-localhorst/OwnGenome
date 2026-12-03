@@ -82,7 +82,8 @@ mut recheck-newer '.recheck = {"checked_utc": "2026-02-02T00:00:00Z", "items": [
   {"item": "PHARMCAT", "class": null}, {"item": "X", "label": "Y", "class": "no-newer-release"}]}'
 mut recheck-none '.recheck = {"checked_utc": null, "items": []}'
 mut release '.manifest = [["run", "git_commit", "0123456789abcdef"], ["run", "pipeline_version", "1.0.0"],
-  ["image", "DEEPVARIANT_IMAGE", ("google/deepvariant" + ":1.9.0")], ["image", "PYTHON_IMAGE", ("python" + ":3.15")]]'
+  ["image", "DEEPVARIANT_IMAGE", ("google/deepvariant" + ":1.9.0")], ["image", "PYTHON_IMAGE", ("python" + ":3.15")]]
+'
 mut release-empty '.manifest = [["run", "git_commit", ""], ["run", "pipeline_version", ""]]'
 mut no-manifest '.manifest = []'
 mut started '.run.started_utc = "2026-03-03T03:03:03Z"'
@@ -203,7 +204,7 @@ optin='.sections.chip += {state: "ok", source: "chip/S1_chip.tsv", file_date: "2
       {gene: "FKTN", element: "SVA", condition: "Fukuyama congenital muscular dystrophy", inheritance: "autosomal recessive",
        status: "seen", mean_depth: "30.0", call: "chr9:105639660 SVA_F 1 copy PASS"},
       {gene: "TAF1", element: "SVA", condition: "X-linked dystonia-parkinsonism", inheritance: "X-linked",
-       status: "not callable", mean_depth: ".", call: "."}]}}
+       status: "not assessed", mean_depth: ".", call: "."}]}}
   | .sections.mosaic += {state: "ok", source: "mosaic/S1_mocha_summary.tsv", data: {status: "assessed", message: ".",
     depth: "30.0", het_sites: "2090000", het_per_10mb: "3000", chromosomes: "chr1-chr22", floor_read: "0.020",
     floor_min: "0.05", floor: "0.050", calls_mocha: "3", calls_reported: "1", phasing: "input", not_reported: 2, calls: [
@@ -432,7 +433,7 @@ cmut slivar-unphased 'del(.sections.slivar.data.compound_het_phase)'
 cmut sf-notes '.sections.clinical.data.acmg_sf.two_hit_note = "carrier list <unreadable>"
   | .sections.clinical.data.acmg_sf.structural_checked = true | .sections.clinical.data.acmg_sf.high_impact_weak = 2
   | .sections.clinical.data.acmg_sf.high_impact_frequency_unknown = 1 | del(.sections.clinical.data.acmg_sf.genes_on_list)'
-cmut clinical-escape '.sections.clinvar.data.hits[0].gene = "A<&>'"'"'\"" | .sections.carrier.data.carriers[0].condition = "x <y> & z"
+cmut clinical-escape '.sections.clinvar.data.hits[0].gene = "A<&>'"'"'\"" | if (.sections.carrier.data.carriers | length) > 0 then .sections.carrier.data.carriers[0].condition = "x <y> & z" else .sections.carrier.data.uncertain[0].condition = "x <y> & z" end
   | .sections.clinical.data.acmg_sf.clinvar_hits[0].gene = "<b>"'
 cmut since-clinical '.new_since = {"previous_utc": "2026-01-01T00:00:00Z", "sections": ["clinvar", "carrier", "slivar"]}'
 # --- the ancestry chapter and the PRS card, from case c-full -----------------------

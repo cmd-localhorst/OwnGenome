@@ -14,8 +14,8 @@
 #       writes the ACMG card (sections.acmg_sf) with the 84 rules, says the
 #       HIGH-impact source was not screened, and keeps every ClinVar row the
 #       full run's card has. Control: without step 06's hits the section is
-#       not run. The reports still read the card from the clinical section
-#       until they move to sections.acmg_sf.
+#       not run. With no card in the clinical section the reports read
+#       sections.acmg_sf.
 #   2. Nextflow: HTML_REPORT on the sample's ClinVar hits and clinical VCF,
 #      with the two assets staged as main.nf stages them, applies the rules,
 #      and its carrier list equals the bash one. Control: the same task
@@ -27,7 +27,7 @@ SD="${GENOME_DIR}/${SAMPLE}"
 TXT="${SD}/${SAMPLE}_report.txt"
 HTML="${SD}/${SAMPLE}_report.html"
 SUM="${SD}/summary.json"
-for f in "$TXT" "$HTML" "$SUM" "${SD}/clinvar/${SAMPLE}_clinvar_hits.vcf" "${SD}/clinical/${SAMPLE}_clinical.vcf.gz"; do
+for f in "$TXT" "$HTML" "$SUM" "${SD}/clinvar/${SAMPLE}_clinvar_hits.vcf" "${SD}/clinvar/${SAMPLE}_pass.vcf.gz" "${SD}/clinvar/${SAMPLE}_pass.vcf.gz.tbi" "${SD}/clinical/${SAMPLE}_clinical.vcf.gz"; do
   check "an earlier case left ${f#"$GENOME_DIR"/}" test -s "$f"
 done
 
@@ -131,7 +131,8 @@ include { HTML_REPORT } from '${REPO}/modules/local/html_report/main'
 
 workflow {
     HTML_REPORT(channel.of([[id: '${SAMPLE}', sex: 'male'], file('${SD}/vcf/${SAMPLE}.vcf.gz'), [
-        file('${SD}/clinvar/${SAMPLE}_clinvar_hits.vcf'), file('${SD}/clinical/${SAMPLE}_clinical.vcf.gz')${extra}]]))
+        file('${SD}/clinvar/${SAMPLE}_clinvar_hits.vcf'), file('${SD}/clinvar/${SAMPLE}_pass.vcf.gz'),
+        file('${SD}/clinvar/${SAMPLE}_pass.vcf.gz.tbi'), file('${SD}/clinical/${SAMPLE}_clinical.vcf.gz')${extra}]]))
 }
 NF
   {

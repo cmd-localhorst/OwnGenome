@@ -43,7 +43,7 @@
 ---
   Insertions called: 0 (none)
   FKTN SVA (F; AR): callable (depth 30, seen)
-  Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. Most are common and harmless; the catalog rows are insertions known to cause disease. Not callable: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA's edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/<sample>_mei.tsv.
+  Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. Most are common and harmless; the catalog rows are insertions known to cause disease. Not assessed: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA's edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/<sample>_mei.tsv.
 
 ## Repeat Expansions (ExpansionHunter)
 ---
@@ -213,7 +213,8 @@
   Segments: 1  Total: 7.0 MB  Largest: 7.0 MB
   Autosomal ROH > 5MB: 1
     chr2:10000001-17000000  7.0MB
-  F_ROH: 0.0294 (7.0 MB in runs of 5 MB or more); nearest: no band (one chromosome holds most of the runs)
+  F_ROH: 0.0294 (7.0 MB in runs of 5 MB or more, over 1 covered autosomes); nearest: no band (partial or unverified chromosome scope)
+  Partial or unverified chromosome scope: no relationship band or UPD flag. F_ROH uses only the listed chromosomes, not callable bases.
   F_ROH is the share of the autosomes (outside the bands) in runs of 5 MB or more.
   Autosomes only: chrX and chrY are left out, and so is the part of a segment in a centromere or heterochromatin band (GRCh38 cytoband acen, gvar, stalk), where few markers map. No population allele frequencies were used (bcftools roh --AF-dflt 0.4): read the total and the short segments as rough; the long segments are the signal.
 

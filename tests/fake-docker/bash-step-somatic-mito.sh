@@ -52,12 +52,22 @@ docker_log_has '^run image=[^ ]*gatk.* CalculateContamination ' "step 29 did not
 docker_log_has '^run image=[^ ]*gatk.* FilterMutectCalls .*--contamination-table /genome/sample1/somatic/sample1_contamination\.table ' \
   "FilterMutectCalls did not get the contamination table"
 
-# CHIP genes with the common sites: pileups only inside the genes.
+# A narrow call still estimates contamination from common sites across the BAM.
+rm -rf "${GENOME_DIR}/sample1/somatic"
+: > "$FAKE_DOCKER_LOG"
+INTERVALS=chr1:100-110 run_expect 0 somatic-narrow "${SCRIPTS}/29-mutect2-somatic.sh" sample1
+docker_log_has '^run image=[^ ]*gatk.* Mutect2 .*--intervals chr1:100-110' \
+  "Mutect2 did not get the narrow call interval"
+PILEUPS=$(grep ' GetPileupSummaries ' "$FAKE_DOCKER_LOG")
+[[ "$PILEUPS" == *' -L /genome/somatic/small_exac_common_3.hg38.vcf.gz -O '* && "$PILEUPS" != *'chr1:100-110'* ]] \
+  || fail "GetPileupSummaries did not use common sites independently of the narrow call interval"
+
+# The default CHIP call also uses the full set of common sites for pileups.
 rm -rf "${GENOME_DIR}/sample1/somatic"
 : > "$FAKE_DOCKER_LOG"
 run_expect 0 somatic-chip-contamination "${SCRIPTS}/29-mutect2-somatic.sh" sample1
-docker_log_has '^run image=[^ ]*gatk.* GetPileupSummaries .*-L /genome/sample1/somatic/chip_genes_grch38\.bed --interval-set-rule INTERSECTION ' \
-  "GetPileupSummaries was not limited to the CHIP genes"
+docker_log_has '^run image=[^ ]*gatk.* GetPileupSummaries .*-L /genome/somatic/small_exac_common_3\.hg38\.vcf\.gz -O ' \
+  "GetPileupSummaries intersected the common sites with the CHIP genes"
 
 # A finished result is reused only for the intervals it was called on.
 # bgzf_vcf PATH: a finished VCF, ending with the BGZF end-of-file block.
@@ -66,8 +76,17 @@ bgzf_vcf() {
     printf '\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x06\x00\x42\x43\x02\x00\x1b\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00'; } > "$1"
 }
 SO="${GENOME_DIR}/sample1/somatic"
-grep -q '^INTERVALS=chip .* common_sites=yes$' "${SO}/sample1_somatic_filtered.run" 2>/dev/null \
+grep -q '^INTERVALS=chip .* common_sites=yes pileup_scope=common-sites$' "${SO}/sample1_somatic_filtered.run" 2>/dev/null \
   || fail "step 29 did not record INTERVALS=chip and the common sites beside its result"
+RUN_KEY="${SO}/sample1_somatic_filtered.run"
+cp "$RUN_KEY" "${CASE_WORK}/chip-current.run"
+sed 's/ pileup_scope=common-sites$//' "$RUN_KEY" > "${CASE_WORK}/chip-old.run"
+cp "${CASE_WORK}/chip-old.run" "$RUN_KEY"
+bgzf_vcf "${SO}/sample1_somatic_filtered.vcf.gz"
+: > "$FAKE_DOCKER_LOG"
+run_expect 0 somatic-chip-old "${SCRIPTS}/29-mutect2-somatic.sh" sample1
+output_lacks somatic-chip-old 'Output already exists'
+cmp -s "${CASE_WORK}/chip-current.run" "$RUN_KEY" || fail "step 29 did not refresh the old CHIP run key"
 bgzf_vcf "${SO}/sample1_somatic_filtered.vcf.gz"   # the CHIP run, finished
 : > "$FAKE_DOCKER_LOG"
 run_expect 0 somatic-chip-again "${SCRIPTS}/29-mutect2-somatic.sh" sample1
@@ -128,12 +147,14 @@ if grep -q -- '--numt-default' "$FAKE_DOCKER_LOG"; then fail "step 20 with AUTOS
 
 # --- MITO_VARIANTS (Nextflow) ------------------------------------------------------------
 # The shell of the module's script block, with its Groovy values filled in:
-# prefix, bam, reference and the mosdepth files ('' without mosdepth).
+# prefix, bam, reference and the mosdepth files ('' without mosdepth), and xmx:
+# the heap jvm_heap.nf gives in process_medium's 8 GB (tests/test_jvm_heap.sh
+# renders the real one).
 MOD="${REPO_ROOT}/modules/local/mito_variants/main.nf"
 # shellcheck disable=SC2016  # the dollar signs are Groovy placeholders, matched literally
 render_mito() {
   awk '/^    script:/ { on = 1; next } on && /^    """/ { n++; if (n == 2) exit; next } on && n == 1' "$MOD" \
-    | sed -e 's/\${prefix}/sample1/g' -e 's/\${bam}/in.bam/g' -e 's/\${reference}/ref.fa/g' \
+    | sed -e 's/\${xmx}/-Xmx5888m/g' -e 's/\${prefix}/sample1/g' -e 's/\${bam}/in.bam/g' -e 's/\${reference}/ref.fa/g' \
           -e "s|\\\${depth_files}|$1|g" -e '/^ *cat <<-END_VERSIONS/,$d' \
           -e 's/\\\$/$/g' -e 's/\\\\/\\/g'
 }
@@ -142,6 +163,7 @@ mkdir -p "${NFW}/bin"
 cat > "${NFW}/bin/gatk" <<'FAKE'
 #!/usr/bin/env bash
 printf 'gatk %s\n' "$*" >> "${NFW_LOG:?}"
+printf '%s\n' "${JAVA_TOOL_OPTIONS:-none}" >> "${NFW_LOG}.heap"
 FAKE
 chmod +x "${NFW}/bin/gatk"
 cp "${M}/sample1.mosdepth.summary.txt" "${M}/sample1.mosdepth.global.dist.txt" "$NFW/"
@@ -149,10 +171,14 @@ cp "${M}/sample1.mosdepth.summary.txt" "${M}/sample1.mosdepth.global.dist.txt" "
 run_mito_module() {
   render_mito "$1" > "${NFW}/script.sh"
   : > "${NFW}/gatk.log"
+  : > "${NFW}/gatk.log.heap"
   (cd "$NFW" && PATH="${NFW}/bin:${PATH}" NFW_LOG="${NFW}/gatk.log" bash -euo pipefail script.sh) > "${NFW}/out.txt" 2>&1 \
     || { cat "${NFW}/script.sh" "${NFW}/out.txt"; fail "MITO_VARIANTS' script block failed with DEPTH_FILES='$1'"; }
   cat "${NFW}/out.txt"
   NUMT=$(grep ' NuMTFilterTool ' "${NFW}/gatk.log" || true)
+  # Every GATK JVM of the task inherits the heap the block exports.
+  [ "$(sort -u "${NFW}/gatk.log.heap")" = -Xmx5888m ] \
+    || fail "MITO_VARIANTS ran gatk without JAVA_TOOL_OPTIONS=-Xmx5888m: $(sort -u "${NFW}/gatk.log.heap" | tr '\n' ' ')"
 }
 run_mito_module "sample1.mosdepth.summary.txt sample1.mosdepth.global.dist.txt"
 [ -n "$NUMT" ] || fail "MITO_VARIANTS does not run NuMTFilterTool"

@@ -389,9 +389,16 @@ pub fn couple_names(people: &People) -> Vec<(String, String, String)> {
 /// The file names of the family folder the page may open: those that are
 /// there, inside the folder.
 pub fn served_files(d: &Path, people: &People) -> Vec<String> {
+    let opted_out = opted_out_members(d, people);
     let mut names: Vec<String> = FIXED.iter().map(|f| (*f).to_owned()).collect();
+    if !opted_out.is_empty() {
+        names.retain(|name| name != "family_report.md");
+    }
     names.extend(people.keys().map(|s| format!("{s}_segments.svg")));
-    for (_, _, base) in couple_names(people) {
+    for (a, b, base) in couple_names(people) {
+        if opted_out.contains(&a) || opted_out.contains(&b) {
+            continue;
+        }
         names.push(format!("{base}.md"));
         names.push(format!("{base}.tsv"));
     }
@@ -403,6 +410,29 @@ pub fn served_files(d: &Path, people: &People) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+fn opted_out_members(d: &Path, people: &People) -> HashSet<String> {
+    let Some(root) = d.parent() else {
+        return HashSet::new();
+    };
+    people
+        .keys()
+        .filter(|name| valid_name(name))
+        .filter_map(|name| {
+            let member = root.join(name);
+            (inside(&member, root) && !crate::state::secondary_findings_enabled(&member))
+                .then(|| name.clone())
+        })
+        .collect()
+}
+
+fn couple_rows(d: &Path, base: &str, hide: bool) -> Result<Vec<Row>, Unreadable> {
+    let mut rows = read_tsv(&d.join(format!("{base}.tsv")))?;
+    if hide {
+        rows.retain(|row| !cell(row, "gene").is_some_and(og_summary::secondary_findings::hides));
+    }
+    Ok(rows)
 }
 
 fn people_rows(people: &People) -> Vec<Value> {
@@ -436,6 +466,7 @@ pub fn family_state(name: &str, d: &Path) -> Result<Value, Unreadable> {
         }
     };
     let files = served_files(d, &people);
+    let opted_out = opted_out_members(d, &people);
     let url = format!("/family/{name}/");
     let link = |f: &str| {
         if files.iter().any(|x| x == f) {
@@ -482,7 +513,7 @@ pub fn family_state(name: &str, d: &Path) -> Result<Value, Unreadable> {
         .collect();
     let mut couples = Vec::new();
     for (a, b, base) in couple_names(&people) {
-        let rows = read_tsv(&d.join(format!("{base}.tsv")))?;
+        let rows = couple_rows(d, &base, opted_out.contains(&a) || opted_out.contains(&b))?;
         let count = |w: &str| rows.iter().filter(|r| cell(r, "result") == Some(w)).count() as i128;
         let md = format!("{base}.md");
         couples.push(obj([
@@ -492,7 +523,7 @@ pub fn family_state(name: &str, d: &Path) -> Result<Value, Unreadable> {
             ("table", link(&format!("{base}.tsv"))),
             (
                 "screened",
-                Value::Bool(!rows.is_empty() || files.contains(&md)),
+                Value::Bool(!rows.is_empty() || (is_file(&d.join(&md)) && inside(&d.join(&md), d))),
             ),
             ("shared", Value::Int(count("shared"))),
             ("x_linked", Value::Int(count("x_linked"))),
@@ -612,6 +643,7 @@ pub fn family_page(name: &str, d: &Path) -> Result<Value, Unreadable> {
     }
     // read again, as the state just did: a pedigree that stopped reading in between is unreadable
     let people = members_of(d).map_err(Unreadable)?;
+    let opted_out = opted_out_members(d, &people);
     let o = as_obj(&mut out);
     o.insert("layout".into(), layout_value(&people));
     let rows = |f: &str, keys: &[&str]| -> Result<Value, Unreadable> {
@@ -629,7 +661,7 @@ pub fn family_page(name: &str, d: &Path) -> Result<Value, Unreadable> {
     o.insert("ibd_pairs".into(), rows("ibd_pairs.tsv", &IBD_KEYS)?);
     let mut couples = IndexMap::new();
     for (a, b, base) in couple_names(&people) {
-        let mut rs: Vec<Row> = read_tsv(&d.join(format!("{base}.tsv")))?;
+        let mut rs = couple_rows(d, &base, opted_out.contains(&a) || opted_out.contains(&b))?;
         rs.sort_by_key(|r| match cell(r, "result") {
             Some("shared") => 0,
             Some("x_linked") => 1,
@@ -696,6 +728,19 @@ fn child_depth(d: &Path, people: &People) -> Result<Vec<(String, Value)>, Unread
     }
     let files: IndexMap<&str, &str> = TRIO_FILES.iter().map(|f| (*f, file_state(d, f))).collect();
     let mut comp = read_tsv(&d.join("compound_het.tsv"))?;
+    let opted_out = opted_out_members(d, people);
+    comp.retain(|row| {
+        let from_opted_out = cell(row, "child").is_some_and(|child| {
+            opted_out.contains(child)
+                || people.get(child).is_some_and(|person| {
+                    [person.father.as_deref(), person.mother.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|parent| opted_out.contains(parent))
+                })
+        });
+        !from_opted_out || !cell(row, "gene").is_some_and(og_summary::secondary_findings::hides)
+    });
     comp.sort_by_key(|r| match cell(r, "phase") {
         Some("in trans") => 0,
         Some("in cis") => 2,
@@ -954,7 +999,12 @@ pub fn member_summary(root: &Path, d: Option<&Path>) -> Option<Value> {
     let mut text = String::new();
     fs::File::open(&p).ok()?.read_to_string(&mut text).ok()?;
     match loads(&text) {
-        Ok(v @ Value::Object(_)) => Some(v),
+        Ok(v @ Value::Object(_))
+            if crate::state::secondary_findings_enabled(d)
+                || og_summary::secondary_findings::filtered(&v) =>
+        {
+            Some(v)
+        }
         _ => None,
     }
 }

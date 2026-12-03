@@ -664,12 +664,7 @@ fn write_table(path: &str, rows: &[(String, String)]) -> Result<(), String> {
 }
 
 fn write_atomic(path: &str, body: &[u8]) -> Result<(), String> {
-    let run = || -> std::io::Result<()> {
-        let mut f = og_io::AtomicFile::create(path)?;
-        f.write_all(body)?;
-        f.commit()
-    };
-    run().map_err(|e| og_filters::os_error(&e, path))
+    og_io::write_atomic(path, body).map_err(|e| og_filters::os_error(&e, path))
 }
 
 #[cfg(test)]

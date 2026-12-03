@@ -30,6 +30,8 @@ assets/carrier_genes.tsv	GENCODE release 50 gene spans; Gregg et al., Genet Med 
 assets/chip_genes.tsv	OwnGenome, curated from the papers in the pmids column; Ensembl MANE Select codons and exons	-	GPL-3.0-or-later	Hand-curated from the papers in the pmids column
 assets/chip_genes_grch38.bed	GENCODE release 50 basic annotation gene records, https://www.gencodegenes.org/human/release_50.html	GENCODE 50	open access, no restriction on use (EMBL-EBI terms of use)	Source: GENCODE release 50
 assets/construct_variants.tsv	OwnGenome, curated from ClinVar (canonical SPDI, E-utilities) and the papers it cites	ClinVar queried 2026-11-04	GPL-3.0-or-later	ClinVar's alleles, from its canonical SPDI
+assets/cpsr_acmg_primary.txt	OwnGenome, the shared HGNC symbols in the ACMG SF v3.3 list and CPSR's GRCh38 panel 0	PCGR refdata 20260620	factual gene symbols and membership	Source: PCGR refdata 20260620 GRCh38
+assets/data-sources.tsv	OwnGenome; the URLs, checksums and sizes of each source as its server publishes them	-	GPL-3.0-or-later	every file setup downloads
 assets/deep_intronic_sites.tsv	OwnGenome, curated from ClinVar (canonical SPDI, E-utilities) and the papers it cites	ClinVar queried 2026-11-04	GPL-3.0-or-later	ClinVar's alleles on the plus strand, from its canonical SPDI
 assets/everything.tsv	OwnGenome	-	GPL-3.0-or-later	-
 assets/families.example.tsv	OwnGenome, an example with made-up names	-	GPL-3.0-or-later	-
@@ -69,3 +71,5 @@ assets/traits.tsv	OwnGenome, curated from the primary papers in the pmids column
 assets/viewer/	OwnGenome	-	GPL-3.0-or-later	-
 assets/ystr_panel.tsv	FamilyTreeDNA Y-111 marker order and names (Y-STR Results Guide); HipSTR-references all_annot_markers.hg38.fixed.bed; NIST STRBase motifs	HipSTR-references commit cc9275210a10911721015ce908f30a12e4ea44ca, read 2026-10-25	marker order and names: reproduced for interoperability, no FamilyTreeDNA text copied; HipSTR-references: MIT (NOTICE); STRBase: NIST, not subject to US copyright	No FamilyTreeDNA text is copied | at commit cc9275210a10911721015ce908f30a12e4ea44ca (MIT)
 tests/fixtures/consumer_export/sites.tsv.gz	23andme2vcf's 23andMe v5 site list (Rob Long); NCBI dbSNP b157 (tests/fixtures/consumer_export/README.md)	dbSNP b157	23andme2vcf: MIT (assets/licences/23andme2vcf-LICENSE.txt); dbSNP: no restriction on use	-
+tests/parity/inputs/str-catalog/STRchive-disease-loci-v2.28.0.hg38.expansionhunter.json.gz	STRchive (Hiatt et al. 2025, github.com/dashnowlab/STRchive), release file gzipped byte for byte	v2.28.0	CC-BY-4.0	-
+tests/parity/inputs/str-catalog/STRchive-loci-v2.28.0.json.gz	STRchive (Hiatt et al. 2025, github.com/dashnowlab/STRchive), release file gzipped byte for byte	v2.28.0	CC-BY-4.0	-

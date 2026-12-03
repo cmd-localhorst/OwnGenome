@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      OG: ${{ github.workspace }}/rust/target/release/og
+      OG: ${{ github.workspace }}/rust/target/debug/og
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -37,7 +37,7 @@ jobs:
 
       - name: Build og
         working-directory: rust
-        run: cargo build --release --locked -p og --no-default-features
+        run: cargo build --locked -p og --no-default-features
 
       - name: Self-test (a planted home path, address, diplotype, rsID genotype and repeat count, and a scan of no text file, must be caught)
         run: scripts/ci/check-personal-data.sh --self-test

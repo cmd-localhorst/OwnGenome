@@ -17,7 +17,7 @@
 . "$(dirname "$0")/lib.sh"
 
 echo "+ scripts/setup.sh --parascopy-data"
-"${REPO}/scripts/setup.sh" --parascopy-data "$GENOME_DIR"
+"${REPO}/bin/og" setup install --parascopy-data "$GENOME_DIR"
 check "setup.sh --parascopy-data installed the homology table" \
   test -s "${GENOME_DIR}/reference/parascopy-${PARASCOPY_DATA_VERSION}/homology_table/GRCh38.bed.gz"
 

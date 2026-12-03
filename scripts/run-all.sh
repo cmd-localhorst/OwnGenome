@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # run-all.sh: the whole pipeline for one sample: validate-setup.sh, then main.nf with -resume (a rerun redoes only what changed).
 # Usage: GENOME_DIR=/data ./scripts/run-all.sh <sample> <male|female> [nextflow options]
-#   Options after the sex go to `nextflow run` as given (--sex_check warn), except -bg. --max_cpus (THREADS) and --max_memory
+#   Options after the sex go to `nextflow run` as given (--sex_check warn), except -bg, and -w or -work-dir, which become
+#   one absolute -w: the work directory validate-setup.sh checks (below). --max_cpus (THREADS) and --max_memory
 #   cap each task (default: the host's); they do not limit how much runs at once: Nextflow fills the machine's CPUs and RAM.
 #   When the container engine has less (Docker Desktop and colima run the containers in a VM), the defaults are the
 #   engine's, and <sample>/nextflow/executor.config makes Nextflow fill only that.
@@ -11,6 +12,8 @@
 # With INPUT=auto, the first match is an indexed BAM with an indexed VCF, an indexed BAM, the two gzipped FASTQs,
 #   or an indexed VCF. The previous samplesheet can be reused while its files exist and its BAM matches ALIGN_DIR,
 #   if it ranks as high as the first match or the previous run did not finish.
+# The stall watchdog names unfinished tasks after --max_time plus OWNGENOME_STALL_GRACE_SECONDS (default 3600).
+# It stops exact task containers when possible. If the driver is interrupted, the sample must run fresh before reports.
 # Switches: INPUT=auto (default), fastq (align and call), bam (call from the indexed BAM), or vcf (use the indexed
 #   VCF alone). With auto, only a BAM+VCF row takes the indexed gVCF beside the VCF. With fastq or bam, DeepVariant
 #   writes a VCF and a gVCF. With vcf, the samplesheet gives PharmCAT and PRS the variant sites from the VCF.
@@ -22,8 +25,7 @@
 #   HLA_QC=true (OptiType beside T1K: HLA-A and HLA-B reach PharmCAT only when both agree);
 #   PRS_ACADEMIC=true (--pgs_academic true: step 25 also scores the four PGS Catalog scores free for academic research
 #   use only, after setup.sh --prs-academic; without it summary.json lists them as skipped);
-#   CPSR_SECONDARY_FINDINGS=false (--cpsr_secondary_findings false: step 17's CPSR reports the cancer genes only, not
-#   the ACMG SF genes; the report's own secondary-findings card from step 23 stays);
+#   CPSR_SECONDARY_FINDINGS=false hides secondary findings and keeps primary cancer findings;
 #   HPO=HP:0001250,HP:0001263 (the symptoms as HPO ids: step 48 ranks the variants that could explain them with Exomiser,
 #   after setup.sh --exomiser-data);
 #   EVERYTHING=true (every optional step of assets/everything.tsv: every --tools name, KIR, HLA_QC, PRS_ACADEMIC, GRIDSS,
@@ -51,7 +53,7 @@
 #   A step without its data or BAM is skipped. A report-only tool whose task fails is skipped, and its step is marked
 #   failed (logs/run_status.tsv). Results are published by hard link when work/ and GENOME_DIR share a filesystem,
 #   you passed no -w, -c or --publish_dir_mode, and you run as root or Linux's fs.protected_hardlinks is 0. Every
-#   published file is yours (tasks run as you; Nextflow gives the CPSR and CNVPYTOR work files back), but this
+#   published file is yours (tasks run as you; CNVPYTOR and MITO_VARIANTS, which run as root, give their work files back), but this
 #   condition is kept as it was.
 # logs/run_status.tsv keeps this command with its switches: bin/og recheck --rerun replays it when a newer
 #   ClinVar or catalog changes a result (docs/recheck.md).
@@ -62,6 +64,8 @@ SAMPLE=${1:-} SEX=${2:-}
   [ -z "$SEX" ] || echo "ERROR: sex must be 'male' or 'female', got '${SEX}'."; } >&2; exit 2; }
 ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404)) || { echo "ERROR: run-all.sh needs bash 4.4 or later (this is ${BASH_VERSION}); on macOS: brew install bash" >&2; exit 2; }
 shift 2; SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd) USER_THREADS=${THREADS:-}
+STALL_GRACE_SECONDS=${OWNGENOME_STALL_GRACE_SECONDS:-3600}
+[[ "$STALL_GRACE_SECONDS" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "ERROR: OWNGENOME_STALL_GRACE_SECONDS must be a positive integer of at most nine digits." >&2; exit 2; }
 # The live site's ingest port (og live serve, docs/live-site.md), checked before anything is recorded. It speaks plain
 # HTTP and takes /ingest/<run> with its token (STATE_DIR/ingest-token) as the HTTP Basic password: https or another path
 # would lose every post. A URL that holds the token (http://host:port/<token>) is split here: the token goes to
@@ -85,7 +89,7 @@ fi
 SWITCHES=(GENOME_DIR INPUT SKIP_VALIDATION THREADS SKIP_TRIM INTERVALS ALIGN_DIR TOOLS KIR HLA_QC PRS_ACADEMIC HPO CPSR_SECONDARY_FINDINGS REF_FASTA EH_CATALOG
   MANTA_CALL_REGIONS PARASCOPY_POPULATION PARAPHASE_REGIONS ANCESTRY_PANEL ANCESTRY_FINE_DIR ARCHAIC_DIR ARCHAIC_POP
   PGSC_CALC_DIR ANCIENT_PANEL_DIR VIRAL_REF MEGANE_KMERS MOCHA_DATA GRIDSS TIDDIT IMPUTATION SOMATIC EXTRA_CALLERS BENCHMARK
-  FAMILIES OWNGENOME_LIVE_URL OWNGENOME_LIVE_STATE_DIR LOCITYPER_DATA LOCITYPER_BG_REGION EVERYTHING NXF_VER NXF_WORK NXF_HOME NXF_OFFLINE)
+  FAMILIES OWNGENOME_LIVE_URL OWNGENOME_LIVE_STATE_DIR LOCITYPER_DATA LOCITYPER_BG_REGION EVERYTHING NXF_VER NXF_WORK NXF_HOME NXF_OFFLINE OWNGENOME_STALL_GRACE_SECONDS)
 RERUN_CMD="cd $(printf '%q' "$PWD") && "; for v in "${SWITCHES[@]}"; do [ -z "${!v+x}" ] || RERUN_CMD+="${v}=$(printf '%q' "${!v}") "; done
 RERUN_CMD+=$(printf '%q ' "${SCRIPT_DIR}/run-all.sh" "$SAMPLE" "$SEX" "$@"); RERUN_CMD=${RERUN_CMD% }
 # With -bg nextflow returns at once, and the steps would be recorded and the reports written before the run ends.
@@ -106,12 +110,35 @@ if [ -n "${OWNGENOME_LIVE_URL:-}" ] && [ -z "${OWNGENOME_LIVE_TOKEN:-}" ]; then
 fi
 # shellcheck source=lib/common.sh
 . "${SCRIPT_DIR}/lib/common.sh"
+# shellcheck source=lib/secondary-findings.sh
+. "${SCRIPT_DIR}/lib/secondary-findings.sh"
+# shellcheck source=scripts/lib/nextflow-watchdog.sh
+. "${SCRIPT_DIR}/lib/nextflow-watchdog.sh"
+# shellcheck source=scripts/lib/nextflow-launch.sh
+. "${SCRIPT_DIR}/lib/nextflow-launch.sh"
 validate_sample "$SAMPLE"
 # An exome (--model_type WES, as main.nf reads it): EXOME_TOOLS are the --tools names workflows/exome.nf leaves out,
 # read from its exome_skipped_tools(), the one list both paths use.
-EXOME="" EXOME_TOOLS="" prev=""
-for a in "$@"; do case "${prev}:${a}" in --model_type:WES|*:--model_type=WES) EXOME=1 ;; esac; prev=$a; done
-if [ -n "$EXOME" ]; then
+RUN_MODEL=WGS
+expect_model=false
+for a in "$@"; do
+  if $expect_model; then
+    RUN_MODEL=$a
+    expect_model=false
+    continue
+  fi
+  case "$a" in
+    --model_type) expect_model=true ;;
+    --model_type=*) RUN_MODEL=${a#*=} ;;
+  esac
+done
+if $expect_model || [[ "$RUN_MODEL" != WGS && "$RUN_MODEL" != WES ]]; then
+  echo "ERROR: --model_type must be WGS or WES." >&2
+  exit 2
+fi
+EXOME="" EXOME_TOOLS=""
+if [ "$RUN_MODEL" = WES ]; then
+  EXOME=1
   EXOME_TOOLS=$(sed -n '/^def exome_skipped_tools()/,/^}/p' "${PGP_ROOT}/workflows/exome.nf" | { grep -o "'[a-z0-9_]*'" || true; } | tr -d "'" | tr '\n' ' ')
   [ -n "$EXOME_TOOLS" ] || { echo "ERROR: --model_type WES: no step list in exome_skipped_tools() of ${PGP_ROOT}/workflows/exome.nf" >&2; exit 2; }
 fi
@@ -135,12 +162,58 @@ if [[ "${EVERYTHING:-}" =~ ^(true|1)$ ]]; then
   echo "[Everything] EVERYTHING=true: every optional step (${EVF}); one that lacks its data stops the run before Nextflow"
 fi
 G=$GENOME_DIR S="${GENOME_DIR}/${SAMPLE}" LOG_DIR="${GENOME_DIR}/${SAMPLE}/logs" T=${TOOLS:-} C=${EXTRA_CALLERS:-}
+# The last --outdir is what Nextflow uses. Relative paths start in its launch directory.
+NF_OUTDIR="$G" previous=""
+for option in "$@"; do
+  if [ "$previous" = --outdir ]; then
+    NF_OUTDIR=$option
+    previous=""
+  else
+    case "$option" in --outdir=*) NF_OUTDIR=${option#*=} ;; esac
+    previous=$option
+  fi
+done
+case "$NF_OUTDIR" in /*) ;; *) NF_OUTDIR="$S/nextflow/$NF_OUTDIR" ;; esac
+if [ "$NF_OUTDIR" != "$G" ]; then require_complete_pipeline_outputs "$G" "$SAMPLE" || exit 1; fi
+resume=(-resume)
+recovery=""
+sentinel="$NF_OUTDIR/$SAMPLE/.owngenome-incomplete"
+if [[ -e "$sentinel" || -L "$sentinel" ]]; then
+  if [[ ! -f "$sentinel" || -L "$sentinel" ]]; then
+    require_complete_pipeline_outputs "$NF_OUTDIR" "$SAMPLE"
+    exit 1
+  fi
+  recovery=$(cat "$sentinel") || exit 1
+  [ -n "$recovery" ] || { require_complete_pipeline_outputs "$NF_OUTDIR" "$SAMPLE"; exit 1; }
+  for option in "$@"; do
+    case "$option" in -resume|-resume=*) require_complete_pipeline_outputs "$NF_OUTDIR" "$SAMPLE"; exit 2 ;; esac
+  done
+  resume=()
+  echo "Restarting $SAMPLE without -resume because the previous run left incomplete outputs."
+fi
 B="${S}/${ALIGN_DIR:-aligned}/${SAMPLE}_sorted.bam" V="${S}/vcf/${SAMPLE}.vcf.gz" F="${S}/fastq/${SAMPLE}_R"
 input_mode=${INPUT:-auto}
-row="" input_files=()
+SHEET="${S}/nextflow/samplesheet.csv"
+row="" input_files=() original_gvcf="" original_gvcf_index=""
 # Check an explicit input before replacing the previous run's status or samplesheet.
 case "$input_mode" in
-  auto) ;;
+  auto)
+    if [ -n "$recovery" ]; then
+      IFS=, read -r recorded_sample fastq1 fastq2 bam bam_index vcf vcf_index _ original_gvcf original_gvcf_index \
+        < <(sed -n '2p' "$SHEET" 2>/dev/null) || true
+      if [ "$recorded_sample" != "$SAMPLE" ] || [ -z "$fastq1$bam$vcf" ]; then
+        echo "ERROR: No original inputs for $SAMPLE in $SHEET. Restore the inputs before choosing INPUT." >&2
+        exit 2
+      fi
+      for f in "$fastq1" "$fastq2" "$bam" "$bam_index" "$vcf" "$vcf_index" "$original_gvcf" "$original_gvcf_index"; do
+        [ -z "$f" ] || [ -f "$f" ] || { echo "ERROR: Original input is missing: $f. Restore it before rerunning." >&2; exit 2; }
+      done
+      if [[ -z "$original_gvcf" && -n "$original_gvcf_index" || -n "$original_gvcf" && -z "$original_gvcf_index" ]]; then
+        echo "ERROR: The original samplesheet $SHEET has an incomplete gVCF pair." >&2
+        exit 2
+      fi
+      row="$fastq1,$fastq2,$bam,$bam_index,$vcf,$vcf_index"
+    fi ;;
   fastq) input_files=("${F}1.fastq.gz" "${F}2.fastq.gz"); row="${F}1.fastq.gz,${F}2.fastq.gz,,,," ;;
   bam) input_files=("$B" "${B}.bai"); row=",,${B},${B}.bai,," ;;
   vcf) input_files=("$V" "${V}.tbi"); row=",,,,${V},${V}.tbi" ;;
@@ -150,8 +223,18 @@ for f in "${input_files[@]}"; do
   [ -f "$f" ] || { echo "ERROR: INPUT=${input_mode} requires ${f}." >&2; exit 2; }
 done
 on() { [[ "${!1:-}" =~ ^(true|1)$ ]]; }
-SF=${CPSR_SECONDARY_FINDINGS:-true}  # as scripts/17-cpsr.sh reads it: unset or empty is true, else true or false only
+SF_EXPLICIT=${CPSR_SECONDARY_FINDINGS:-}
+prev=""
+for a in "$@"; do
+  case "$prev:$a" in
+    --cpsr_secondary_findings:*) SF_EXPLICIT=$a ;;
+    *:--cpsr_secondary_findings=*) SF_EXPLICIT=${a#*=} ;;
+  esac
+  prev=$a
+done
+SF=$(secondary_findings_setting "$S" "$SF_EXPLICIT")
 [[ "$SF" =~ ^(true|false)$ ]] || { echo "ERROR: CPSR_SECONDARY_FINDINGS must be true or false, got '${SF}'" >&2; exit 2; }
+save_secondary_findings_setting "$S" "$SF" "$SF_EXPLICIT"
 # The ClinVar files are shared by every sample of GENOME_DIR. bin/og recheck --refresh-clinvar holds this
 # lock while it replaces them; the run holds it shared on fd 7 until it ends, so a run waits for a refresh going on
 # and a refresh refuses while a run goes on. Without flock (macOS: brew install flock) nothing waits here.
@@ -168,7 +251,27 @@ if ! command -v nextflow >/dev/null 2>&1 || [[ ! "${java_major:-}" =~ ^[0-9]+$ ]
   printf '%s\n' "ERROR: run-all.sh starts the Nextflow pipeline and needs Java 17 or later (found: ${java_major:-none}) and Nextflow ($(command -v nextflow || echo 'not on PATH'))." \
     "  Install the release CI validates:  curl -s https://get.nextflow.io | NXF_VER=${NEXTFLOW_VERSION} bash && sudo mv nextflow /usr/local/bin/" \
     "  Or run the steps one by one: ./scripts/<step>.sh ${SAMPLE} (docs/getting-started.md)." >&2; exit 2; fi
-on SKIP_VALIDATION || INPUT="$input_mode" "${SCRIPT_DIR}/validate-setup.sh" "$SAMPLE" \
+# The work directory of this run, resolved once: the last nonempty -w or -work-dir, else NXF_WORK, else work. A relative
+# one is under <sample>/nextflow (and a relative GENOME_DIR under the current folder); then . and .. are dropped as
+# text, as Nextflow does. That absolute path goes to validate-setup.sh as NXF_WORK and to Nextflow as its only -w (the
+# -w and -work-dir given are left out of NFO, the options passed on), so Nextflow resolves nothing itself:
+# NXF_FILE_ROOT, a user.dir in NXF_OPTS or a workDir in a -c config cannot move the tasks from the folder checked.
+WD=${NXF_WORK:-} NFO=() prev=""
+for a in "$@"; do
+  case "$prev" in -w|-work-dir) [ -z "$a" ] || WD=$a; prev=""; continue ;; esac
+  case "$a" in -w|-work-dir) ;; *) NFO+=("$a") ;; esac
+  prev=$a
+done
+case "${WD:=work}" in
+  *://*|file:*) echo "ERROR: run-all.sh runs Nextflow's tasks on this computer: give -w or NXF_WORK a local folder, not ${WD}" >&2; exit 2 ;;
+  /*) ;;
+  *) WD="${S}/nextflow/${WD}" ;;
+esac
+[[ "$WD" = /* ]] || { a=$(pwd -P && printf x); WD="${a%$'\n'x}/${WD}"; }
+a=""
+while IFS= read -r -d / p; do case "$p" in ''|.) ;; ..) a=${a%/*} ;; *) a+="/$p" ;; esac; done < <(printf '%s/' "$WD")
+WD=${a:-/}
+on SKIP_VALIDATION || INPUT="$input_mode" NXF_WORK="$WD" "${SCRIPT_DIR}/validate-setup.sh" "$SAMPLE" \
   || { echo "ERROR: setup validation failed; fix the items above. To bypass: SKIP_VALIDATION=true $0 ${SAMPLE} ${SEX}" >&2; exit 1; }
 # og (bin/.og) built from another rust/ than this checkout's stops the run, SKIP_VALIDATION or not (rust/og.sh); before the family plan, which runs og.
 [ ! -f "${PGP_ROOT}/rust/og.sh" ] || OG_MSG=$(bash "${PGP_ROOT}/rust/og.sh" check 2>&1) || { echo "$OG_MSG" >&2; exit 2; }
@@ -188,21 +291,30 @@ if [ -n "${FAMILIES:-}" ]; then
   else echo "[Family] ${SAMPLE} is in no family of ${FAMILIES}"; fi
 fi
 mkdir -p "${S}/nextflow" "$LOG_DIR"
-GENOME_DIR="$G" bash "${PGP_ROOT}/bin/write_manifest.sh" "$SAMPLE" run-all.sh "$SEX" || echo "WARNING: could not write ${S}/run_manifest.tsv"
-STATUS="${LOG_DIR}/run_status.tsv"  # og summary collect marks results older than this run stale
-# EVERYTHING=true can still refuse before Nextflow: keep the last run's status to put back then.
-[ -z "$EV" ] || [ ! -f "$STATUS" ] || cp "$STATUS" "${STATUS}.prev"
+write_run_manifest() {
+  GENOME_DIR="$G" MODEL_TYPE="$RUN_MODEL" bash "${PGP_ROOT}/bin/write_manifest.sh" "$SAMPLE" run-all.sh "$SEX"
+}
+write_run_manifest || echo "WARNING: could not write ${S}/run_manifest.tsv"
+STATUS_STAGE=$(mktemp -d "$LOG_DIR/.run-status.XXXXXXXX")
+STATUS="$STATUS_STAGE/run_status.tsv"
+started=false
+publish_progress() {
+  bash "$SCRIPT_DIR/publish-run.sh" progress "$S" "$OWNGENOME_RUN_ID" "$STATUS"
+}
 printf '# run-all.sh: when this run started and how each step ended\nmeta\tstarted_epoch\t%s\nmeta\tstarted_utc\t%s\nmeta\tdeclared_sex\t%s\nmeta\tcommand\t%s\nmeta\tswitches\t%s\n' \
   "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" "$SEX" "$RERUN_CMD" "${SWITCHES[*]}" > "$STATUS"
+[ "$SF" != false ] || printf 'meta\tcpsr_secondary_findings\tfalse\n' >> "$STATUS"
 # As run-all.sh ends, however it ends: a step still 'planned' did not finish, and the time is recorded
 # (og run state reads both). A planned row gives way to the step's result, so each step keeps one row.
 finish_status() {
   local rc=$?
-  live_post "$SAMPLE" "{\"event\":\"pgp_run_finished\",\"exit\":${rc},\"utcTime\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  if ! $started; then rm -rf "$STATUS_STAGE"; return; fi
+  live_post "$SAMPLE" "{\"event\":\"pgp_run_finished\",\"exit\":${rc},\"utcTime\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"runId\":\"$OWNGENOME_RUN_ID\"}"
   awk -F'\t' -v OFS='\t' 'NR == FNR { if ($1 == "step" && $3 != "planned") ended[$2] = 1; next }
     $1 == "step" && $3 == "planned" { if ($2 in ended) next; $3 = "not finished" } { print }' "$STATUS" "$STATUS" \
     > "${STATUS}.tmp" && mv "${STATUS}.tmp" "$STATUS" || true
-  printf 'meta\tfinished_utc\t%s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$STATUS" || true
+  printf 'meta\tfinished_utc\t%s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$STATUS" && publish_progress || true
+  rm -rf "$STATUS_STAGE"
 }
 trap finish_status EXIT
 NF=() SEL=() RUNS=() KNOWN="" OPTIN=()  # every step of a default run: it runs, or it is skipped with the reason
@@ -265,12 +377,23 @@ done
 # (ALIGN_DIR) and either it starts no earlier in that list or the run that wrote it did not end (so -resume continues it).
 # A run ended when main.nf wrote process_status.tsv with no failed, ignored or unfinished task: after it, a FASTQ row
 # gives way to the BAM and VCF that run produced.
-SHEET="${S}/nextflow/samplesheet.csv"
+pipeline_finished_without_failures() {
+  local launch_dir=$1
+  [[ ! -e "$launch_dir/failed_tasks.tsv" && ! -L "$launch_dir/failed_tasks.tsv" ]] &&
+    awk -F'\t' '
+      NR == 1 {
+        complete = $0 == "process\tsucceeded\tcached\tfailed\tignored\tunfinished"
+        next
+      }
+      NF != 6 || $4 !~ /^0$/ || $5 !~ /^0$/ || $6 !~ /^0$/ { complete = 0; exit }
+      END { exit !complete }
+    ' "$launch_dir/process_status.tsv" 2>/dev/null
+}
 rank() { local f1 b v; IFS=, read -r f1 _ b _ v _ <<< "$1"  # 1 BAM+VCF, 2 BAM, 3 FASTQ, 4 VCF: the order of the first match
   if [ -n "$b" ] && [ -n "$v" ]; then echo 1; elif [ -n "$b" ]; then echo 2; elif [ -n "$f1" ]; then echo 3; else echo 4; fi; }
-if [ "$input_mode" = auto ]; then
-  first="" ended="" PT="${S}/nextflow/process_status.tsv"
-  [ ! -s "$PT" ] || ! awk -F'\t' 'NR > 1 && ($4 + $5 + $6) > 0 {bad = 1} END {exit bad}' "$PT" || ended=1
+if [ "$input_mode" = auto ] && [ -z "$recovery" ]; then
+  first="" ended=""
+  pipeline_finished_without_failures "${S}/nextflow" && ended=1
   [ ! -f "$SHEET" ] || row=$(awk -F, 'NR == 2 {print $2","$3","$4","$5","$6","$7}' "$SHEET")
   IFS=, read -r -a cols <<< "$row"; for f in "${cols[@]}"; do [ -z "$f" ] || [ -e "$f" ] || row=""; done
   [ "${cols[2]:-}" = "$B" ] || [ -z "${cols[2]:-}${ALIGN_DIR:-}" ] || row=""
@@ -286,9 +409,12 @@ if [ -n "$f1" ]; then
   echo "Starting from FASTQ: aligning and calling"
 elif [ -n "$fb" ] && [ -n "$fv" ]; then
   echo "Starting from the existing BAM and VCF: alignment and calling are reused"
-  if [ -f "$GV" ] && [ -f "${GV}.tbi" ]; then
-    GCOL=",gvcf,gvcf_index" GROW=",${GV},${GV}.tbi"
-    echo "NOTE: PharmCAT and PRS read the gVCF beside it (${GV})."
+  if [ -z "$recovery" ] && [ -f "$GV" ] && [ -f "${GV}.tbi" ]; then
+    original_gvcf=$GV original_gvcf_index=${GV}.tbi
+  fi
+  if [ -n "$original_gvcf" ]; then
+    GCOL=",gvcf,gvcf_index" GROW=",$original_gvcf,$original_gvcf_index"
+    echo "NOTE: PharmCAT and PRS read its gVCF ($original_gvcf)."
   else
     echo "NOTE: starting from the existing VCF, with no gVCF with its index beside it (${GV}). PharmCAT and PRS read its variant sites only. Set INPUT=bam to call again and write a gVCF."
   fi
@@ -326,7 +452,7 @@ plan "23 Clinical filter" clinical_filter "${VEPW:+needs VEP, ${VEPW}}" || true
 plan "31 slivar" slivar "${VEPW:+needs VEP, ${VEPW}}" || true
 plan "17 CPSR" cpsr "$(need "${G}/vep_cache/homo_sapiens/${PCGR_VEP_CACHE_RELEASE}_GRCh38/info.txt" "${G}/pcgr_data/${PCGR_DATA_BUNDLE}/data")" \
   && NF+=(--pcgr_data "${G}/pcgr_data/${PCGR_DATA_BUNDLE}" --vep_cache_cpsr "${G}/vep_cache")
-[[ " ${SEL[*]} " != *" cpsr "* ]] || [ "$SF" = true ] \
+[ "$SF" = true ] \
   || { NF+=(--cpsr_secondary_findings false); echo "    (CPSR_SECONDARY_FINDINGS=false: CPSR reports the cancer genes only)"; }
 plan "18 CNVpytor" cnvpytor "$(need "${G}/reference/cnvpytor/gc_hg38.pytor")" && NF+=(--cnvpytor_resources "${G}/reference/cnvpytor")
 plan "05 AnnotSV" annotsv "$(need "${G}/annotsv_annotations/Annotations_Human/Genes/GRCh38")" && NF+=(--annotsv_annotations "${G}/annotsv_annotations")
@@ -447,16 +573,21 @@ if [[ ",${T// /}," == *",locityper,"* ]]; then plan "53 Hard loci (Locityper)" l
   && NF+=(--locityper_data "$LD") && { [ -z "${LOCITYPER_BG_REGION:-}" ] || NF+=(--locityper_bg_region "$LOCITYPER_BG_REGION"); } || true; else KNOWN+=" locityper"; fi
 for t in ${T//,/ }; do [[ "${KNOWN} " == *" ${t} "* ]] || { echo "ERROR: unknown step '${t}' in TOOLS. Known:${KNOWN}" >&2; exit 2; }; done
 # Step 4b (GRIDSS=true) runs after the pipeline, and GRIDSS needs the classic BWA index beside the reference, which
-# setup.sh does not build: check it now, so the run stops here and not after hours of pipeline.
+# setup.sh builds only when asked (--bwa-index): check it now, so the run stops here and not after hours of pipeline.
 if [ -n "$EV" ] && [ -n "$NOBAM" ]; then for e in amb ann bwt pac sa; do [ -f "${REF_FASTA}.${e}" ] || {
-  EVMISS+=("04b GRIDSS (GRIDSS=true): classic BWA index not installed: ${REF_FASTA#"$G"/}.${e}; install: bwa index (docs/04b-gridss.md)"); break; }; done; fi
+  EVMISS+=("04b GRIDSS (GRIDSS=true): classic BWA index not installed: ${REF_FASTA#"$G"/}.${e}; install: ./scripts/setup.sh --bwa-index (docs/04b-gridss.md)"); break; }; done; fi
 if [ "${#EVMISS[@]}" -gt 0 ]; then
   { echo "ERROR: EVERYTHING=true runs every optional step, and ${#EVMISS[@]} cannot run (Nextflow did not start):"; printf '  %s\n' "${EVMISS[@]}"
     echo "Install what is missing, or run without EVERYTHING=true to skip them."; } >&2
   # Nothing ran: the last run's status stays as it was (or there is none), and no run-finished event goes out.
-  trap - EXIT; if [ -f "${STATUS}.prev" ]; then mv "${STATUS}.prev" "$STATUS"; else rm -f "$STATUS"; fi; exit 2
+  exit 2
 fi
-rm -f "${STATUS}.prev"
+# Switch identity before the staged progress is committed.
+OWNGENOME_RUN_ID=$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')
+export OWNGENOME_RUN_ID
+bash "$SCRIPT_DIR/publish-run.sh" start "$S" "$OWNGENOME_RUN_ID"
+started=true
+publish_progress
 arg --cytoband "$(data_file cytoband || true)"; ! GEX=$(data_file gencode_exons) || NF+=(--gencode_exons "$GEX"); arg --delly_exclude "$(data_file delly_exclude || true)"; arg --manta_call_regions "${MANTA_CALL_REGIONS:-}"
 # Step 20's annotation of the chrM calls (MITO_VARIANTS_ANNOTATE): ClinVar with its index, and gnomAD's chrM sites.
 MC="${G}/clinvar/clinvar_chr.vcf.gz"; if [ -s "$MC" ] && [ -s "${MC}.tbi" ]; then NF+=(--mito_clinvar "$MC"); fi; arg --gnomad_mito "${G}/gnomad_mito/${GNOMAD_MITO_URL##*/}"
@@ -491,7 +622,7 @@ if [ -n "$EX" ]; then
 else rm -f "$EXC"; fi
 # Publish by hard link when it is sure to work: the BAM and every other output are then stored once, not twice.
 # Nextflow does not fall back to a copy when a link fails; the run stops. The docker profile runs tasks as you, and
-# Nextflow's docker.fixOwnership gives the work files of CPSR and CNVPYTOR (which run as root) back to you, so every
+# CNVPYTOR and MITO_VARIANTS (which run as root) give their work files back to you when their scripts end, so every
 # published file is yours. Linux lets another user link a file it does not own only when fs.protected_hardlinks is 0;
 # the condition from when tasks ran as root is kept as it was: root or protected_hardlinks 0, and a probe link from
 # work/ to GENOME_DIR that works.
@@ -532,15 +663,27 @@ if [ -n "${OWNGENOME_LIVE_URL:-}" ]; then
 else
   rm -f "${S}/nextflow/live.config"
 fi
-live_step() { live_post "$SAMPLE" "{\"event\":\"pgp_step\",\"step\":\"$1\",\"state\":\"$2\",\"utcTime\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"; }
+live_step() { live_post "$SAMPLE" "{\"event\":\"pgp_step\",\"step\":\"$1\",\"state\":\"$2\",\"utcTime\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"runId\":\"$OWNGENOME_RUN_ID\"}"; }
 echo "[Nextflow ${NXF_VER}] launch directory ${S}/nextflow: .nextflow.log, and every task's files under work/"
 FT="${S}/nextflow/failed_tasks.tsv" PT="${S}/nextflow/process_status.tsv"; rm -f "$FT" "$PT"  # main.nf writes both as the run ends
 # Every step that will run, before it starts: 'planned' until its result row (og run state shows the run as it goes).
 for n in "${RUNS[@]}" "${OPTIN[@]}"; do n=${n%%-*}; [[ "$n" != [0-9]* ]] || printf 'step\t%s\tplanned\n' "$n" >> "$STATUS"; done
+publish_progress
 # An earlier run's OwnHealth file goes before any result changes, so a run cut short never leaves it beside new results.
 rm -f "${S}/facts/${SAMPLE}_genome_facts.json"
-rc=0; (cd "${S}/nextflow" && nextflow run "${PGP_ROOT}/main.nf" -profile docker -resume --input "$SHEET" --reference "$REF_FASTA" \
-  --outdir "$G" --tools "$(IFS=,; echo "${SEL[*]}")" "${NF[@]}" "$@") || rc=$?
+# Until the driver logs its resolved --max_time, use the default task time plus the margin.
+rc=0; run_nextflow "${S}/nextflow" "$((172800 + STALL_GRACE_SECONDS))" "$NF_OUTDIR" "$SAMPLE" "$STALL_GRACE_SECONDS" run "${PGP_ROOT}/main.nf" -profile docker "${resume[@]}" -w "$WD" --input "$SHEET" --reference "$REF_FASTA" \
+  --outdir "$G" --tools "$(IFS=,; echo "${SEL[*]}")" "${NF[@]}" ${NFO[@]+"${NFO[@]}"} || rc=$?
+if "$NEXTFLOW_OUTPUTS_UNSAFE"; then exit "$rc"; fi
+if [ "$rc" -eq 0 ] && [ -n "$recovery" ]; then
+  if ! pipeline_finished_without_failures "${S}/nextflow"; then
+    echo "ERROR: Fresh recovery did not confirm completion of all tasks. See ${S}/nextflow/.nextflow.log." >&2
+  else
+    clear_incomplete_pipeline_outputs "$NF_OUTDIR" "$SAMPLE" "$recovery" || exit 1
+  fi
+fi
+require_complete_pipeline_outputs "$NF_OUTDIR" "$SAMPLE" || exit 1
+if [ "$G" != "$NF_OUTDIR" ]; then require_complete_pipeline_outputs "$G" "$SAMPLE" || exit 1; fi
 # A step's result is what Nextflow says of its tool's processes in this run. 'failed': a task failed (a report-only
 # tool's failure is ignored by the pipeline, which goes on; any other stops it). 'ok': the pipeline ended well, or it
 # stopped and process_status.tsv shows every process of the tool with a task that completed or came from the cache
@@ -616,16 +759,17 @@ family_steps() {
     *) printf 'step\t39\tskipped (%s)\n' "${d39#*$'\t'}" >> "$STATUS"; echo "  39 Couple carrier screen: skipped: ${d39#*$'\t'}" ;;
   esac
 }
+publish_progress
 # The OwnHealth file reads summary.json, so it is written only after step 24 wrote a fresh one.
 report=failed facts=skipped
 for sc in "${OPTIN[@]}" 24-html-report.sh generate-report.sh ownhealth-facts.sh; do
   [ "$sc" != ownhealth-facts.sh ] || [ "$report" = ok ] || { echo "[ownhealth-facts] skipped: 24-html-report.sh failed, so summary.json may be an earlier run's; an earlier run's OwnHealth file was removed"; continue; }
   [ "$sc" != 24-html-report.sh ] || family_steps
-  [ "$sc" != 24-html-report.sh ] || GENOME_DIR="$G" HLA_DAT="${H:-}" bash "${PGP_ROOT}/bin/write_manifest.sh" "$SAMPLE" run-all.sh "$SEX" || true
+  [ "$sc" != 24-html-report.sh ] || HLA_DAT="${H:-}" write_run_manifest || true
   if [[ "$sc" == [0-9]*-*.sh && "$sc" != 24-* ]]; then live_step "${sc%%-*}" started; fi
   r=ok; echo "[${sc%.sh}] log: ${LOG_DIR}/${sc%.sh}.log"; bash "${SCRIPT_DIR}/${sc}" "$SAMPLE" > "${LOG_DIR}/${sc%.sh}.log" 2>&1 || { r=failed failed=1; echo "  FAILED"; }
   case $sc in 24-html-report.sh) report=$r ;; ownhealth-facts.sh) facts=$r ;; esac
-  if [[ "$sc" == [0-9]*-*.sh && "$sc" != 24-* ]]; then printf 'step\t%s\t%s\n' "${sc%%-*}" "$r" >> "$STATUS"; live_step "${sc%%-*}" "$r"; fi
+  if [[ "$sc" == [0-9]*-*.sh && "$sc" != 24-* ]]; then printf 'step\t%s\t%s\n' "${sc%%-*}" "$r" >> "$STATUS"; publish_progress; live_step "${sc%%-*}" "$r"; fi
 done
 [ "$rc" -eq 0 ] || exit "$rc"
 [ "$facts" = ok ] && oh=", the OwnHealth file ${S}/facts/${SAMPLE}_genome_facts.json" || oh="; the OwnHealth file was not written (${facts})"

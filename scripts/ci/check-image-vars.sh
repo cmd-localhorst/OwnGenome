@@ -28,7 +28,7 @@ defined_names() {
 # scan FILE: print "R<TAB>NAME<TAB>LINE" for every *_IMAGE expansion the shell
 # would perform, and "A<TAB>NAME<TAB>LINE" for every NAME= assignment. It
 # follows shell quoting: nothing inside single quotes counts (a container's
-# own `bash -c '...'` body, a python -c string), comments do not count, a
+# own `bash -c '...'` body, an interpreter command string), comments do not count, a
 # quoted here-document body is skipped and an unquoted one only expands, and
 # $( ... ) opens a fresh quoting context. A `\$X_IMAGE` is not an expansion.
 scan() {

@@ -560,7 +560,7 @@ fn scatter(sp: &Spec) -> Result<String, Malformed> {
                 "<circle class=\"site\" cx=\"{}\" cy=\"{}\" r=\"5\" fill=\"{}\"/>",
                 f(x)?,
                 f(y)?,
-                Tone::Attention.colour()
+                m.tone.colour()
             )
         };
         body += &a(m, &inner);

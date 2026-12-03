@@ -28,10 +28,14 @@ for ext in amb ann bwt pac sa bwt.2bit.64; do echo placeholder > "$G/reference/G
 . /repo/versions.env
 mkdir -p "$G/vep_cache/homo_sapiens/${PCGR_VEP_CACHE_RELEASE}_GRCh38" "$G/pcgr_data/${PCGR_DATA_BUNDLE}/data"
 echo species > "$G/vep_cache/homo_sapiens/${PCGR_VEP_CACHE_RELEASE}_GRCh38/info.txt"
+# shellcheck source=/dev/null
+. /repo/scripts/ci/fake-docker/lib.sh
+use_output_hook
 # TIDDIT writes <prefix>.vcf; Octopus a finished bgzipped VCF and its index
 # (step 03d checks both); bcftools stats answers a count.
 cat > /work/hook <<'HOOK'
 #!/usr/bin/env bash
+. /work/host-path.sh
 args=" ${*:2} "
 case "$args" in
   *" octopus "*)
@@ -41,9 +45,11 @@ case "$args" in
     printf 'TBI\001' > "/work/genome${o#/genome}.tbi" ;;
   *" tiddit "*)
     o=$(echo "$args" | sed -n 's/.* -o \([^ ]*\) .*/\1/p')
-    mkdir -p "$(dirname "/work/genome${o#/genome}")"
-    printf '##fileformat=VCFv4.1\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n' > "/work/genome${o#/genome}.vcf" ;;
+    h=$(host_path "$o")
+    printf '##fileformat=VCFv4.1\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n' > "${h}.vcf"
+    exit ;;
   *" bcftools stats "*) printf 'SN\t0\tnumber of records:\t0\n' ;;
+  *" bcftools "*"/tiddit-work/"*) exec /work/hook-outputs "$@" ;;
 esac
 exit 0
 HOOK

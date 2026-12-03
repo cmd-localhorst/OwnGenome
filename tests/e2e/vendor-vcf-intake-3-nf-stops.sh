@@ -181,7 +181,7 @@ check_ge "nocontig38 has records" "$(vcf_count nocontig38/vcf/nocontig38.vcf.gz)
 
 for s in nocontig38 nocontig_shift; do
   echo "+ scripts/validate-setup.sh ${s}"
-  "${REPO}/scripts/validate-setup.sh" "$s" > "${CASE_TMP}/validate-${s}.log" 2>&1
+  "${REPO}/bin/og" setup check "$s" > "${CASE_TMP}/validate-${s}.log" 2>&1
   grep -E 'VCF|##contig' "${CASE_TMP}/validate-${s}.log" | sed 's/^/    | /'
 done
 V38=$(cat "${CASE_TMP}/validate-nocontig38.log")

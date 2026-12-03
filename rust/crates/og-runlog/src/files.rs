@@ -44,23 +44,42 @@ pub fn read_run_status(path: &Path) -> io::Result<Option<RunStatus>> {
     let Some(lines) = lines(path)? else {
         return Ok(None);
     };
-    let mut st = RunStatus::default();
-    for line in &lines {
-        let c: Vec<&str> = line.split('\t').collect();
-        if c.len() < 3 || c[0].starts_with('#') {
-            continue;
-        }
-        match c[0] {
-            "meta" => {
-                st.meta.insert(c[1].to_owned(), c[2].to_owned());
-            }
-            "step" => {
-                st.steps.insert(c[1].to_owned(), c[2].to_owned());
-            }
-            _ => {}
-        }
+    Ok(Some(RunStatus::from_lines(
+        lines.iter().map(String::as_str),
+    )))
+}
+
+/// `logs/run_status.tsv` from bytes already read (`og mcp` reads the file
+/// through its own confined reader), as [`read_run_status`] parses it.
+pub fn parse_run_status(bytes: &[u8]) -> io::Result<RunStatus> {
+    let lines = Lines::new(bytes, Utf8::Replace).collect::<io::Result<Vec<_>>>()?;
+    Ok(RunStatus::from_lines(lines.iter().map(String::as_str)))
+}
+
+impl RunStatus {
+    pub fn from_text(text: &str) -> Self {
+        Self::from_lines(text.lines())
     }
-    Ok(Some(st))
+
+    fn from_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut st = RunStatus::default();
+        for line in lines {
+            let c: Vec<&str> = line.split('\t').collect();
+            if c.len() < 3 || c[0].starts_with('#') {
+                continue;
+            }
+            match c[0] {
+                "meta" => {
+                    st.meta.insert(c[1].to_owned(), c[2].to_owned());
+                }
+                "step" => {
+                    st.steps.insert(c[1].to_owned(), c[2].to_owned());
+                }
+                _ => {}
+            }
+        }
+        st
+    }
 }
 
 /// One process's row of main.nf's `nextflow/process_status.tsv`.
@@ -143,13 +162,18 @@ pub fn read_events(path: Option<&Path>) -> io::Result<Vec<Value>> {
     }) else {
         return Ok(Vec::new());
     };
-    Ok(lines
-        .iter()
+    Ok(events_from_lines(lines.iter().map(String::as_str)))
+}
+
+/// Decode the JSON objects in a saved weblog snapshot.
+pub fn events_from_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<Value> {
+    lines
+        .into_iter()
         .map(|l| pycompat::text::strip(l, None))
         .filter(|l| !l.is_empty())
         .filter_map(|l| loads(l).ok())
         .filter(|v| matches!(v, Value::Object(_)))
-        .collect())
+        .collect()
 }
 
 /// `{section: (source path as summary.json gives it, its file time now)}`
@@ -200,6 +224,73 @@ pub fn read_manifest(path: Option<&Path>) -> io::Result<IndexMap<(String, String
     Ok(rows)
 }
 
+pub const PREFERENCE: &str = ".owngenome-secondary-findings";
+pub const FIELD: &str = "secondary_findings";
+
+/// The preference saved separately from any recorded launch command.
+pub fn saved_secondary_findings(dir: &Path) -> io::Result<Option<bool>> {
+    match std::fs::read_to_string(dir.join(PREFERENCE)) {
+        Ok(value) => match value.trim() {
+            "true" => Ok(Some(true)),
+            "false" => Ok(Some(false)),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, PREFERENCE)),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Read the current preference. On older runs the recorded launcher command
+/// can still be the only record of the opt-out.
+pub fn secondary_findings_enabled(dir: &Path) -> io::Result<bool> {
+    if let Some(value) = saved_secondary_findings(dir)? {
+        return Ok(value);
+    }
+    let status = read_run_status(&dir.join("logs/run_status.tsv"))?;
+    Ok(status.is_none_or(|status| {
+        if let Some(value) = status.meta.get("cpsr_secondary_findings") {
+            return value != "false";
+        }
+        !status
+            .meta
+            .get("command")
+            .and_then(|command| shlex::split(command))
+            .is_some_and(|words| recorded_opt_out(&words))
+    }))
+}
+
+fn recorded_opt_out(words: &[String]) -> bool {
+    // cd, working directory, &&, assignments, run-all.sh, sample, sex, switches
+    let Some(launcher) = words
+        .iter()
+        .skip(3)
+        .position(|word| word == "run-all.sh" || word.ends_with("/run-all.sh"))
+        .map(|index| index + 3)
+    else {
+        return false;
+    };
+    let mut off = words[3..launcher]
+        .iter()
+        .any(|word| word == "CPSR_SECONDARY_FINDINGS=false");
+    let mut args = words.iter().skip(launcher + 3);
+    while let Some(arg) = args.next() {
+        let setting = if arg == "--cpsr_secondary_findings" {
+            args.next().map(String::as_str)
+        } else {
+            arg.strip_prefix("--cpsr_secondary_findings=")
+        };
+        if let Some(setting) = setting {
+            off = setting == "false";
+        }
+    }
+    off
+}
+
+/// This artifact was generated with filtering enabled.
+pub fn filtered(value: &Value) -> bool {
+    matches!(value, Value::Object(fields) if fields.get(FIELD) == Some(&Value::Bool(false)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,7 +315,28 @@ mod tests {
         assert_eq!(st.steps["11"], "ok");
         assert_eq!(st.steps["14"], "skipped (no BAM)");
         assert!(read_run_status(&d.join("none")).unwrap().is_none());
+        let bytes = std::fs::read(&p).unwrap();
+        assert_eq!(parse_run_status(&bytes).unwrap(), st);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn secondary_findings_follow_the_recorded_launcher_command() {
+        let d = tmp("sf-recorded");
+        let logs = d.join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        let status = logs.join("run_status.tsv");
+        for command in [
+            "cd '/run folder' && CPSR_SECONDARY_FINDINGS=false ./scripts/run-all.sh S male",
+            "cd /run && ./scripts/run-all.sh S male --cpsr_secondary_findings false",
+            "cd /run && ./scripts/run-all.sh S male --cpsr_secondary_findings=false",
+        ] {
+            std::fs::write(&status, format!("meta\tcommand\t{command}\n")).unwrap();
+            assert!(!secondary_findings_enabled(&d).unwrap(), "{command}");
+        }
+        std::fs::write(d.join(PREFERENCE), "true\n").unwrap();
+        assert!(secondary_findings_enabled(&d).unwrap());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

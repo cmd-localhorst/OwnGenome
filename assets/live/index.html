@@ -18,7 +18,7 @@
   <a class="brand wordmark" href="/">Own<i>Genome</i></a>
   <nav class="crumbs" id="crumbs" aria-label="Where you are"><a href="/" id="home-crumb">People</a><span class="sep" aria-hidden="true">/</span><span id="run-name">{{run}}</span></nav>
   <div id="search-slot" class="search-slot"></div>
-  <nav class="links"><span class="livebadge" id="live-badge" hidden><span class="dot-live"></span><span id="live-text">Live</span></span> <a href="report.html" id="report-link">Report</a> <a href="/" id="home-link">All runs</a></nav>
+  <nav class="links"><span class="livebadge" id="live-badge" hidden><span class="dot-live"></span><span id="live-text">Live</span></span> <a href="report.html" id="report-link"{{report_link_attrs}}>Report</a>{{report_pending}} <a href="/" id="home-link">All runs</a></nav>
 </div></header>
 <div id="replay" class="replay" hidden>
   <button type="button" id="replay-play">Play</button>
@@ -36,7 +36,7 @@
         <p class="byline"><span id="run-state" class="badge">loading</span> <span class="mono">{{run}} · GRCh38</span></p>
       </div>
       <div class="actions" id="actions">
-        <a class="btn" href="report.html" id="report-btn">The full report (HTML)</a>
+        <a class="btn" href="report.html" id="report-btn"{{report_link_attrs}}>The full report (HTML)</a>{{report_pending}}
         <a class="btn ghost" href="#s10">Raw data and files</a>
       </div>
     </div>

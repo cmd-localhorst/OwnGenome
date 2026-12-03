@@ -50,6 +50,8 @@ workflow PGX {
     main:
     ch_versions    = Channel.empty()
     ch_clinvar_dir = Channel.empty()
+    ch_clinvar_pass = Channel.empty()
+    ch_clinvar_pass_index = Channel.empty()
     ch_clinvar_hits = Channel.empty()
     ch_clinvar_cdna = Channel.empty()
     ch_clinvar_scan = Channel.empty()
@@ -79,6 +81,8 @@ workflow PGX {
             Channel.value(file("${projectDir}/assets/deep_intronic_sites.tsv", checkIfExists: true))
         )
         ch_clinvar_dir = CLINVAR_SCREEN.out.isec_dir
+        ch_clinvar_pass = CLINVAR_SCREEN.out.pass_vcf
+        ch_clinvar_pass_index = CLINVAR_SCREEN.out.pass_vcf_index
         ch_clinvar_hits = CLINVAR_SCREEN.out.hits_tsv
         ch_clinvar_deep = CLINVAR_SCREEN.out.deep_intronic
         ch_clinvar_conf = CLINVAR_SCREEN.out.conflicting
@@ -244,6 +248,8 @@ workflow PGX {
 
     emit:
     clinvar_dir          = ch_clinvar_dir
+    clinvar_pass         = ch_clinvar_pass
+    clinvar_pass_index   = ch_clinvar_pass_index
     clinvar_cdna         = ch_clinvar_cdna        // [meta, <id>_clinvar_cdna_check.tsv]
     clinvar_cdna_scan    = ch_clinvar_scan        // [meta, <id>_clinvar_cdna_scan.tsv]
     clinvar_deep_intronic = ch_clinvar_deep       // [meta, <id>_clinvar_deep_intronic.tsv]

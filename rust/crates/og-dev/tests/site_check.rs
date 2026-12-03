@@ -570,3 +570,40 @@ fn usage() {
             .starts_with("usage: og dev site-check")
     );
 }
+
+#[test]
+fn skip_dir_keeps_target_checks_and_skips_app_html() {
+    let site = Site::new();
+    site.edit(
+        "site/index.html",
+        "<a href=\"#intro\">self</a>",
+        "<a href=\"#intro\">self</a> <a href=\"https://geiserx.github.io/OwnGenome/demo/\">demo</a>",
+    );
+    let args = |extra: &[&str]| -> (u8, String) {
+        let mut argv: Vec<String> = extra.iter().map(|s| (*s).to_owned()).collect();
+        argv.push(site.0.join("site").to_string_lossy().into_owned());
+        argv.push(site.0.join("zensical.toml").to_string_lossy().into_owned());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = site_check::cli(&argv, &mut out, &mut err);
+        (code, String::from_utf8(out).unwrap())
+    };
+    // Missing demo/index.html still fails even with --skip-dir demo.
+    let (code, out) = args(&["--skip-dir", "demo"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("missing demo/index.html"), "{out}");
+
+    // Adding demo/index.html plus a dynamic-anchor SPA page fails without --skip-dir
+    // and passes with --skip-dir demo.
+    site.write("site/demo/index.html", "<!doctype html><title>Demo</title>");
+    site.write(
+        "site/demo/runs/DEMO-001/index.html",
+        "<!doctype html><a href=\"#s10\">Raw data</a>",
+    );
+    let (code, out) = args(&[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no id 's10'"), "{out}");
+
+    let (code, out) = args(&["--skip-dir", "demo"]);
+    assert_eq!(code, 0, "{out}");
+}

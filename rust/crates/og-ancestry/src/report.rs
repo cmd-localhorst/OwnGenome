@@ -55,13 +55,16 @@ pub fn read_matrix(path: &Path) -> Result<Vec<Vec<f64>>> {
         n += 1;
         let mut row = Vec::new();
         for w in crate::split_ws(line) {
-            let x = pycompat::num::parse_float(w).map_err(|_| {
-                Fail(format!(
-                    "{}: line {n}: not a number: {}",
-                    path.display(),
-                    crate::repr(w)
-                ))
-            })?;
+            let x = pycompat::num::parse_float(w)
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| {
+                    Fail(format!(
+                        "{}: line {n}: not a number: {}",
+                        path.display(),
+                        crate::repr(w)
+                    ))
+                })?;
             row.push(x);
         }
         if !row.is_empty() {
@@ -112,7 +115,7 @@ pub fn read_levels(model: &str) -> Result<Vec<LevelRow>> {
 
 /// The `q` percentile of `xs`, linear between the two nearest ranks.
 pub fn percentile(xs: &[f64], q: f64) -> Option<f64> {
-    if xs.is_empty() {
+    if xs.is_empty() || xs.iter().any(|x| !x.is_finite()) {
         return None;
     }
     let mut xs = xs.to_vec();
@@ -189,11 +192,7 @@ pub fn fractions(
             }
         })
         .collect();
-    rows.sort_by(|a, b| {
-        b.fraction
-            .partial_cmp(&a.fraction)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    rows.sort_by(|a, b| b.fraction.total_cmp(&a.fraction));
     Ok((rows, boot.len()))
 }
 
@@ -437,7 +436,7 @@ pub struct Summary<'a> {
 /// Shares largest first, ties in order of first appearance.
 fn by_share(shares: &[(String, f64)]) -> Vec<&(String, f64)> {
     let mut v: Vec<&(String, f64)> = shares.iter().collect();
-    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    v.sort_by(|a, b| b.1.total_cmp(&a.1));
     v
 }
 
@@ -968,5 +967,17 @@ mod tests {
                 .2
                 .ends_with("model/levels.tsv: unknown level planet\n")
         );
+    }
+
+    #[test]
+    fn nan_matrix_is_rejected_and_percentile_returns_none() {
+        let dir = std::env::temp_dir().join(format!("og-anc-nan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("bad.Q");
+        std::fs::write(&p, "0.5 NaN\n").unwrap();
+        let res = read_matrix(&p);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "read_matrix must reject NaN");
+        assert_eq!(percentile(&[0.5, f64::NAN, 0.5], 0.025), None);
     }
 }

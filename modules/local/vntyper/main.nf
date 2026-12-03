@@ -45,6 +45,10 @@ process VNTYPER {
     ( cd /opt/vntyper && vntyper pipeline --bam "\$W/in/${bam}" -o "\$W/run" --sample-name ${meta.id} --threads ${task.cpus} \\
         --fast-mode --reference-assembly hg38 ) > ${meta.id}_vntyper.log 2>&1 || rc=\$?
     [ "\$rc" -eq 0 ] || { echo "WARNING: VNtyper exited \$rc; last lines of its log:" >&2; tail -n 20 ${meta.id}_vntyper.log >&2; }
+    # Killed (137, as for memory, or 143) on the first attempt: the task exits with that code, so the errorStrategy
+    # (nextflow.config retries attempt 1 only) runs it again with twice the memory. Later attempts write the table.
+    if { [ "\$rc" -eq 137 ] || [ "\$rc" -eq 143 ]; } && [ ${task.attempt} -eq 1 ] && [ ${task.maxRetries} -ge 1 ]; then
+        echo "VNtyper was killed (exit \$rc) on attempt ${task.attempt}: retrying with more memory" >&2; exit "\$rc"; fi
     mkdir -p run
     og vntyper report --run-dir run --exit-code \$rc --log ${meta.id}_vntyper.log --out ${meta.id}_vntyper.tsv
 

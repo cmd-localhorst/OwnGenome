@@ -50,8 +50,8 @@ done
 CV="${T}/clinvar"
 mkdir -p "$CV"
 fetch_clinvar() {
-  curl -fsSL -o "${CV}/clinvar.vcf.gz" https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz &&
-  curl -fsSL -o "${CV}/clinvar.vcf.gz.tbi" https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz.tbi
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${CV}/clinvar.vcf.gz" https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz &&
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${CV}/clinvar.vcf.gz.tbi" https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz.tbi
 }
 check "NCBI's ClinVar downloads" retry fetch_clinvar
 "${REPO}/scripts/ci/build-mito-confirmed.sh" --clinvar "${CV}/clinvar.vcf.gz" --check > "${T}/build.log" 2>&1
@@ -106,7 +106,7 @@ LEVEL=$(awk -F'\t' 'NR > 1 && ($1 - 8469) ^ 2 <= 2500 && ($2 - 13447) ^ 2 <= 250
 check "its level is above 0 and at most 20% (${LEVEL:-none})" \
   awk -v v="${LEVEL:-x}" 'BEGIN { exit !(v ~ /^[0-9]+(\.[0-9]+)?$/ && v + 0 > 0 && v + 0 <= 20) }'
 check_eq "red control: no deletion in the BAM without one" \
-  "$(awk 'NR > 1' "${G}/${WT}/mito/${WT}_chrM_deletions.tsv" 2>/dev/null | wc -l | tr -d ' ')" 0
+  "$(awk_count "${G}/${WT}/mito/${WT}_chrM_deletions.tsv" 'NR > 1')" 0
 check_eq "the copy number of a BAM with no autosomal reads is not assessed" \
   "$(awk -F'\t' '$1 == "reason" {print $2}' "${G}/${DEL}/mito/${DEL}_mtdna_copies.tsv" 2>/dev/null)" low_autosomal_depth
 TXT=$(summary_text "$DEL")
@@ -159,7 +159,7 @@ NFCONF
     done
   done
   check_eq "red control: MITO_DELETIONS finds no deletion in the BAM without one" \
-    "$(awk 'NR > 1' "${T}/nf/results/${WT}/mito/${WT}_chrM_deletions.tsv" 2>/dev/null | wc -l | tr -d ' ')" 0
+    "$(awk_count "${T}/nf/results/${WT}/mito/${WT}_chrM_deletions.tsv" 'NR > 1')" 0
   check "HTML_REPORT names the common deletion" grep -q 'The common 4977 bp deletion' "${R}/${DEL}_report.html"
 else
   fail "nextflow is not on PATH"

@@ -5,6 +5,7 @@ use jiff::tz::TimeZone;
 use og_nf::task_name;
 use pycompat::json::Value;
 use pycompat::value::{py_str, truthy};
+use std::cmp::Ordering;
 use std::path::Path;
 
 /// Processes that run once per run with a tag that is not a sample id (the
@@ -36,6 +37,9 @@ pub struct Task {
     /// Epoch seconds.
     pub start: Option<f64>,
     pub end: Option<f64>,
+    /// Retry number and execution hash, when Nextflow reported them.
+    pub attempt: Option<u64>,
+    pub hash: Option<String>,
 }
 
 /// A task is the sample's when its tag is the sample id, or the id and
@@ -74,6 +78,11 @@ pub fn trace_tasks(paths: &[impl AsRef<Path>], sample: &str, tz: &TimeZone) -> V
                 status: pycompat::text::upper(r.get("status").unwrap_or("")),
                 start,
                 end: start.zip(dur).map(|(s, d)| s + d),
+                attempt: r.get("attempt").and_then(|n| n.parse().ok()),
+                hash: r
+                    .get("hash")
+                    .filter(|h| !h.is_empty() && *h != "-")
+                    .map(str::to_owned),
             });
         });
     }
@@ -168,48 +177,78 @@ pub fn event_tasks(events: &[Value], sample: &str) -> Vec<Task> {
             status: st,
             start: ms(field(tr, "start")).or_else(|| ms(field(tr, "submit"))),
             end: ms(field(tr, "complete")),
+            attempt: field(tr, "attempt").and_then(|n| text(Some(n)).parse().ok()),
+            hash: match field(tr, "hash") {
+                Some(Value::Str(h)) if !h.is_empty() && h != "-" => Some(h.clone()),
+                _ => None,
+            },
             name,
         });
     }
     tasks
 }
 
-/// One task per task id (the trace first, then the messages in order: the
-/// later wins, except that a late `started` does not undo a finished
-/// task), then one per task name: the attempt with the highest id is the
-/// task's outcome (a retry replaces a failed attempt).
-pub fn latest_tasks(trace: Vec<Task>, events: Vec<Task>) -> Vec<Task> {
-    let mut by_id: IndexMap<String, Task> = IndexMap::new();
-    for t in trace.into_iter().chain(events) {
-        let merged = match by_id.get(&t.id) {
-            Some(old) => {
-                let finished = |s: &str| done_ok(s) || done_bad(s);
-                if finished(&old.status) && !finished(&t.status) {
-                    continue;
-                }
-                Task {
-                    start: t.start.or(old.start),
-                    end: t.end.or(old.end),
-                    ..t
-                }
-            }
-            None => t,
-        };
-        by_id.insert(merged.id.clone(), merged);
+fn id_order(a: &Task, b: &Task) -> Ordering {
+    let key = |t: &Task| pycompat::num::parse_int(&t.id).ok();
+    match (key(a), key(b)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => a.id.cmp(&b.id),
     }
-    let mut all: Vec<Task> = by_id.into_values().collect();
-    // Numeric ids first, in number order, then the rest in text order.
-    all.sort_by(|a, b| {
-        let key = |t: &Task| pycompat::num::parse_int(&t.id).ok();
-        match (key(a), key(b)) {
-            (Some(x), Some(y)) => x.cmp(&y),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.id.cmp(&b.id),
+}
+
+fn compatible<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
+    a.zip(b).is_none_or(|(a, b)| a == b)
+}
+
+fn merge_observations(old: &Task, mut new: Task) -> Task {
+    let finished = |s: &str| done_ok(s) || done_bad(s);
+    if finished(&old.status) && !finished(&new.status) {
+        new.status.clone_from(&old.status);
+    }
+    new.start = new.start.or(old.start);
+    new.end = match (old.end, new.end) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    new.attempt = new.attempt.or(old.attempt);
+    if new.hash.is_none() {
+        new.hash.clone_from(&old.hash);
+    }
+    new
+}
+
+/// Reconcile trace and weblog observations of the same execution, then
+/// take the latest attempt of each task. Task IDs can be reused.
+pub fn latest_tasks(trace: Vec<Task>, events: Vec<Task>) -> Vec<Task> {
+    let mut by_id: IndexMap<(String, String), Vec<Task>> = IndexMap::new();
+    for t in trace.into_iter().chain(events) {
+        let versions = by_id.entry((t.name.clone(), t.id.clone())).or_default();
+        let mut candidates = versions.iter_mut().filter(|old| {
+            compatible(old.attempt.as_ref(), t.attempt.as_ref())
+                && compatible(old.hash.as_ref(), t.hash.as_ref())
+        });
+        let same = candidates.next().filter(|_| candidates.next().is_none());
+        match same {
+            Some(old) => *old = merge_observations(old, t),
+            None => versions.push(t),
         }
-    });
+    }
+    let mut all: Vec<Task> = by_id.into_values().flatten().collect();
+    all.sort_by(id_order);
     let mut by_name: IndexMap<String, Task> = IndexMap::new();
     for t in all {
+        if let Some(old) = by_name.get(&t.name) {
+            let order = t
+                .attempt
+                .unwrap_or(1)
+                .cmp(&old.attempt.unwrap_or(1))
+                .then_with(|| id_order(&t, old));
+            if order == Ordering::Less || (order == Ordering::Equal && t.end < old.end) {
+                continue;
+            }
+        }
         by_name.insert(t.name.clone(), t);
     }
     by_name.into_values().collect()
@@ -228,6 +267,8 @@ mod tests {
             status: status.into(),
             start: None,
             end: None,
+            attempt: None,
+            hash: None,
         }
     }
 

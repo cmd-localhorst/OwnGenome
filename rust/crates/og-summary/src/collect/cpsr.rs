@@ -44,6 +44,7 @@ pub struct Compare {
 
 /// Where the inputs beside the CPSR table are.
 pub struct Inputs {
+    pub hide_secondary: bool,
     pub html: Option<String>,
     /// The classification table (full path).
     pub tsv: Option<String>,
@@ -56,20 +57,28 @@ pub struct Inputs {
 
 impl Cpsr {
     pub fn read(i: &Inputs) -> Result<Cpsr, String> {
-        let html_report = i.html.is_some();
+        let html_report = !i.hide_secondary && i.html.is_some();
         let Some(tsv) = &i.tsv else {
             return Ok(Cpsr {
                 html_report,
                 table: None,
             });
         };
-        let rows = text::rows(tsv).map_err(|e| match e {
+        let mut rows = text::rows(tsv).map_err(|e| match e {
             text::ReadError::Os(_) => e.unreadable(tsv),
             text::ReadError::Other(n) => n,
         })?;
+        let header = if i.hide_secondary {
+            let header = rows.first().cloned();
+            rows.retain(|r| !crate::secondary_findings::hides(stripped(r, "SYMBOL")));
+            header
+        } else {
+            None
+        };
         // `rows[0].keys()`: the header, and the None key of a long first row.
-        let cols: Vec<&str> = rows
-            .first()
+        let cols: Vec<&str> = header
+            .as_ref()
+            .or_else(|| rows.first())
             .map(|r| r.iter().map(|(k, _)| k).collect())
             .unwrap_or_default();
         let col = CLASS_COLUMNS.iter().find(|c| cols.contains(c)).copied();

@@ -26,9 +26,9 @@ seed_sample "$G" sample1
 rm -f "${G}/sample1/vcf/sample1.vcf.gz" "${G}/sample1/vcf/sample1.vcf.gz.tbi"   # a BAM row: DeepVariant writes the gVCF
 # shellcheck source=../../versions.env
 . "${REPO_ROOT}/versions.env"
-HLA=$(grep -E '^HLA_DB_RELEASE=' "${SCRIPTS}/lib/common.sh" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-GC=$(sed -n 's/^GENCODE_RELEASE=\([0-9]*\)$/\1/p' "${SCRIPTS}/lib/common.sh")
-[ -n "$HLA" ] && [ -n "$GC" ] || fail "cannot read HLA_DB_RELEASE and GENCODE_RELEASE from scripts/lib/common.sh"
+HLA=$(sed -n 's/^HLA_DB_RELEASE="\(.*\)"$/\1/p' "${REPO_ROOT}/versions.env")
+GC=$(sed -n 's/^GENCODE_RELEASE="\(.*\)"$/\1/p' "${REPO_ROOT}/versions.env")
+[ -n "$HLA" ] && [ -n "$GC" ] || fail "cannot read HLA_DB_RELEASE and GENCODE_RELEASE from versions.env"
 
 # Every data folder run-all.sh looks for, as setup.sh leaves it.
 f() { local p; for p in "$@"; do mkdir -p "$(dirname "${G}/${p}")"; printf 'placeholder\n' > "${G}/${p}"; done; }
@@ -107,7 +107,7 @@ mv "${CASE_WORK}/yleaf-away" "${G}/reference/yleaf-${YLEAF_DATA_VERSION}"
 for e in $BWAX; do mv "${G}/reference/GRCh38_no_alt_analysis_set.fasta.${e}" "${CASE_WORK}/"; done
 run_expect 2 no-bwa env EVERYTHING=true "${SCRIPTS}/run-all.sh" sample1 male
 [ "$(nfcalls)" -eq $((n + 1)) ] || fail "nextflow started without the classic BWA index"
-output_has no-bwa '^  04b GRIDSS \(GRIDSS=true\): classic BWA index not installed: reference/GRCh38_no_alt_analysis_set\.fasta\.amb; install: bwa index \(docs/04b-gridss\.md\)$'
+output_has no-bwa '^  04b GRIDSS \(GRIDSS=true\): classic BWA index not installed: reference/GRCh38_no_alt_analysis_set\.fasta\.amb; install: \./scripts/setup\.sh --bwa-index \(docs/04b-gridss\.md\)$'
 for e in $BWAX; do mv "${CASE_WORK}/GRCh38_no_alt_analysis_set.fasta.${e}" "${G}/reference/"; done
 
 # Without the academic-only PGS scores (PRS_ACADEMIC=true, setup.sh --prs-academic): the run stops first.

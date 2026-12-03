@@ -286,3 +286,29 @@ fn a_phased_record_of_another_chromosome_stops() {
         die.lines
     );
 }
+
+#[test]
+fn genetic_map_rejects_non_finite_cm() {
+    let d = Scratch::new("nan_cm");
+    d.write("nan.map", "1\trs1\t0.0\t100\n1\trs2\tnan\t200\n");
+    d.write("inf.map", "1\trs1\t0.0\t100\n1\trs2\tinf\t200\n");
+    assert!(
+        GeneticMap::read(d.0.join("nan.map").to_str().unwrap()).is_err(),
+        "NaN cM must be refused"
+    );
+    assert!(
+        GeneticMap::read(d.0.join("inf.map").to_str().unwrap()).is_err(),
+        "Inf cM must be refused"
+    );
+    let _ = GeneticMap::from_rows(
+        "mem",
+        vec![
+            (100, 1.0),
+            (100, f64::NAN),
+            (100, 2.0),
+            (100, 0.5),
+            (100, f64::NAN),
+            (100, 3.0),
+        ],
+    );
+}

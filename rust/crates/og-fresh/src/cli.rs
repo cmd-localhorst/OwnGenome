@@ -9,14 +9,14 @@ use std::io::Write;
 use std::path::PathBuf;
 
 pub const USAGE: &str =
-    "usage: og dev freshness [--out FILE] [--sections a,b] [--versions F] [--setup F]
+    "usage: og dev freshness [--out FILE] [--sections a,b] [--versions F] [--sources F]
                         [--unreachable-warns]
        og dev freshness --update-issue BODY_FILE [--repo OWNER/NAME]
        og dev freshness --self-test
   sections: databases, clinvar (the ClinVar row alone), images, digests (default: all)
   --out FILE        also write the report to FILE; it is always printed on stdout
   --versions F      the pins to check (default: versions.env of the checkout above og)
-  --setup F         the setup script with the download URLs (default: scripts/setup.sh)
+  --sources F       the download source table (default: assets/data-sources.tsv)
   --update-issue B  put the report file B in the freshness issue of --repo
                     (default: $GITHUB_REPOSITORY)
   --unreachable-warns
@@ -108,7 +108,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         args,
         &[
             "versions",
-            "setup",
+            "sources",
             "sections",
             "out",
             "update-issue",
@@ -172,19 +172,13 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             .or_else(|| root.as_ref().map(|r| r.join(rel)))
     };
     let versions = path("versions", "versions.env");
-    // common.sh sits in the checkout of the versions.env read.
-    let common = root.as_ref().map_or_else(
-        || {
-            versions
-                .as_ref()
-                .and_then(|v| v.parent())
-                .map(|d| d.join("scripts/lib/common.sh"))
-        },
-        |r| Some(r.join("scripts/lib/common.sh")),
-    );
-    let (Some(versions), Some(setup), Some(common)) =
-        (versions, path("setup", "scripts/setup.sh"), common)
-    else {
+    let sources = path("sources", "assets/data-sources.tsv").or_else(|| {
+        versions
+            .as_ref()?
+            .parent()
+            .map(|p| p.join("assets/data-sources.tsv"))
+    });
+    let (Some(versions), Some(sources)) = (versions, sources) else {
         let _ = writeln!(
             err,
             "ERROR: cannot find the OwnGenome checkout above og or the working directory"
@@ -203,8 +197,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         registry: &Online(&client),
         pins: &pins,
         versions: &versions,
-        setup: &setup,
-        common: &common,
+        sources: &sources,
         now: jiff::Timestamp::now(),
     };
     let report = build(&ctx, &sections);

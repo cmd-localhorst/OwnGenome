@@ -250,8 +250,22 @@
   </div>
   <div class="card full-width">
     <h2>Secondary-Findings Genes (ACMG SF v3.3)</h2>
-    <div class="stale">could not be read: note of clinical &lt;&amp;&gt;</div>
-    <div class="stat"><span class="label">Status</span><span class="value"><span class="badge badge-gray">Unreadable</span></span></div>
+    <p class="caveat">A list to review with a clinician, not a diagnosis. Each gene&#x27;s ACMG SF v3.3 reporting rule (assets/acmg_sf.tsv) is applied: one variant in a dominant gene; two in a recessive gene such as MUTYH, BTD or ATP7B, even when their phase is unknown; HFE only as homozygous p.C282Y. A variant the rule does not report is listed apart with the reason. A rare HIGH-impact record is not a ClinVar classification.</p>
+    <div class="tscroll" role="region" aria-label="Secondary-Findings Genes (ACMG SF v3.3)" tabindex="0"><table>
+      <tr><th>Gene</th><th>Variant</th><th>Genotype</th><th>Evidence</th><th>Viewer</th></tr>
+<tr><td>BRCA1</td><td>chr17:43057100 C&gt;T</td><td>unknown</td><td>ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing</td><td><a class="locus" href="http://127.0.0.1:8765/#chr17:43057100" target="_blank" rel="noopener noreferrer">chr17:43057100</a></td></tr>
+<tr><td>GLA</td><td>chrX:101398000 C&gt;T</td><td>unknown</td><td>ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing</td><td><a class="locus" href="http://127.0.0.1:8765/#chrX:101398000" target="_blank" rel="noopener noreferrer">chrX:101398000</a></td></tr>
+<tr><td>MUTYH</td><td>chr1:45332000 G&gt;A</td><td>het</td><td>stop_gained; two variants found, phase not determined; confirm with clinical testing</td><td><a class="locus" href="http://127.0.0.1:8765/#chr1:45332000" target="_blank" rel="noopener noreferrer">chr1:45332000</a></td></tr>
+<tr><td>MYBPC3</td><td>chr11:47332000 G&gt;A</td><td>unknown</td><td>splice_donor_variant,intron_variant; no GQ, DP or AD to judge the call, not counted as rare; two variants found, phase not determined; confirm with clinical testing</td><td><a class="locus" href="http://127.0.0.1:8765/#chr11:47332000" target="_blank" rel="noopener noreferrer">chr11:47332000</a></td></tr>
+<tr><td>MSH2</td><td>chr2:47414000 A&gt;AT</td><td>unknown</td><td>frameshift_variant; weak call (alt reads 0.07 of the depth on a heterozygote): check the reads; A deletion of the 3&#x27; end of EPCAM silences MSH2 and counts as an MSH2 finding.; two variants found, phase not determined; confirm with clinical testing</td><td><a class="locus" href="http://127.0.0.1:8765/#chr2:47414000" target="_blank" rel="noopener noreferrer">chr2:47414000</a></td></tr>
+<tr><td>MSH2</td><td>DEL chr2:47386000-47388000</td><td>.</td><td>AnnotSV class 4, caller support not known (step 22&#x27;s consensus cannot tell); through EPCAM exons 8 and 9, the 3&#x27; end (ENST00000263735); A deletion of the 3&#x27; end of EPCAM silences MSH2 and counts as an MSH2 finding.</td><td><a class="locus" href="http://127.0.0.1:8765/#chr2:47386000-47388000" target="_blank" rel="noopener noreferrer">chr2:47386000-47388000</a></td></tr>
+<tr><td>BRCA1</td><td>DUP chr17:43000000-43100000</td><td>.</td><td>AnnotSV class 4, caller support not known (step 22&#x27;s consensus cannot tell)</td><td><a class="locus" href="http://127.0.0.1:8765/#chr17:43000000-43100000" target="_blank" rel="noopener noreferrer">chr17:43000000-43100000</a></td></tr>
+    </table></div>
+    <p>MUTYH chr1:45331556 C&gt;T unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing</p>
+    <p>HFE chr6:26092913 G&gt;A unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing</p>
+    <p>BTD chr3:15645186 G&gt;C unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing</p>
+    <p>HFE chr6:26093000 C&gt;T unknown (HIGH impact): not reported, two variants found, phase not determined; confirm with clinical testing</p>
+    <p class="viewer">The Viewer column opens the reads at each row in the genome viewer on this computer (start it first: scripts/owngenome-view.sh &lt;sample&gt;, docs/viewer.md).</p>
   </div>
   </section>
   <section class="sec" id="cpsr">
@@ -547,8 +561,8 @@
   <div class="card">
     <p class="note">Every gene symbol and rsID a section of this report names, with the sections that name it and how many times. A gene listed here is a gene the results mention, not a finding: open the section to see what it says. The genes of the clinical filter (step 23) and variant prioritization (step 31) come from their tables, which the report counts but does not list.</p>
     <ul class="plain terms">
-      <li><strong>BRCA1</strong>: <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a></li>
-      <li><strong>BTD</strong>: <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a> (2)</li>
+      <li><strong>BRCA1</strong>: <a href="#clinical-filter">ACMG secondary findings</a> (2), <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a></li>
+      <li><strong>BTD</strong>: <a href="#clinical-filter">ACMG secondary findings</a>, <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a> (2)</li>
       <li><strong>CFTR_DEL</strong>: <a href="#paralogs">SMN1/SMN2 copy number (Parascopy, short reads)</a></li>
       <li><strong>CYP2C19</strong>: <a href="#cpic">CPIC drug-gene recommendations</a></li>
       <li><strong>CYP2C9</strong>: <a href="#cpic">CPIC drug-gene recommendations</a></li>
@@ -558,7 +572,11 @@
       <li><strong>EPCAM</strong>: <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a></li>
       <li><strong>GJB2</strong>: <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a> (2)</li>
       <li><strong>GJB6</strong>: <a href="#paralogs">SMN1/SMN2 copy number (Parascopy, short reads)</a></li>
-      <li><strong>MUTYH</strong>: <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a></li>
+      <li><strong>GLA</strong>: <a href="#clinical-filter">ACMG secondary findings</a></li>
+      <li><strong>HFE</strong>: <a href="#clinical-filter">ACMG secondary findings</a> (2)</li>
+      <li><strong>MSH2</strong>: <a href="#clinical-filter">ACMG secondary findings</a> (2)</li>
+      <li><strong>MUTYH</strong>: <a href="#clinical-filter">ACMG secondary findings</a> (2), <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a></li>
+      <li><strong>MYBPC3</strong>: <a href="#clinical-filter">ACMG secondary findings</a></li>
       <li><strong>NBR2</strong>: <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a></li>
       <li><strong>NOTAGENE</strong>: <a href="#structural-variants">Structural variants, class 4 and 5 (AnnotSV)</a></li>
       <li><strong>SLCO1B1</strong>: <a href="#cyp2d6">pypgx</a></li>

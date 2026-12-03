@@ -329,9 +329,14 @@ if [ -n "$TRUTH_VCF" ]; then
     echo "=== Running hap.py: ${CALLER} vs truth ==="
 
     # --root: the hap.py image has not been shown to run as an unprivileged user.
+    # RTG Tools (vcfeval) runs ChooseMemory (90% of host RAM) and passes -Xmx on
+    # the command line unless RTG_MEM is set; JAVA_TOOL_OPTIONS adds the OOM flag.
+    HAPPY_XMX=$(jvm_xmx 8g)
     # shellcheck disable=SC2086
     run_in --root \
       --cpus 4 --memory 8g \
+      -e RTG_MEM="${HAPPY_XMX#-Xmx}" \
+      -e JAVA_TOOL_OPTIONS="$(jvm_opts 8g)" \
       "${HAPPY_IMAGE}" \
       /opt/hap.py/bin/hap.py \
         "${TRUTH_CONTAINER_PATH}" \

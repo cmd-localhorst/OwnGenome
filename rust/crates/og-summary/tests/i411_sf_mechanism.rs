@@ -93,8 +93,8 @@ fn hit(at: (&str, i128), gene: &str) -> Vec<String> {
             "GENEINFO={gene}:1;CLNSIG=Pathogenic;\
              CLNREVSTAT=criteria_provided,_multiple_submitters,_no_conflicts"
         ),
-        "GT:GQ:DP",
-        "0/1:50:30",
+        "GT:GQ:DP:AD",
+        "0/1:50:30:15,15",
     ]
     .iter()
     .map(|s| (*s).to_owned())
@@ -303,20 +303,26 @@ fn tgfbr2_counts_a_truncating_call_with_a_mark() {
     let v = tier(Vec::new(), Some(&[stop(TGFBR2, "TGFBR2")]));
     let rep = of(&v, "high_impact", "TGFBR2");
     assert_eq!(rep.len(), 1, "{v:?}");
-    assert!(s(rep[0], "mechanism_note").contains("missense"));
+    assert!(s(rep[0], "mechanism_note").contains("less certain cause"));
 }
 
 #[test]
 fn a_pair_that_needs_a_call_of_unknown_frequency_says_so() {
+    let without_vep = tier(vec![hit(MUTYH_A, "MUTYH")], None);
+    assert!(of(&without_vep, "clinvar_hits", "MUTYH").is_empty());
+    assert_eq!(
+        s(of(&without_vep, "not_reported", "MUTYH")[0], "genotype"),
+        "het"
+    );
     let unknown = record(MUTYH_B, "frameshift_variant", "HIGH", "MUTYH", "", OK);
     let v = tier(vec![hit(MUTYH_A, "MUTYH")], Some(&[unknown]));
     let cv = of(&v, "clinvar_hits", "MUTYH");
     assert_eq!(cv.len(), 1, "{v:?}");
-    assert_eq!(s(cv[0], "pair"), "possibly biallelic");
-    assert!(s(cv[0], "pair_note").contains("unknown frequency"));
+
+    assert!(s(cv[0], "interpretation").starts_with("two variants found"));
     let hi = of(&v, "high_impact", "MUTYH");
     assert_eq!(hi[0].get("frequency_unknown"), Some(&Value::Bool(true)));
-    assert!(hi[0].contains_key("pair_note"));
+    assert!(s(hi[0], "interpretation").starts_with("two variants found"));
     // A sound rare call needs no note.
     let v = tier(vec![hit(MUTYH_A, "MUTYH")], Some(&[stop(MUTYH_B, "MUTYH")]));
     assert!(!of(&v, "clinvar_hits", "MUTYH")[0].contains_key("pair_note"));
@@ -333,15 +339,12 @@ fn a_weak_call_never_completes_a_recessive_pair() {
         ("GT:GQ:DP:AD", "0/1:8:30:15,15"),
     );
     let v = tier(vec![hit(MUTYH_A, "MUTYH")], Some(&[weak]));
-    // The hit is reported, so the loop below has a row to check.
-    assert_eq!(of(&v, "clinvar_hits", "MUTYH").len(), 1, "{v:?}");
-    for m in of(&v, "clinvar_hits", "MUTYH") {
-        assert_eq!(
-            s(m, "pair"),
-            "possibly biallelic (low-confidence call)",
-            "{m:?}"
-        );
-    }
+    let cv = of(&v, "clinvar_hits", "MUTYH");
+    assert_eq!(cv.len(), 1);
+    assert!(s(cv[0], "interpretation").starts_with("two variants found"));
+    let apart = of(&v, "not_reported", "MUTYH");
+    assert_eq!(apart.len(), 1);
+    assert!(s(apart[0], "reason").starts_with("two variants found"));
 }
 
 /// Truncating variants are a main cause of arrhythmogenic right ventricular

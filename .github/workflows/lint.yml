@@ -8,6 +8,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      pr_base:
+        description: 'For the changelog check of a manual run on a branch: the base commit(s) a pull request would have (full shas separated by spaces, each an ancestor of the ref).'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -42,7 +47,7 @@ jobs:
             echo "ERROR: expected one 'version: v<x.y.z>' line in lint.yml, got: ${v:-none}"; exit 1
           fi
           tarball="shellcheck-v${v}.linux.x86_64.tar.xz"
-          curl -sSfLO "https://github.com/koalaman/shellcheck/releases/download/v${v}/${tarball}"
+          curl -sSfLO --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "https://github.com/koalaman/shellcheck/releases/download/v${v}/${tarball}"
           tar xJf "$tarball" --strip-components=1 -C /usr/local/bin "shellcheck-v${v}/shellcheck"
           shellcheck --version | grep -qx "version: ${v}" || { echo "ERROR: shellcheck on PATH is not ${v}"; exit 1; }
 
@@ -190,8 +195,8 @@ jobs:
           ACTIONLINT_VERSION=1.7.12
           base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
           tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -sSfLO "${base}/${tarball}"
-          curl -sSfL "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt" -o checksums.txt
+          curl -sSfLO --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "${base}/${tarball}"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt" -o checksums.txt
           awk -v f="$tarball" '$2 == f' checksums.txt | sha256sum -c -
           tar xzf "$tarball" -C /usr/local/bin actionlint
 
@@ -214,8 +219,8 @@ jobs:
           PROMETHEUS_VERSION=3.15.1
           base="https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}"
           tarball="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
-          curl -sSfLO "${base}/${tarball}"
-          curl -sSfL "${base}/sha256sums.txt" -o sha256sums.txt
+          curl -sSfLO --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "${base}/${tarball}"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "${base}/sha256sums.txt" -o sha256sums.txt
           awk -v f="$tarball" '$2 == f' sha256sums.txt | grep -q . || { echo "ERROR: no checksum line for ${tarball}"; exit 1; }
           awk -v f="$tarball" '$2 == f' sha256sums.txt | sha256sum -c -
           tar xzf "$tarball" --strip-components=1 -C /usr/local/bin "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
@@ -255,8 +260,8 @@ jobs:
           GITLEAKS_VERSION=8.30.1
           base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
           tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -sSfLO "${base}/${tarball}"
-          curl -sSfL "${base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -o checksums.txt
+          curl -sSfLO --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "${base}/${tarball}"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "${base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -o checksums.txt
           awk -v f="$tarball" '$2 == f' checksums.txt | sha256sum -c -
           tar xzf "$tarball" -C /usr/local/bin gitleaks
 
@@ -267,6 +272,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The changelog check compares the pull request with its base.
+          fetch-depth: 0
+
+      # A user-facing change brings its changelog entry as a file in
+      # changelog.d/, never as an edit to CHANGELOG.md, so open pull requests
+      # do not conflict with each other (changelog.d/README.md). On a push to
+      # main there is no base and only the fragments' form is checked; a
+      # manual run must pass pr_base, or it fails.
+      # tests/test_changelog_fragments.sh (Guard) proves each refusal fires.
+      - name: A user-facing change adds a changelog fragment
+        env:
+          EVENT: ${{ github.event_name }}
+          BASES: ${{ github.event.pull_request.base.sha || inputs.pr_base }}
+        run: scripts/ci/changelog-fragments.sh check "$BASES"
 
       # The project is OwnGenome; a branch from before the rename must not
       # bring the old name or the old command names back.

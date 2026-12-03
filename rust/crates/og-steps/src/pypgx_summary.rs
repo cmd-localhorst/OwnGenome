@@ -347,15 +347,15 @@ fn sort_key(v: &str) -> (usize, String, u64, String, String) {
 
 /// pypgx's packaged tables beside the `pypgx` on `PATH`:
 /// `<prefix>/bin/pypgx` and `<prefix>/lib/pythonX.Y/site-packages/pypgx/api/data`,
-/// for the Python its `#!` line names (an image may hold a `python3.1`
-/// link beside `python3.12`), else the newest Python that has them.
+/// for the Python its `#!` line names (an image may hold a versioned directory
+/// link beside the version it points to), else the newest Python that has them.
 fn find_data() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let exe = std::env::split_paths(&path)
         .map(|d| d.join("pypgx"))
         .find(|p| p.is_file())?;
     let lib = exe.parent()?.parent()?.join("lib");
-    let data = |python: &str| lib.join(python).join("site-packages/pypgx/api/data");
+    let data = |version: &str| lib.join(version).join("site-packages/pypgx/api/data");
     let has = |p: &Path| p.join("allele-table.csv").is_file();
     let mut first = String::new();
     if let Ok(f) = std::fs::File::open(&exe) {

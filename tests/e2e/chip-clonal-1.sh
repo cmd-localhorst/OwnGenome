@@ -31,7 +31,7 @@ retry() { local i; for i in 1 2 3 4; do "$@" && return 0; [ "$i" -lt 4 ] && { ec
 
 # --- the annotation and the exons ------------------------------------------------------
 echo "+ scripts/setup.sh --chip-data"
-"${REPO}/scripts/setup.sh" --chip-data "$G" 2>&1 | tee "$STEP_LOG"
+"${REPO}/bin/og" setup install --chip-data "$G" 2>&1 | tee "$STEP_LOG"
 check_eq "setup.sh --chip-data exits 0" "${PIPESTATUS[0]}" 0
 check "the annotation is installed" test -s "$GFF"
 "${REPO}/bin/og" chip prepare --gff "$GFF" --genes "${REPO}/assets/chip_genes.tsv" --fai "${REF}.fai" \

@@ -28,7 +28,7 @@ CAT="${SETUP}/reference/strchive-${STRCHIVE_VERSION}/catalog.json"
 count() { jq length "$1" 2>/dev/null || echo 0; }
 
 # --- 1. setup, with and without the opt-in ------------------------------------------------
-STR_EXTRA_LOCI=yes "${REPO}/scripts/setup.sh" --strchive-data "$SETUP" > "${CASE_TMP}/setup.log" 2>&1
+STR_EXTRA_LOCI=yes "${REPO}/bin/og" setup install --strchive-data "$SETUP" > "${CASE_TMP}/setup.log" 2>&1
 check_eq "STR_EXTRA_LOCI=yes setup.sh --strchive-data exits 0" "$?" 0
 cat "${CASE_TMP}/setup.log"
 check_eq "the catalog has STRchive's 82 entries and the 2 extra loci" "$(count "$CAT")" 84
@@ -36,7 +36,7 @@ check "catalog.stamp names the extra catalog's sha256" has "extra=$(sha256sum "$
   "$(cat "${CAT%/*}/catalog.stamp" 2>/dev/null)"
 jq 'map(select(.Source != "STRchive"))' "$CAT" > "${G}/reference-str-extra.json"
 check_eq "the extra loci of the merged catalog" "$(jq -r 'map(.LocusId) | join(",")' "${G}/reference-str-extra.json")" "CFTR,UGT1A1"
-"${REPO}/scripts/setup.sh" --strchive-data "$SETUP" > "${CASE_TMP}/setup-off.log" 2>&1
+"${REPO}/bin/og" setup install --strchive-data "$SETUP" > "${CASE_TMP}/setup-off.log" 2>&1
 check_eq "control: setup.sh again without the opt-in exits 0" "$?" 0
 check_eq "control: without the opt-in the catalog is back to 82 entries" "$(count "$CAT")" 82
 check "control: catalog.stamp says extra=off" has 'extra=off$' "$(cat "${CAT%/*}/catalog.stamp" 2>/dev/null)"

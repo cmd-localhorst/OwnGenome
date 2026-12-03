@@ -462,3 +462,109 @@ fn a_gene_not_read_on_its_body_with_every_exon_read_names_no_exon() {
         "an exon is named only when it was not read: {g:?}"
     );
 }
+
+/// The collector must classify the integer counts before serializing a share.
+#[test]
+fn raw_callability_cutoff_for_bodies_and_exons() {
+    use og_summary::collect::sections::{Callability, CatalogRow, Data};
+
+    let cases = [
+        ("below", 8_999, 10_000, false),
+        ("rounds-up", 17_999, 20_000, false),
+        ("body-real-length", 7_512, 8_347, false),
+        ("exon-real-length", 10_844, 12_049, false),
+        ("equal", 9, 10, true),
+        ("above", 22_501, 25_000, true),
+        ("tiny-positive", 1, 50_000, false),
+        ("empty", 0, 0, false),
+        ("one-base", 1, 1, true),
+    ];
+    let catalog = |gene: &str| CatalogRow {
+        gene: gene.into(),
+        hgnc_id: ".".into(),
+        chrom: "chr1".into(),
+        start: "0".into(),
+        reasons: "segdup".into(),
+        owner: ".".into(),
+        table: None,
+    };
+    let mut failures = Vec::new();
+    for (tag, callable, total, read) in cases {
+        let d = Dir::new(tag);
+        d.put_gz(
+            "mosdepth/S_callability.bed.gz",
+            &format!("{HEAD}chr1\t0\t{total}\tBODY\t{callable}\nchr1\t0\t10\tEXON\t10\n"),
+        );
+        d.put_gz(
+            "mosdepth/S_callability_exons.bed.gz",
+            &format!("{HEAD}chr1\t0\t{total}\tEXON:exon1\t{callable}\n"),
+        );
+        let collected = Callability::read(
+            &[catalog("BODY"), catalog("EXON")],
+            d.0.join("mosdepth/S_callability.bed.gz").to_str().unwrap(),
+        )
+        .unwrap();
+        let data = Data::Callability(collected).to_json();
+        let Value::Array(unread) = at(&data, "not_read") else {
+            panic!("{data:?}");
+        };
+        for (gene, status) in [("BODY", "not read"), ("EXON", "exon not read")] {
+            let row = unread.iter().find(|g| st(at(g, "gene")) == gene);
+            if read {
+                if row.is_some() {
+                    failures.push(format!("{tag} {gene}: expected read, got {row:?}"));
+                }
+            } else if let Some(row) = row {
+                assert_eq!(st(at(row, "status")), status, "{tag} {gene}");
+                let share = if gene == "EXON" {
+                    num(at(at(row, "worst_exon"), "share"))
+                } else {
+                    num(at(row, "share"))
+                };
+                assert!(share < 0.9, "{tag} {gene}: {share}");
+                if (share > 0.0) != (callable != 0) {
+                    failures.push(format!(
+                        "{tag} {gene}: {callable}/{total} serialized as {share}"
+                    ));
+                }
+            } else {
+                failures.push(format!(
+                    "{tag} {gene}: {callable}/{total} was reported read"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn worst_exon_uses_raw_shares_when_display_precision_ties() {
+    use og_summary::collect::sections::{Callability, CatalogRow};
+
+    let d = Dir::new("raw-worst-exon");
+    d.put_gz(
+        "mosdepth/S_callability.bed.gz",
+        &format!("{HEAD}chr1\t0\t100000\tGENE\t100000\n"),
+    );
+    d.put_gz(
+        "mosdepth/S_callability_exons.bed.gz",
+        &format!("{HEAD}chr1\t0\t100000\tGENE:exon1\t89912\nchr1\t0\t20000\tGENE:exon2\t17982\n"),
+    );
+    let report = Callability::read(
+        &[CatalogRow {
+            gene: "GENE".into(),
+            hgnc_id: ".".into(),
+            chrom: "chr1".into(),
+            start: "0".into(),
+            reasons: "segdup".into(),
+            owner: ".".into(),
+            table: None,
+        }],
+        d.0.join("mosdepth/S_callability.bed.gz").to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        report.genes[0].worst_exon.as_ref().unwrap().exon,
+        "GENE:exon2"
+    );
+}

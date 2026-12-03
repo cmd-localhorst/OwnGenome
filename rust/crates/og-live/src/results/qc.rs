@@ -1,5 +1,6 @@
 use super::*;
 use og_render::sections::qc;
+use og_summary::callability::{CALLABLE_SHARE, OwnerCounts, OwnerStatus, format_percent};
 use pycompat::fmt::fixed;
 
 pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
@@ -98,30 +99,60 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                 "Not read, no other step calls them",
                 genes.len().to_string(),
             );
+            let owned = array(d, "not_read_owned")?;
+            let counts = OwnerCounts::from_rows(owned);
             out.fact(
                 "Not read here, called by a step of their own",
-                array(d, "not_read_owned")?.len().to_string(),
+                counts.ran.to_string(),
             );
-            let rows = genes
-                .iter()
-                .map(|g| {
-                    object_row(g)?;
-                    let share = num(get(g, "share"))
-                        .map_or_else(|| ".".into(), |n| format!("{}%", fixed(n * 100.0, 0)));
+            if counts.ran + counts.no_result > 0 {
+                out.fact(
+                    "Not read here, their own step gave no result",
+                    counts.no_result.to_string(),
+                );
+            }
+            if counts.unknown > 0 {
+                out.fact(
+                    "Not read here, dedicated caller status unknown",
+                    counts.unknown.to_string(),
+                );
+            }
+            // The report's rule: one decimal, never at the bar when under it.
+            let min = num(get(d, "min_share")).unwrap_or(CALLABLE_SHARE);
+            let pct = |v: Option<&Value>| num(v).map(|n| format!("{}%", format_percent(n, min)));
+            let render_row = |g: &Value| {
+                object_row(g)?;
+                let share = pct(get(g, "share")).unwrap_or_else(|| ".".into());
+                let w = val(g, "worst_exon");
+                let status = match pct(get(w, "share")) {
+                    Some(p) if truthy(val(w, "exon")) => {
+                        format!("exon {} not read, {p}", text(val(w, "exon")))
+                    }
+                    _ => cell(val(g, "status")),
+                };
+                let owner = string(g, "owner");
+                let why = if owner.is_empty() {
                     let reasons = array(g, "reasons")?
                         .iter()
                         .map(text)
                         .collect::<Vec<_>>()
                         .join(", ");
-                    Ok(vec![
-                        cell(val(g, "gene")),
-                        cell(val(g, "status")),
-                        share,
-                        cell(&s(&reasons)),
-                    ])
-                })
-                .collect::<Read<_>>()?;
-            out.table(&["Gene", "Status", "Bases read", "Why"], rows);
+                    cell(&s(&reasons))
+                } else {
+                    let status = OwnerStatus::from_row(g).word();
+                    match string(g, "owner_step") {
+                        "" => format!("{owner} ({status})"),
+                        step => format!("{owner} (step {step} {status})"),
+                    }
+                };
+                Ok(vec![cell(val(g, "gene")), status, share, why])
+            };
+            let owned_rows = owned.iter().map(render_row).collect::<Read<_>>()?;
+            let ordinary_rows = genes.iter().map(render_row).collect::<Read<_>>()?;
+            out.table = Some(table(
+                &["Gene", "Status", "Bases read", "Why"],
+                [owned_rows, ordinary_rows],
+            ));
         }
         "variants" => {
             out.facts(
@@ -289,6 +320,147 @@ S\tS\t-9\t-9\t1\t-9\t-9\t30.0\t5000\t6000\t4000\t0.010\t15.0\t39\t0\t0\t39\t14.0
         let mut found = Vec::new();
         findings(summary, &mut found);
         found.into_iter().map(|f| (f.id, f.title)).collect()
+    }
+
+    #[test]
+    fn live_callability_card_matches_the_report() {
+        // GENEA reads 89.9%, under the 90% bar; GENEB passed on its body but
+        // not on an exon; GENEC's own step did not run, GENED's did.
+        let summary = Summary::parse(
+            r#"{"sections":{"callability":{"state":"ok","data":{
+                "min_depth":10,"min_mapq":20,"min_share":0.9,"catalog_genes":120,"read":116,
+                "not_read":[
+                    {"gene":"GENEA","hgnc_id":"HGNC:1","reasons":["paralog"],"share":0.8988,"status":"not read"},
+                    {"gene":"GENEB","hgnc_id":"HGNC:2","reasons":["paralog"],"share":0.95,"status":"exon not read",
+                     "worst_exon":{"exon":"GENEB:exon3","share":0.41}}],
+                "not_read_owned":[
+                    {"gene":"GENEC","owner":"parascopy","owner_step":"35","owner_status":"not run","share":0.3,"status":"not read"},
+                    {"gene":"GENED","owner":"pypgx","owner_step":"32","owner_status":"ran","share":0.8,"status":"not read"}],
+                "not_on_reference":[]
+            }}}}"#,
+        )
+        .unwrap();
+        let shown = card("callability", &summary).unwrap();
+        assert_eq!(
+            shown.facts[1..],
+            [
+                strings(["Not read, no other step calls them", "2"]),
+                strings(["Not read here, called by a step of their own", "1"]),
+                strings(["Not read here, their own step gave no result", "1"]),
+            ]
+        );
+        let table = shown.table.unwrap();
+        assert_eq!(
+            val(&table, "rows"),
+            &Value::Array(vec![
+                strings(["GENEC", "not read", "30.0%", "parascopy (step 35 not run)"]),
+                strings(["GENED", "not read", "80.0%", "pypgx (step 32 ran)"]),
+                strings(["GENEA", "not read", "89.9%", "paralog"]),
+                strings([
+                    "GENEB",
+                    "exon GENEB:exon3 not read, 41.0%",
+                    "95.0%",
+                    "paralog"
+                ]),
+            ])
+        );
+
+        // A summary from before owner_status has no confirmed result.
+        let summary = Summary::parse(
+            r#"{"sections":{"callability":{"state":"ok","data":{
+                "min_share":0.9,"catalog_genes":120,"read":119,"not_read":[],
+                "not_read_owned":[{"gene":"GENED","owner":"pypgx","share":0.8,"status":"not read"}]
+            }}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            card("callability", &summary).unwrap().facts[2..],
+            [
+                strings(["Not read here, called by a step of their own", "0"]),
+                strings(["Not read here, dedicated caller status unknown", "1"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn live_callability_shows_body_and_exon_percentage_edges() {
+        for (share, display) in [
+            (0.8999, "89.9%"),
+            (0.89995, "89.9%"),
+            (0.9, "90.0%"),
+            (0.90004, "90.0%"),
+            (0.0, "0.0%"),
+            (5e-20, "<0.1%"),
+            (0.0009, "<0.1%"),
+            (0.001, "0.1%"),
+            (1.0, "100.0%"),
+            (0.4286, "42.9%"),
+        ] {
+            let summary = Summary::parse(&format!(
+                r#"{{"sections":{{"callability":{{"state":"ok","data":{{
+                    "min_share":0.9,"catalog_genes":1,"read":0,"not_read_owned":[],
+                    "not_read":[{{"gene":"GENE","reasons":[],"share":{share},"status":"exon not read",
+                        "worst_exon":{{"exon":"GENE:exon1","share":{share}}}}}]
+                }}}}}}}}"#
+            ))
+            .unwrap();
+            let table = card("callability", &summary).unwrap().table.unwrap();
+            let exon = format!("exon GENE:exon1 not read, {display}");
+            assert_eq!(
+                val(&table, "rows"),
+                &Value::Array(vec![strings(["GENE", &exon, display, "."])]),
+                "{share}"
+            );
+        }
+    }
+
+    #[test]
+    fn live_callability_shows_owned_bodies_and_exons_before_the_table_limit() {
+        let ordinary = r#"{"gene":"GENE","reasons":[],"share":0.3,"status":"not read"}"#;
+        let genes = (0..201)
+            .map(|i| ordinary.replace("GENE", &format!("GENE{i}")))
+            .collect::<Vec<_>>()
+            .join(",");
+        let summary = Summary::parse(&format!(
+            r#"{{"sections":{{"callability":{{"state":"ok","data":{{
+                "min_share":0.9,"catalog_genes":203,"read":0,"not_read":[{genes}],
+                "not_read_owned":[
+                    {{"gene":"RAN","owner":"pypgx","owner_step":"32","owner_status":"ran",
+                      "share":0.89995,"status":"not read",
+                      "worst_exon":{{"exon":"RAN:exon2","share":0.4286}}}},
+                    {{"gene":"NOTRUN","owner":"parascopy","owner_step":"35","owner_status":"not run",
+                      "share":0.95,"status":"exon not read",
+                      "worst_exon":{{"exon":"NOTRUN:exon3","share":0.89995}}}}]
+            }}}}}}}}"#
+        ))
+        .unwrap();
+        let shown = card("callability", &summary).unwrap();
+        let table = shown.table.unwrap();
+        let displayed = rows(val(&table, "rows"));
+        assert_eq!(
+            displayed.len(),
+            202,
+            "both owned rows and the first 200 ordinary rows"
+        );
+        assert_eq!(rows(&displayed[201])[0], s("GENE199"));
+        assert_eq!(val(&table, "more"), &Value::Int(1));
+        assert_eq!(
+            &rows(val(&table, "rows"))[..2],
+            &[
+                strings([
+                    "RAN",
+                    "exon RAN:exon2 not read, 42.9%",
+                    "89.9%",
+                    "pypgx (step 32 ran)"
+                ]),
+                strings([
+                    "NOTRUN",
+                    "exon NOTRUN:exon3 not read, 89.9%",
+                    "95.0%",
+                    "parascopy (step 35 not run)"
+                ]),
+            ]
+        );
     }
 
     #[test]

@@ -85,8 +85,8 @@ fi
 if [ -f "$PON_VCF" ] && [ -f "${PON_VCF}.tbi" ]; then
   M2+=(-pon "$(cpath "$PON_VCF")"); echo "  panel of normals: ${PON_VCF}"
 fi
-run_in --cpus "$THREADS" --memory 8g "$GATK_IMAGE" "${M2[@]}"
-run_in --cpus 2 --memory 4g "$GATK_IMAGE" gatk LearnReadOrientationModel -I "$(cpath "${P}_f1r2.tar.gz")" \
+run_in --cpus "$THREADS" --memory 8g -e JAVA_TOOL_OPTIONS="$(jvm_opts 8g)" "$GATK_IMAGE" "${M2[@]}"
+run_in --cpus 2 --memory 4g -e JAVA_TOOL_OPTIONS="$(jvm_opts 4g)" "$GATK_IMAGE" gatk LearnReadOrientationModel -I "$(cpath "${P}_f1r2.tar.gz")" \
   -O "$(cpath "${P}_orientation.tar.gz")"
 FILTER=(gatk FilterMutectCalls -R "${REF_FASTA_C}" -V "$(cpath "${P}_unfiltered.vcf.gz")"
   --ob-priors "$(cpath "${P}_orientation.tar.gz")" -O "$(cpath "${P}_filtered.vcf.gz")")
@@ -100,9 +100,9 @@ FILTER=(gatk FilterMutectCalls -R "${REF_FASTA_C}" -V "$(cpath "${P}_unfiltered.
 rm -f "${P}_contamination.table" "${P}_segments.table"
 if [ -f "$COMMON_VCF" ] && [ -f "${COMMON_VCF}.tbi" ]; then
   echo "  contamination estimate: common sites ${COMMON_VCF}"
-  run_in --cpus 2 --memory 4g "$GATK_IMAGE" gatk GetPileupSummaries -I "$(cpath "$BAM")" -V "$(cpath "$COMMON_VCF")" \
+  run_in --cpus 2 --memory 4g -e JAVA_TOOL_OPTIONS="$(jvm_opts 4g)" "$GATK_IMAGE" gatk GetPileupSummaries -I "$(cpath "$BAM")" -V "$(cpath "$COMMON_VCF")" \
     -L "$(cpath "$COMMON_VCF")" -O "$(cpath "${P}_pileups.table")"
-  run_in --cpus 2 --memory 4g "$GATK_IMAGE" gatk CalculateContamination -I "$(cpath "${P}_pileups.table")" \
+  run_in --cpus 2 --memory 4g -e JAVA_TOOL_OPTIONS="$(jvm_opts 4g)" "$GATK_IMAGE" gatk CalculateContamination -I "$(cpath "${P}_pileups.table")" \
     --tumor-segmentation "$(cpath "${P}_segments.table")" -O "$(cpath "${P}_contamination.table")"
   FILTER+=(--contamination-table "$(cpath "${P}_contamination.table")" --tumor-segmentation "$(cpath "${P}_segments.table")")
   if [ ! -f "$GNOMAD_VCF" ] || [ ! -f "${GNOMAD_VCF}.tbi" ]; then
@@ -111,7 +111,7 @@ if [ -f "$COMMON_VCF" ] && [ -f "${COMMON_VCF}.tbi" ]; then
 else
   echo "  no common-sites VCF (${COMMON_VCF}): no contamination estimate, so another person's DNA in the sample can pass as a small clone (docs/49-chip.md says how to install it)."
 fi
-run_in --cpus 2 --memory 4g "$GATK_IMAGE" "${FILTER[@]}"
+run_in --cpus 2 --memory 4g -e JAVA_TOOL_OPTIONS="$(jvm_opts 4g)" "$GATK_IMAGE" "${FILTER[@]}"
 
 echo "[3/4] Naming each change on its transcript (bcftools csq) and counting the depth (bcftools mpileup)..."
 # norm splits multi-allelic records, so AD and AF hold one ALT each; csq

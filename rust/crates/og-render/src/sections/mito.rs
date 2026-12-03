@@ -46,13 +46,23 @@ pub fn mito_variant_text(v: &Value) -> Result<String, Malformed> {
             val(g("gnomad_af_het")?)?
         )
     };
-    let polyc = if g("polyc")?.is_some_and(truthy) {
-        "  poly-C tract"
+    let mut flags = Vec::new();
+    if g("polyc")?.is_some_and(truthy) {
+        flags.push("poly-C tract");
+    }
+    if g("origin_edge")?.is_some_and(truthy) {
+        flags.push("origin edge");
+    }
+    if g("low_af")?.is_some_and(truthy) {
+        flags.push("low AF (<10%)");
+    }
+    let tail = if flags.is_empty() {
+        String::new()
     } else {
-        ""
+        format!("  {}", flags.join("; "))
     };
     Ok(format!(
-        "chrM:{} {}>{}  AF {}  {cv}  {gn}{polyc}",
+        "chrM:{} {}>{}  AF {}  {cv}  {gn}{tail}",
         py(need(v, "pos", p)?)?,
         py(need(v, "ref", p)?)?,
         py(need(v, "alt", p)?)?,
@@ -68,6 +78,32 @@ fn annotation<'a>(d: &Section<'a>) -> Result<Option<&'a Value>, Malformed> {
 /// Step 20's lines under the counts, the same in both reports.
 pub fn mito_lines(d: &Section<'_>) -> Result<Vec<String>, Malformed> {
     let mut lines = Vec::new();
+    if let Some(n) = d.get("heteroplasmic_origin_edge")?.filter(|v| truthy(v)) {
+        let regions = match d.get("origin_edge_regions")?.filter(|v| truthy(v)) {
+            Some(r) => items(Some(r), "sections.mito.data.origin_edge_regions")?
+                .iter()
+                .map(|x| text_of(x, "an origin-edge region"))
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", "),
+            None => "m.1-500, m.16000-16569".to_owned(),
+        };
+        lines.push(format!(
+            "Flagged near chrM origin ({regions}; circular-reference edge): {}",
+            py(n)?
+        ));
+    }
+    if let Some(n) = d.get("heteroplasmic_low_af")?.filter(|v| truthy(v)) {
+        lines.push(format!(
+            "Flagged low-AF heteroplasmy (AF < 10%): {}",
+            py(n)?
+        ));
+    }
+    if let Some(sp) = d.get("shifted_pass")?.filter(|v| truthy(v)) {
+        lines.push(format!(
+            "Shifted-reference pass: {} (control region re-called across the origin)",
+            py(sp)?
+        ));
+    }
     let pc = items(
         d.get("polyc_heteroplasmic")?.filter(|v| truthy(v)),
         "sections.mito.data.polyc_heteroplasmic",
@@ -335,6 +371,21 @@ pub fn html(s: &Summary) -> Result<HtmlPart, Malformed> {
             Inline::Text(pc.len().to_string()),
         ),
     ];
+    if let Some(n) = mi.get("heteroplasmic_origin_edge")?.filter(|v| truthy(v)) {
+        body.push(stat(
+            "Flagged near chrM origin (origin edge)",
+            count(py(n)?, true),
+        ));
+    }
+    if let Some(n) = mi.get("heteroplasmic_low_af")?.filter(|v| truthy(v)) {
+        body.push(stat(
+            "Flagged low-AF heteroplasmy (low AF, <10%)",
+            count(py(n)?, true),
+        ));
+    }
+    if let Some(sp) = mi.get("shifted_pass")?.filter(|v| truthy(v)) {
+        body.push(stat("Shifted-reference pass", Inline::Text(py(sp)?)));
+    }
     for x in pc {
         body.push(Line::Note(polyc_text(x)?));
     }
@@ -350,13 +401,18 @@ pub fn html(s: &Summary) -> Result<HtmlPart, Malformed> {
         ));
         if let Some(vs) = variants {
             let vp = "sections.mito.data.annotation.variants[]";
+            let vs_items = items(Some(vs), ap)?;
+            let has_flags = vs_items.iter().any(|v| {
+                get(v, "origin_edge", vp).ok().flatten().is_some_and(truthy)
+                    || get(v, "low_af", vp).ok().flatten().is_some_and(truthy)
+            });
             let mut rows = Vec::new();
-            for v in items(Some(vs), ap)? {
+            for v in vs_items {
                 let g = |k: &str| -> Result<Cell, Malformed> {
                     Ok(Cell::Text(or_none(get(v, k, vp)?)?))
                 };
                 let pos = need(v, "pos", vp)?;
-                rows.push(vec![
+                let mut row = vec![
                     Cell::Text(format!(
                         "chrM:{} {}>{}",
                         py(pos)?,
@@ -374,26 +430,41 @@ pub fn html(s: &Summary) -> Result<HtmlPart, Malformed> {
                     } else {
                         String::new()
                     }),
-                    Cell::Viewer(if truthy(pos) {
-                        Some(format!("chrM:{}", py(pos)?))
-                    } else {
-                        None
-                    }),
-                ]);
+                ];
+                if has_flags {
+                    let mut flags = Vec::new();
+                    if get(v, "origin_edge", vp)?.is_some_and(truthy) {
+                        flags.push("origin edge");
+                    }
+                    if get(v, "low_af", vp)?.is_some_and(truthy) {
+                        flags.push("low AF (<10%)");
+                    }
+                    row.push(Cell::Text(flags.join("; ")));
+                }
+                row.push(Cell::Viewer(if truthy(pos) {
+                    Some(format!("chrM:{}", py(pos)?))
+                } else {
+                    None
+                }));
+                rows.push(row);
+            }
+            let mut head: Vec<String> = [
+                "Variant",
+                "AF",
+                "ClinVar",
+                "Review",
+                "Condition",
+                "gnomAD AF hom",
+                "gnomAD AF het",
+                "Poly-C tract",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            if has_flags {
+                head.push("Flags".to_owned());
             }
             body.push(Line::Table(Table {
-                head: [
-                    "Variant",
-                    "AF",
-                    "ClinVar",
-                    "Review",
-                    "Condition",
-                    "gnomAD AF hom",
-                    "gnomAD AF het",
-                    "Poly-C tract",
-                ]
-                .map(str::to_owned)
-                .to_vec(),
+                head,
                 rows,
                 viewer: true,
                 layout: Layout::OneLine,

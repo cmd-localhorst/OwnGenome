@@ -205,7 +205,23 @@ pub fn build(req: &mut Req<'_>, name: &str) -> io::Result<()> {
         req.log("map", &run.name, "-", 503);
         return req.send_body(503, TEXT, NO_RESULTS);
     };
-    let body = match crate::plugins::results_body(live, &run, &fns) {
+    let body = if let Some(hash) = crate::static_files::query_value(&req.query, "snapshot") {
+        match crate::snapshot::Snapshot::read(live, &run) {
+            Ok(snapshot) if snapshot.hash == hash => Ok(snapshot.results),
+            Ok(_) => {
+                req.log("map", &run.name, "-", 409);
+                return req.send_body(
+                    409,
+                    TEXT,
+                    "The report changed. Reload it for the new map.\n",
+                );
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        crate::plugins::results_body(live, &run, &fns)
+    };
+    let body = match body {
         Ok(b) => b,
         Err(e) => {
             eprintln!(

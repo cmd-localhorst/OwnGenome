@@ -5,20 +5,17 @@
 #      check sees the listed sites and each comes back with INFO/REVEL;
 #   2. a header copied from the original 9-column REVEL file over 5 data
 #      columns: the step stops before vcfanno, naming the header;
-#   3. the same wrong header without '#', indexed with tabix -S 1 (vcfanno
-#      reads it as the header, the header check does not see it): vcfanno
-#      matches nothing, and the data check stops the step.
+#   3. the same wrong header without '#', indexed with tabix -S 1: the
+#      header check identifies the malformed columns and stops the step.
 # The fixture's synthetic REVEL table is put back afterwards.
 . "$(dirname "$0")/lib.sh"
 
-if ! command -v tabix >/dev/null || ! command -v bgzip >/dev/null; then
-  sudo apt-get update -q >/dev/null && sudo apt-get install -y -q tabix >/dev/null
-fi
-check "bgzip and tabix are available" command -v tabix
+check "the bcftools image provides bgzip and tabix" \
+  in_genome "$BCFTOOLS_IMAGE" sh -c 'command -v bgzip && command -v tabix'
 
 S2="${SAMPLE}revel"
-ANN="${GENOME_DIR}/annotations"
-REVEL="${ANN}/revel_grch38.tsv.gz"
+REVEL_PATH="annotations/revel_grch38.tsv.gz"
+REVEL="${GENOME_DIR}/${REVEL_PATH}"
 mv "$REVEL" "${CASE_TMP}/revel.orig.tsv.gz"
 mv "${REVEL}.tbi" "${CASE_TMP}/revel.orig.tsv.gz.tbi"
 restore() {
@@ -41,8 +38,8 @@ table() {
   local header=$1; shift
   rm -f "$REVEL" "${REVEL}.tbi"
   { printf '%s\n' "$header"; awk -F'\t' 'BEGIN {OFS = "\t"} {print $1, $2, $3, $4, "0.7"}' <<< "$SITES"; } \
-    | bgzip -c > "$REVEL"
-  tabix -f "$@" "$REVEL"
+    | in_genome "$BCFTOOLS_IMAGE" bgzip -c > "$REVEL"
+  in_genome "$BCFTOOLS_IMAGE" tabix -f "$@" "$REVEL_PATH"
 }
 rerun() {
   rm -f "${GENOME_DIR}/${S2}/vep/${S2}_annotated.vcf.gz" "${GENOME_DIR}/${S2}/vep/${S2}_annotated.vcf.gz.tbi"
@@ -69,7 +66,8 @@ check "it leaves no annotated VCF" test ! -e "${GENOME_DIR}/${S2}/vep/${S2}_anno
 # 3. the same header without '#', skipped by tabix -S 1
 table "$WRONG" -s 1 -b 2 -e 2 -S 1
 rerun
-check "a wrong header vcfanno reads but the header check cannot see makes step 30 exit non-zero" test "$STEP_RC" -ne 0
-check "the data check names the sites that came back without INFO/REVEL" grep -q 'came back without INFO/REVEL' "$STEP_LOG"
+check "a wrong non-comment header makes step 30 exit non-zero" test "$STEP_RC" -ne 0
+check "it names the non-comment header" grep -q 'has the header line' "$STEP_LOG"
+check "it leaves no annotated VCF" test ! -e "${GENOME_DIR}/${S2}/vep/${S2}_annotated.vcf.gz"
 
 finish

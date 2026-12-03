@@ -17,6 +17,7 @@ og-nf.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
 rustix.workspace = true
+shlex.workspace = true
 
 [lints]
 workspace = true

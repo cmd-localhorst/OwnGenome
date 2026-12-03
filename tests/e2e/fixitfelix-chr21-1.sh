@@ -65,7 +65,7 @@ setup_mask() {
   cp "${RD}/chr21.fasta.fai" "${RD}/$1/chr21.fasta.fai"
   echo "+ REF_FASTA=reference/ffx/$1/chr21.fasta MASKED_REF_SHA256=$2 scripts/setup.sh --masked-reference"
   REF_FASTA="reference/ffx/$1/chr21.fasta" MASKED_REF_SHA256=$2 \
-    "${REPO}/scripts/setup.sh" --masked-reference "$G" > "${CASE_TMP}/$1.log" 2>&1
+    "${REPO}/bin/og" setup install --masked-reference "$G" > "${CASE_TMP}/$1.log" 2>&1
   MASK_RC=$?
   tail -n 6 "${CASE_TMP}/$1.log"
 }

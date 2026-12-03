@@ -28,7 +28,7 @@
 # run-all.sh adds the ingest token the site keeps in OWNGENOME_LIVE_STATE_DIR/ingest-token
 # (give it the same OWNGENOME_LIVE_STATE_DIR when you set one).
 # Needs og built for this machine (scripts/setup.sh --og), through bin/og; OG names
-# another og binary. No python3 is needed.
+# another og binary. The live server runs in Rust.
 set -euo pipefail
 
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}

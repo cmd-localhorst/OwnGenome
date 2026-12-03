@@ -95,10 +95,10 @@ REGIONS=(
   "chrX:73700000-74000000"    # non-PAR chrX (XIST)
   "chrX:1000000-1200000"      # PAR1
   "chrY:2700000-3000000"      # non-PAR chrY (SRY, RPS4Y1, ZFY)
-  # Five more 200 kb stretches of chrY, each inside a different single-copy
-  # piece of bin/mosaic_sex_loss.py's SINGLE_COPY, so step 33's estimate of
-  # a mosaic loss of Y reads about 120 blocks over six pieces instead of 22
-  # blocks of one (tests/e2e/mosaic-loy-lox-1.sh).
+  # Five more 200 kb stretches of chrY, each inside a different one of the
+  # single-copy regions used by og qc sex-loss. Step 33 then reads about
+  # 120 blocks across six regions to estimate mosaic loss of Y
+  # (tests/e2e/mosaic-loy-lox-1.sh).
   "chrY:6800000-7000000"      # TBL1Y
   "chrY:12600000-12800000"    # USP9Y
   "chrY:14600000-14800000"    # NLGN4Y

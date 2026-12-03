@@ -4,13 +4,13 @@
 # so its results to act on and the findings tagged with them were not drawn). mb is the place's first
 # position in Mb, rounded to 0.01. tests/browser/live_demo.rs checks the map places each one.
 run	id	chr	mb	level
-DEMO-001	clinvar-democ-chr16-2087914-ct-c	16	2.09	review
-DEMO-001	clinvar-demoa-chr2-47403191-c-t	2	47.40	review
-DEMO-001	clinvar-demob-chr11-108259012-g-a	11	108.26	review
-DEMO-002	clinvar-democ-chr16-2087914-ct-c	16	2.09	review
-DEMO-002	clinvar-demoa-chr2-47403191-c-t	2	47.40	review
-DEMO-002	clinvar-demob-chr11-108259012-g-a	11	108.26	review
-DEMO-003	clinvar-democ-chr16-2087914-ct-c	16	2.09	review
-DEMO-003	clinvar-demoa-chr2-47403191-c-t	2	47.40	review
-DEMO-003	clinvar-demob-chr11-108259012-g-a	11	108.26	review
+DEMO-001	variant-16-2087914-ct-c	16	2.09	review
+DEMO-001	variant-2-47403191-c-t	2	47.40	review
+DEMO-001	variant-11-108259012-g-a	11	108.26	review
+DEMO-002	variant-16-2087914-ct-c	16	2.09	review
+DEMO-002	variant-2-47403191-c-t	2	47.40	review
+DEMO-002	variant-11-108259012-g-a	11	108.26	review
+DEMO-003	variant-16-2087914-ct-c	16	2.09	review
+DEMO-003	variant-2-47403191-c-t	2	47.40	review
+DEMO-003	variant-11-108259012-g-a	11	108.26	review
 DEMO-003	sv-chr16-2084000-2096000	16	2.08	review

@@ -53,7 +53,7 @@ plant_mac() {  # plant_mac HASH: the macOS pair, stamped with HASH
 }
 
 committed_hash() {
-  printf '%s\n%s\n' "$(g rev-parse HEAD:rust)" "$(g rev-parse HEAD:assets/imprinted_regions.tsv)" | g hash-object --stdin
+  printf '%s\n' "$(g rev-parse HEAD:rust)" "$(g rev-parse HEAD:assets/imprinted_regions.tsv HEAD:assets/acmg_sf.tsv HEAD:assets/cpsr_acmg_primary.txt)" | g hash-object --stdin
 }
 h0=$(bash "$OG" tree-hash)
 [ "$h0" = "$(committed_hash)" ] && ok "source hash covers rust/ and the embedded table" || bad "source hash omits an input"
@@ -76,6 +76,33 @@ cp "${T}/imprinted.saved" "${C}/assets/imprinted_regions.tsv"
 out=$(bash "$OG" check); rc=$?
 expect "binaries of this rust/: OK" "$rc" 0 "$out" "OK: og is built for x86_64, aarch64*${h0}*"
 out=$(bash "$OG" built); [ "$out" = "$h0" ] && ok "built prints the one hash" || bad "built printed '${out}'"
+
+for extra_asset in assets/acmg_sf.tsv assets/cpsr_acmg_primary.txt; do
+  cp "${C}/${extra_asset}" "${T}/extra.saved"
+  printf '\n# edited source\n' >> "${C}/${extra_asset}"
+  if [ "$(bash "$OG" tree-hash)" != "$h0" ]; then
+    ok "editing ${extra_asset} changes the source hash"
+  else
+    bad "editing ${extra_asset} did not change the hash"
+  fi
+  cp "${T}/extra.saved" "${C}/${extra_asset}"
+done
+
+# OG_ARCHES selects the Linux check set without building anything. Empty keeps
+# the default pair; an unsupported name stops before any check or build.
+out=$(OG_ARCHES='x86_64 aarch64' OG_DARWIN_ARCHES='' bash "$OG" check --required); rc=$?
+expect "OG_ARCHES names the dual-arch check set" "$rc" 0 "$out" "OK: og is built for x86_64, aarch64 from*${h0}*"
+rm -f "${C}/bin/.og/og-linux-aarch64"
+out=$(OG_ARCHES=x86_64 OG_DARWIN_ARCHES='' bash "$OG" check --required); rc=$?
+expect "OG_ARCHES=x86_64 does not require aarch64" "$rc" 0 "$out" "OK: og is built for x86_64 from*${h0}*"
+if out=$(OG_ARCHES=x86_64 OG_DARWIN_ARCHES='' bash "$OG" built) && [ "$out" = "$h0" ]; then
+  ok "built reads only the selected x86_64 binary and exits 0"
+else bad "built with one arch failed or printed '${out}'"; fi
+plant "$h0"
+out=$(OG_ARCHES='' OG_DARWIN_ARCHES='' bash "$OG" check --required); rc=$?
+expect "an empty OG_ARCHES keeps the default pair" "$rc" 0 "$out" "OK: og is built for x86_64, aarch64 from*${h0}*"
+out=$(OG_ARCHES=arm64 OG_DARWIN_ARCHES='' bash "$OG" check 2>&1); rc=$?
+expect "an invalid OG_ARCHES entry is refused" "$rc" 2 "$out" "ERROR: OG_ARCHES may name x86_64 and aarch64, not 'arm64'"
 
 # The macOS pair: fresh, it is named; stale, it is refused like a Linux one,
 # even though no pipeline step runs it (the live site's map does).
@@ -134,13 +161,20 @@ mkdir -p "${T}/fake" "${T}/genome"
 printf '#!/bin/sh\necho "openjdk version \\"17.0.1\\"" >&2\n' > "${T}/fake/java"
 printf '#!/bin/sh\necho "fake nextflow: must not be reached" >&2\nexit 99\n' > "${T}/fake/nextflow"
 chmod 755 "${T}/fake/java" "${T}/fake/nextflow"
-out=$(PATH="${T}/fake:${PATH}" GENOME_DIR="${T}/genome" SKIP_VALIDATION=true bash "${C}/scripts/run-all.sh" s1 male 2>&1); rc=$?
-expect "run-all.sh with SKIP_VALIDATION=true stops on a stale og" "$rc" 2 "$out" "*ERROR: og is stale:*run scripts/setup.sh --og*"
-[[ "$out" != *"must not be reached"* ]] && ok "run-all.sh stopped before nextflow" || bad "run-all.sh reached nextflow"
-out=$(GENOME_DIR="${T}/genome" bash "${C}/scripts/validate-setup.sh" 2>&1); rc=$?
+# run-all.sh needs Bash 4.4. Find a supported interpreter even when the suite
+# itself runs under the system Bash 3.2; without one, skip only these two checks.
+launcher_bash=$(PATH="/opt/homebrew/bin:/usr/local/bin:${PATH}" command -v bash)
+if [ -n "$launcher_bash" ] && "$launcher_bash" -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))'; then
+  out=$(PATH="${T}/fake:${PATH}" GENOME_DIR="${T}/genome" SKIP_VALIDATION=true "$launcher_bash" "${C}/scripts/run-all.sh" s1 male 2>&1); rc=$?
+  expect "run-all.sh with SKIP_VALIDATION=true stops on a stale og" "$rc" 2 "$out" "*ERROR: og is stale:*run scripts/setup.sh --og*"
+  [[ "$out" != *"must not be reached"* ]] && ok "run-all.sh stopped before nextflow" || bad "run-all.sh reached nextflow"
+else
+  echo "SKIP: launcher assertions need bash >= 4.4"
+fi
+out=$(OG="$OG_BIN" GENOME_DIR="${T}/genome" bash "${C}/scripts/validate-setup.sh" 2>&1); rc=$?
 expect "validate-setup.sh fails a stale og" "$rc" 1 "$out" "*[[]FAIL[]]*og is stale:*run scripts/setup.sh --og*"
 plant "$h1"
-out=$(GENOME_DIR="${T}/genome" bash "${C}/scripts/validate-setup.sh" 2>&1)
+out=$(OG="$OG_BIN" GENOME_DIR="${T}/genome" bash "${C}/scripts/validate-setup.sh" 2>&1)
 [[ "$out" == *"[OK]"*"og is built for x86_64, aarch64"* ]] && ok "validate-setup.sh passes a fresh og" || bad "validate-setup.sh: $(grep -i ' og ' <<< "$out")"
 mkdir -p "${T}/genome/s1"
 CONTAINER_ENGINE=true GENOME_DIR="${T}/genome" bash "${C}/bin/write_manifest.sh" s1 test > /dev/null 2>&1
@@ -232,6 +266,23 @@ printf '#!/usr/bin/env bash\nfor arg in "$@"; do\n  case $arg in *"/assets/impri
 chmod 755 "${T}/fake/embed-engine"
 out=$(PATH="${T}/fake:${PATH}" CONTAINER_ENGINE=embed-engine bash "$OG" build 2>&1); rc=$?
 expect "the builder mounts its embedded table" "$rc" 99 "$out" "*EMBEDDED_TABLE_MOUNT_OK*"
+cat > "${T}/fake/embed-sf-engine" <<'EOF'
+#!/usr/bin/env bash
+acmg=0; primary=0
+for arg in "$@"; do
+  case $arg in
+    *"/assets/acmg_sf.tsv:/assets/acmg_sf.tsv:ro") acmg=1 ;;
+    *"/assets/cpsr_acmg_primary.txt:/assets/cpsr_acmg_primary.txt:ro") primary=1 ;;
+  esac
+done
+if [ "$acmg" -eq 1 ] && [ "$primary" -eq 1 ]; then
+  echo EMBEDDED_SF_MOUNTS_OK; exit 99
+fi
+echo EMBEDDED_SF_MOUNTS_MISSING; exit 98
+EOF
+chmod 755 "${T}/fake/embed-sf-engine"
+out=$(PATH="${T}/fake:${PATH}" CONTAINER_ENGINE=embed-sf-engine bash "$OG" build 2>&1); rc=$?
+expect "the builder mounts the secondary-findings assets" "$rc" 99 "$out" "*EMBEDDED_SF_MOUNTS_OK*"
 
 # Outside git the hash cannot be checked: a note, never a silent OK.
 N="${T}/nogit"

@@ -16,7 +16,7 @@
   var U = window.PGPUI, el = U.el, add = U.add;
   var root = document.documentElement;
   var replay = root.getAttribute('data-mode') === 'replay';
-  var results = null, state = null, family = null, familyFor = null, fetchedFor = null, drawnKey = null, folded = false;
+  var results = null, state = null, family = null, familyFor = null, familyRead = null, replayRead = null, folded = false;
   // 'none': in no family; 'pending' or 'failed': in one whose roles are not known (yet); 'known'.
   var familyStatus = 'none';
   var openingSeeded = false;
@@ -28,14 +28,12 @@
   var rail = document.getElementById('rail');
   var NOT_ALL_CLEAR = 'No finding in what these steps assessed.';
 
+  // The run's steps, or none when the state has no list of them.
+  function stepList() { return state && Array.isArray(state.steps) ? state.steps : []; }
   function stepsBy() {
     var by = {};
-    ((state && state.steps) || []).forEach(function (s) { by[s.step] = s; });
+    stepList().forEach(function (s) { by[s.step] = s; });
     return by;
-  }
-  function doneSet() {
-    return ((state && state.steps) || []).filter(function (s) { return s.state === 'done'; })
-      .map(function (s) { return s.step; }).join(',');
   }
   function running() { return !!(state && state.run && state.run.state === 'running'); }
   // What a card can show at this moment: 'show', 'waiting' (a step still to come), 'running' (one of its
@@ -91,21 +89,20 @@
   function loadFamily() {
     var f = familyUrl();
     var key = f ? f.url : (familyUnknown() ? '?' : null);
-    if (key === familyFor) { return; }
+    if (key === familyFor) { return familyRead; }
     familyFor = key;
-    if (!f) { family = null; familyStatus = key ? 'failed' : 'none'; return; }
+    if (!f) { family = null; familyStatus = key ? 'failed' : 'none'; familyRead = null; return; }
     familyStatus = 'pending';
-    U.getJSON(f.url + 'family.json').then(function (d) {
+    familyRead = U.getJSON(f.url + 'family.json').then(function (d) {
       if (familyFor !== key) { return; }
       family = d && d.state ? { name: f.name, url: f.url, data: d } : null;
       familyStatus = family ? 'known' : 'failed';
-      redraw(true);
     }).catch(function () {
-      if (familyFor !== key) { return; }  // a late answer for a family this page no longer shows
+      if (familyFor !== key) { return; }
       family = null;
       familyStatus = 'failed';
-      redraw(true);
     });
+    return familyRead;
   }
   function me() {
     var ms = (family && family.data.state && family.data.state.members) || [];
@@ -426,7 +423,8 @@
     }
     add(margin, U.caveat(c.caveat));
     var foot = el('p', { 'class': 'card-links' });
-    add(foot, el('a', { href: 'report.html#' + encodeURIComponent(c.anchor), 'class': 'report' }, 'Open in the report'));
+    add(foot, U.reportLink({ href: 'report.html#' + encodeURIComponent(c.anchor), 'class': 'report' },
+      'Open in the report', state && state.report_pending));
     var reads = c.viewer || [];
     if (g === 'show' && reads.length) {
       // The demo has no reads: say so here, not on the page the link would open.
@@ -517,7 +515,7 @@
   function setShown(id, on) {
     if (!on && U.closeAct(id)) { return; }
     shown[id] = !!on;
-    redraw(true);
+    render();
   }
   // Whether the page shows a finding of the map at this moment: its card's steps are done (a replay draws
   // the run's end results from its first frame). A row with no finding of these results (the map's own APOE
@@ -691,7 +689,11 @@
       var rc = state && state.plugins && state.plugins.recheck;
       if (rc && rc.banner) { add(body, el('p', { 'class': 'note-stale' }, rc.banner)); }
       var fb = el('div', { 'class': 'filebtns' });
-      add(fb, el('a', { 'class': 'btn', href: 'report.html' }, 'The full report (HTML)'));
+      if (state && state.report_pending) {
+        add(body, el('p', { 'class': 'note-stale' }, state.report_pending));
+      } else {
+        add(fb, el('a', { 'class': 'btn', href: 'report.html' }, 'The full report (HTML)'));
+      }
       add(fb, el('a', { 'class': 'btn ghost', href: 'viewer/' }, 'Genome viewer'));
       add(body, fb);
     }
@@ -845,7 +847,8 @@
     // reader left it. It asks this page's veil for each row, and opens or closes a result through it.
     if (window.PGPMap) {
       if (!genomeMap) {
-        genomeMap = window.PGPMap.create({ url: 'map.json', veil: mapVeil, now: mapNow, known: mapKnown, stepDone: stepDone, open: function (id) { setShown(id, true); },
+        var mapUrl = replay ? 'map.json' : 'map.json?snapshot=' + encodeURIComponent(resultsKey);
+        genomeMap = window.PGPMap.create({ url: mapUrl, veil: mapVeil, now: mapNow, known: mapKnown, stepDone: stepDone, open: function (id) { setShown(id, true); },
           close: function (id) { setShown(id, false); }, fallback: mapFallback });
       }
       add(slot, genomeMap.node);
@@ -904,7 +907,7 @@
   }
   function header() {
     var p = (results && results.person) || {};
-    var planned = ((state && state.steps) || []).filter(function (s) { return s.state !== 'not planned'; });
+    var planned = stepList().filter(function (s) { return s.state !== 'not planned'; });
     var done = planned.filter(function (s) { return s.state === 'done'; }).length;
     var slot = document.getElementById('avatar-slot');
     slot.textContent = '';
@@ -1085,45 +1088,21 @@
     // The redraw keeps every fold as the reader left it, the phone's folds too when the page went wide
     // and back (foldState); open the ones around the place the address names as well, without scrolling
     // back to it (the reader may be elsewhere now).
-    var redrawWide = function () { if (results) { redraw(true); var t = routeTarget(); if (t) { openAround(t); } } };
+    var redrawWide = function () { if (results) { render(); var t = routeTarget(); if (t) { openAround(t); } } };
     if (phoneQuery.addEventListener) { phoneQuery.addEventListener('change', redrawWide); } else if (phoneQuery.addListener) { phoneQuery.addListener(redrawWide); }
   }
 
-  // --- data ---------------------------------------------------------------------------------------
-  function load() {
-    var key = replay ? 'replay' : doneSet() + '|' + ((state && state.results_stamp) || '');
-    if (key === fetchedFor) { return; }
-    fetchedFor = key;
-    U.getJSON('results.json').then(function (r) {
-      if (key !== fetchedFor) { return; }
-      // Results carry their chapters as a list, or only a note; chapters of any other shape would throw while
-      // drawing, after results was set, and leave a broken report.
-      if (!(r && (Array.isArray(r.chapters) || (!r.chapters && r.note)))) { notLoaded(key); return; }
-      unloaded = false;
-      results = r;
-      resultsKey = key;
-      redraw(true);
-      route();
-    }).catch(function () { notLoaded(key); });
+  function replayResults() {
+    if (!replayRead) {
+      replayRead = U.getJSON('results.json').then(function (r) {
+        if (!r || !(Array.isArray(r.chapters) || (!r.chapters && r.note))) { throw new Error('replay results unavailable'); }
+        return r;
+      });
+    }
+    return replayRead;
   }
-  // A failed read (an error answer, no answer, or one that is not results) is asked again on the next state.
-  // While nothing is drawn the report says it could not load them: a finished run never reads as a report with
-  // no results. Results already drawn stay as they are. data-pgp-status stays live.js's: it tells whether the
-  // run's state arrived, which it did.
-  function notLoaded(key) {
-    if (key !== fetchedFor) { return; }
-    fetchedFor = null;
-    if (results) { return; }
-    unloaded = true;
-    drawSections();
-  }
-  function retry() {
-    unloaded = false;
-    fetchedFor = null;
-    panel.textContent = '';
-    add(panel, el('p', { 'class': 'dim' }, 'Loading the results.'));
-    load();
-  }
+
+  function retry() { window.location.reload(); }
   // Every fold of the report as the reader left it, open or closed, by a key that names the same fold in
   // the next drawing: its data-card (a finding's caveat "More" carries its finding's id), else the element
   // with an id around it, its class and its place among the folds of that class there (a card's "other
@@ -1144,13 +1123,7 @@
   }
   function keepFolds() { foldKeys().forEach(function (x) { foldState[x[0]] = x[1].open; }); }
   function restoreFolds() { foldKeys().forEach(function (x) { if (foldState[x[0]]) { x[1].open = true; } }); }
-  function redraw(force) {
-    var k = JSON.stringify([doneSet(), state && state.run && state.run.state, !!results, !!family, familyStatus, Object.keys(shown),
-      state && state.plugins && state.plugins.recheck && state.plugins.recheck.mtime,
-      // Every step's state: one can move from waiting to not finished with the done set unchanged.
-      ((state && state.steps) || []).map(function (s) { return s.step + ':' + s.state; })]);
-    if (!force && k === drawnKey) { header(); return; }
-    drawnKey = k;
+  function render() {
     var y = window.scrollY;
     keepFolds();
     header();
@@ -1173,12 +1146,21 @@
 
   window.PGP.register({
     name: 'person',
-    onState: function (s) {
+    onState: function (s, recorded) {
       if (!openingSeeded) { shown = U.openedActs(); openingSeeded = true; }
+      if (U.filteredResults(s) && !U.filteredResults(state)) { results = null; }
       state = s;
-      loadFamily();
-      if (!replay || !results) { load(); }
-      redraw(false);
+      return Promise.all([loadFamily(), replay ? replayResults() : recorded]).then(function (parts) {
+        results = parts[1];
+        resultsKey = replay ? 'replay' : root.getAttribute('data-pgp-snapshot');
+        render();
+        route();
+      }).catch(function (error) {
+        unloaded = true;
+        results = null;
+        drawSections();
+        throw error;
+      });
     }
   });
 }());

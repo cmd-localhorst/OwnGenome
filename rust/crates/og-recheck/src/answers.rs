@@ -6,7 +6,7 @@ use crate::{date8, value_text};
 use indexmap::IndexMap;
 use og_fresh::http::{Client, Fetch, Request, Want};
 use og_fresh::lookups::{self, Ctx, http_date};
-use og_fresh::pins::{Pins, hla_release_in, plain_pins};
+use og_fresh::pins::{Pins, plain_pins};
 use og_fresh::registry::Online as Registries;
 use og_fresh::{Lookup, Upstream, failed, field, need_str, string};
 use pycompat::json::{Value, loads};
@@ -117,14 +117,13 @@ pub struct Online {
 }
 
 impl Online {
-    fn ctx<'a>(&'a self, reg: &'a Registries<'a>, paths: &'a [PathBuf; 3]) -> Ctx<'a> {
+    fn ctx<'a>(&'a self, reg: &'a Registries<'a>, paths: &'a [PathBuf; 2]) -> Ctx<'a> {
         Ctx {
             fetch: &self.client,
             registry: reg,
             pins: &self.pins,
             versions: &paths[0],
-            setup: &paths[1],
-            common: &paths[2],
+            sources: &paths[1],
             now: jiff::Timestamp::now(),
         }
     }
@@ -133,8 +132,7 @@ impl Online {
         let reg = Registries(&self.client);
         let paths = [
             self.root.join("versions.env"),
-            self.root.join("scripts/setup.sh"),
-            self.root.join("scripts/lib/common.sh"),
+            self.root.join("assets/data-sources.tsv"),
         ];
         Ok(f(&self.ctx(&reg, &paths))?.upstream)
     }
@@ -207,13 +205,23 @@ impl Answers for Online {
         let text = self
             .client
             .text(&format!("{}/{}/{tag}/versions.env", self.raw, self.repo))?;
-        let common = self.client.text(&format!(
-            "{}/{}/{tag}/scripts/lib/common.sh",
-            self.raw, self.repo
-        ))?;
         let mut pins = plain_pins(&text);
-        if let Some(h) = hla_release_in(&common) {
-            pins.insert("hla_database".into(), h);
+        let hla = if let Some(pinned) = pins.get("HLA_DB_RELEASE") {
+            Some(pinned.clone())
+        } else {
+            // Older release tags stored this pin in common.sh.
+            let common = self.client.text(&format!(
+                "{}/{}/{tag}/scripts/lib/common.sh",
+                self.raw, self.repo
+            ))?;
+            common.lines().find_map(|line| {
+                line.strip_prefix("HLA_DB_RELEASE=${HLA_DB_RELEASE:-")?
+                    .split_once('}')
+                    .map(|(value, _)| value.to_owned())
+            })
+        };
+        if let Some(hla) = hla {
+            pins.insert("hla_database".into(), hla);
         }
         Ok((tag, pins))
     }

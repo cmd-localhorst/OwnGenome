@@ -47,8 +47,8 @@
 ## Copy Number Variants (CNVpytor)
 ---
   Total CNVs: 1 (1 deletions, 0 duplications)
-  Significant (e-val < 0.01): 1
-  Significant after filters: 1; no declared sex, so chrY calls are kept
+  Significant (e-val < 0.01): 0
+  Significant after filters: 0; no declared sex, so chrY calls are kept
   Filtered: e-value below 0.01, under half of the reads with mapping quality 0 (q0) and under half N bases (pN), no overlap with a centromere or heterochromatin band, and no chrY call when the declared sex is female.
 
 ## SV Consensus Merge
@@ -73,8 +73,8 @@
 ---
   Insertions called: 3 (ALU 2, L1 1)
   FKTN SVA (Fukuyama; AR): callable (depth 30, not seen)
-  TAF1 SVA (XDP; XL): not callable (depth 2)
-  Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. Most are common and harmless; the catalog rows are insertions known to cause disease. Not callable: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA's edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/<sample>_mei.tsv.
+  TAF1 SVA (XDP; XL): not assessed (depth 2)
+  Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. Most are common and harmless; the catalog rows are insertions known to cause disease. Not assessed: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA's edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/<sample>_mei.tsv.
 
 ## Repeat Expansions (ExpansionHunter)
 ---
@@ -126,8 +126,8 @@
   ClinVar pathogenic or likely pathogenic: 1
   Heteroplasmic, or in ClinVar with a class other than benign:
     chrM:3243 A>G  AF 0.40  ClinVar Pathogenic (criteria; MELAS)  gnomAD AF hom 0, het 0
-    chrM:302 A>AC  AF 0.3  not in ClinVar  not in gnomAD  poly-C tract
-    chrM:500 C>T  AF 0.99  ClinVar Uncertain_significance (.; .)  not in gnomAD
+    chrM:302 A>AC  AF 0.3  not in ClinVar  not in gnomAD  poly-C tract; origin edge
+    chrM:500 C>T  AF 0.99  ClinVar Uncertain_significance (.; .)  not in gnomAD  origin edge
   Confirmed disease variants (assets/mito_confirmed.tsv): 1
     m.3243A>G (MT-TL1)  AF nan  filter PASS  MELAS (mitochondrial encephalomyopathy, lactic acidosis and stroke-like episodes); maternally inherited diabetes and deafness; ClinVar 9589; PMID 2102678. Usually heteroplasmic; the level differs between tissues and is often lower in blood than in muscle or urine.
   Large deletions (eKLIPse): 3, of them 1 named in assets/mito_confirmed.tsv; listed: named ones and any at 1.0% or more
@@ -196,9 +196,9 @@
   LCE3B/LCE3C copies (from depth): 1 (estimate 1.0). Reading: one deleted
   CCL3L1/CCL3L3 copies (from depth): not assessed (low depth)
   GBA1, GBAP1 (agCN): 4 (2 region(s), quality 35.25 or more, filter PASS). Reading: agCN of GBA1 and its pseudogene GBAP1 together, usually 4; under 4 means a copy is missing, as a recombinant GBA1-GBAP1 allele (Gaucher disease) can leave; over 4, an extra copy
+  PMS2, PMS2CL (agCN): chr7:5970001-5980000 4 (quality nan, filter PASS); chr7:5980001-5990000 3 (quality nan, filter LowQual): no region with a whole copy number, filter PASS and quality 20 or more
   STRC, STRCP1 (agCN): unreadable: S_strc_copy_number.tsv lacks the copy-number columns
   mytable (agCN): not assessed: no read over the locus
-  pms2 (agCN): chr7:5970001-5980000 4 (quality nan, filter PASS); chr7:5980001-5990000 3 (quality nan, filter LowQual): no region with a whole copy number, filter PASS and quality 20 or more
   Copy-number intervals (ClinGen recurrent regions, carrier deletions, AZF; from depth): 4 rows (3 called, 1 not assessed); 2 with a deletion or a duplication
     Deletion: AZFc (AZFc, chrY:23000001-26000000), 0 of 1 copies
     Duplication: dup (X1, chr1:2-2), 3 of 2 copies
@@ -354,7 +354,7 @@
   CAD                                 0.5 (100/120 variants matched) PGS000018  percentile 75 (EUR)  effect HR 1.5 (EUR)
   T2D                                 0.1 (10/20 variants matched) PGS000014
   Short                               not available (not available/not available variants matched) PGS1
-  Percentile: where the score falls among the EUR samples of the HGDP+1kGP reference panel, the group whose genetic ancestry is most similar to this sample's (pgsc_calc). The ancestry match is low-confidence: read the percentile with care. A percentile is not a risk. Effect: the odds ratio (OR) or hazard ratio (HR) a published evaluation of the score measured in people of the same reference group, in that evaluation's unit (its PGS Catalog PPM page says which). It describes the score in that group, not your own risk, and is shown only for a group the score was evaluated in. Most PRS scores were developed in European-ancestry populations and predict less well for other ancestries, even with an ancestry-adjusted percentile. See docs/25-prs.md.
+  Percentile: where the score falls among the EUR samples of the HGDP+1kGP reference panel, the group whose genetic ancestry is most similar to this sample's (pgsc_calc). The ancestry match is low-confidence: the genetic ancestry sits between EUR and AFR, and the percentile ranks it among EUR samples only. Read the percentile with care. A percentile is not a risk. Effect: the odds ratio (OR) or hazard ratio (HR) a published evaluation of the score measured in people of the same reference group, in that evaluation's unit (its PGS Catalog PPM page says which). It describes the score in that group, not your own risk, and is shown only for a group the score was evaluated in. Most PRS scores were developed in European-ancestry populations and predict less well for other ancestries, even with an ancestry-adjusted percentile. See docs/25-prs.md.
 
 ## Blood Groups (predicted from the genome)
 ---

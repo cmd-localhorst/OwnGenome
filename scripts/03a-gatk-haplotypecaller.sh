@@ -100,8 +100,11 @@ ONE=false
 SPLIT=$(ploidy_units "$SEX" "${UNITS[@]}") || { echo "ERROR: could not cut the calling units at ${PAR_BED}." >&2; exit 1; }
 [ -n "$SPLIT" ] || { echo "ERROR: no calling units after the ploidy split" >&2; exit 1; }
 mapfile -t UNITS <<< "$SPLIT"
-SCATTER_JOBS=$(scatter_jobs 8)
-[ "$ONE" = false ] || SCATTER_JOBS=1
+if [ "$ONE" = false ]; then
+  SCATTER_JOBS=$(scatter_jobs 8)
+else
+  SCATTER_JOBS=1
+fi
 
 # call_unit BED: HaplotypeCaller over one unit, into scatter/<unit>.vcf.gz;
 # a haploid unit (*.hap.bed, see ploidy_units) with --sample-ploidy 1.
@@ -109,8 +112,10 @@ call_unit() {
   local bed=$1 cpus=2 mem=8g
   local -a ploidy=()
   [ "$ONE" = false ] || { cpus=$THREADS mem=32g; }
+  local xmx
+  xmx=$(jvm_opts "$mem") || return 1
   [[ "$bed" != *.hap.bed ]] || ploidy=(--sample-ploidy 1)
-  run_in --cpus "$cpus" --memory "$mem" \
+  run_in --cpus "$cpus" --memory "$mem" -e JAVA_TOOL_OPTIONS="$xmx" \
     "$GATK_IMAGE" \
     gatk HaplotypeCaller \
       -R "${REF_FASTA_C}" \

@@ -121,13 +121,16 @@ mkdir -p "$OUTPUT_DIR"
 BLACKLIST="${GENOME_DIR}/reference/ENCFF356LFX.bed"
 if [ ! -s "$BLACKLIST" ]; then
   echo "Downloading ENCODE blacklist for GRCh38..."
-  rm -f "$BLACKLIST"
+  rm -f "$BLACKLIST"  # not kept: an empty file an earlier version left, never the download
   fetch "https://raw.githubusercontent.com/PapenfussLab/gridss/${GRIDSS_BLACKLIST_COMMIT}/example/ENCFF356LFX.bed" "$BLACKLIST" || {
     echo "WARNING: Failed to download blacklist. GRIDSS will run without it."
     BLACKLIST=""
   }
 fi
 
+# GRIDSS runs in a 32 GiB container. Its main JVM gets the heap scripts/lib/jvm-heap.sh
+# allows there (23.75 GiB), through --jvmheap and JAVA_TOOL_OPTIONS.
+GRIDSS_XMX=$(jvm_xmx 32g)
 # Build GRIDSS command
 GRIDSS_ARGS=(
   gridss
@@ -135,7 +138,7 @@ GRIDSS_ARGS=(
   -o "/genome/${SAMPLE}/sv_gridss/${SAMPLE}_gridss.vcf.gz"
   -a "/genome/${SAMPLE}/sv_gridss/${SAMPLE}_assembly.bam"
   -t "${THREADS}"
-  --jvmheap 28g
+  --jvmheap "${GRIDSS_XMX#-Xmx}"
   --workingdir "/genome/${SAMPLE}/sv_gridss/work"
 )
 
@@ -153,7 +156,7 @@ echo "Running GRIDSS (this takes 4-8 hours for 30X WGS)..."
 # sv_gridss/work/, removed once the VCF is written; -w puts its log in sv_gridss/.
 run_in --rw "$(dirname "$REF_FASTA")" -w "/genome/${SAMPLE}/sv_gridss" \
   --cpus "${THREADS}" --memory 32g \
-  -e JAVA_TOOL_OPTIONS="-Xmx28g" \
+  -e JAVA_TOOL_OPTIONS="$(jvm_opts 32g)" \
   "${GRIDSS_IMAGE}" \
   "${GRIDSS_ARGS[@]}"
 

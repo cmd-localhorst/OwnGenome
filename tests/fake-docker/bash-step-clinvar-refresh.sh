@@ -80,26 +80,16 @@ FAKE_DOWNLOAD_DIR="$SERVED" FAKE_DOWNLOAD_FAIL='clinvar\.vcf\.gz$' run_rc refres
 [ "$(cd "$C" && cksum clinvar.vcf.gz clinvar_chr.vcf.gz clinvar_pathogenic_chr.vcf.gz RELEASE)" = "$BEFORE" ] \
   || fail "a failed refresh changed the installed ClinVar files"
 
-# A refresh whose move of the new pathogenic subset fails stops with an error
-# and records no release (the raw file has already moved, so the set may mix
-# two releases). A mv on PATH stands in for a failing disk.
-SHIM="${CASE_WORK}/mv-shim"
-mkdir -p "$SHIM"
-cat > "${SHIM}/mv" <<SHIMEOF
-#!/usr/bin/env bash
-for a in "\$@"; do
-  case "\$a" in
-    */.refresh/clinvar_pathogenic_chr.vcf.gz) echo "mv: cannot move '\$a': Input/output error" >&2; exit 1 ;;
-  esac
-done
-exec $(command -v mv) "\$@"
-SHIMEOF
-chmod +x "${SHIM}/mv"
+# A directory at the destination blocks renewal of this path on both
+# installers. The raw file was already published, so no RELEASE can remain.
+blocked="${C}/clinvar_pathogenic_chr.vcf.gz"
+rm -f "$blocked"
+mkdir -p "${blocked}/clinvar_pathogenic_chr.vcf.gz"
 echo 2025-01-01 > "${C}/RELEASE"
-PATH="${SHIM}:${PATH}" FAKE_DOWNLOAD_DIR="$SERVED" run_rc refresh-move-fails "${SCRIPTS}/setup.sh" --refresh clinvar "$GENOME_DIR"
-[ "$RC" -ne 0 ] || fail "a refresh whose move into clinvar/ failed exited 0"
+FAKE_DOWNLOAD_DIR="$SERVED" run_expect 1 refresh-move-fails "${SCRIPTS}/setup.sh" --refresh clinvar "$GENOME_DIR"
 output_has refresh-move-fails 'could not move the new ClinVar files'
 [ ! -e "${C}/RELEASE" ] || fail "a refresh that failed part way left RELEASE: $(cat "${C}/RELEASE")"
+rm -rf "$blocked"
 
 # A refresh whose conflicting subset cannot be built (og fails in the container)
 # still refreshes the other files, and removes the old subset, so it never sits

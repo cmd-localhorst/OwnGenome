@@ -189,6 +189,15 @@ pub fn moved_text(x: &D<'_>) -> Result<String, Malformed> {
     ))
 }
 
+/// What the count of the SVs step 05's rules moved from class 4 or 5 to
+/// class 3 is called, in both reports and on the live card.
+pub const MOVED_LABEL: &str = "Moved to class 3 by step 05's rules, not counted above";
+
+/// The line over the moved SVs, one [`moved_text`] each, in the text report
+/// and on the live card.
+pub const MOVED_HEAD: &str =
+    "Moved to class 3 by step 05's rules (from AnnotSV's class, with the reason):";
+
 /// What the count of step 05's `clinical_common` is called, in both
 /// reports and on the live card.
 pub const SAME_SIZE_LABEL: &str = "Calls with a confirmed same-size benign record at 1% or more";
@@ -282,10 +291,7 @@ pub fn lines(d: &D<'_>) -> Result<Vec<String>, Malformed> {
         ));
     }
     if let Some(down) = d.opt("downgraded")? {
-        out.push(format!(
-            "Moved to class 3 by step 05's rules, not counted above: {}",
-            down.len()?
-        ));
+        out.push(format!("{MOVED_LABEL}: {}", down.len()?));
     }
     if count.truthy() && !d.at("consensus")?.truthy() {
         out.push(match d.opt("consensus_note")? {
@@ -325,10 +331,7 @@ pub fn text(s: &Summary) -> Result<Vec<String>, Malformed> {
     }
     let down = d.opt("downgraded")?;
     if let Some(down) = &down {
-        w.push(
-            "  Moved to class 3 by step 05's rules (from AnnotSV's class, with the reason):"
-                .to_owned(),
-        );
+        w.push(format!("  {MOVED_HEAD}"));
         for x in down.items()? {
             w.push(format!("    {}", moved_text(&x)?));
         }

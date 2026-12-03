@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/owngenome-lookup.sh on the HG002 gVCF case 21 wrote and the annotated VCF
-# case 40 wrote, with the real bcftools and python images:
+# case 40 wrote, with the real bcftools and Python images:
 #   - an rsID the annotated VCF carries resolves to its position, and the
 #     answer has the genotype bcftools reads from the gVCF there, the gene
 #     and the rsID from VEP's CSQ;
@@ -81,7 +81,7 @@ lookup chr1:1
 check "chr1:1 is a no call, not the reference" has '^  genotype: no call \(no gVCF record covers this position' "$OUT"
 
 # --- a gene, from a REF_DIR outside GENOME_DIR -----------------------------------------
-REL=$(sed -n 's/^GENCODE_RELEASE=//p' "${REPO}/scripts/lib/common.sh")
+REL=$(sed -n 's/^GENCODE_RELEASE="\(.*\)"$/\1/p' "${REPO}/versions.env")
 RD="${CASE_TMP}/ref"
 mkdir -p "$RD"
 printf '%s\tHAVANA\tgene\t%s\t%s\t.\t+\t.\tgene_id "ENSG_E2E"; gene_type "protein_coding"; gene_name "%s"; level 2;\n' \

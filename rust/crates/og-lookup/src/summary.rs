@@ -174,6 +174,41 @@ pub fn flat(d: &Value, limit: usize) -> String {
     }
 }
 
+/// The sample's inferred sex from `summary.json` (`sex_check` or `sample_qc`),
+/// when a passing or stale section records `"male"` or `"female"`.
+pub fn inferred_sex(summary: Option<&Summary>) -> Option<&'static str> {
+    let Ok(Value::Object(top)) = summary? else {
+        return None;
+    };
+    let Some(Value::Object(sections)) = top.get("sections") else {
+        return None;
+    };
+    for key in ["sex_check", "sample_qc"] {
+        let Some(Value::Object(sec)) = sections.get(key) else {
+            continue;
+        };
+        let ok_or_stale = matches!(
+            sec.get("state"),
+            Some(Value::Str(x)) if x == "ok" || x == "stale"
+        );
+        if !ok_or_stale {
+            continue;
+        }
+        let Some(Value::Object(data)) = sec.get("data") else {
+            continue;
+        };
+        if let Some(Value::Str(sex)) = data.get("inferred_sex") {
+            if sex.eq_ignore_ascii_case("male") {
+                return Some("male");
+            }
+            if sex.eq_ignore_ascii_case("female") {
+                return Some("female");
+            }
+        }
+    }
+    None
+}
+
 /// The "in the reports" lines for `genes` and `rsid`.
 pub fn lines(
     summary: Option<&Summary>,

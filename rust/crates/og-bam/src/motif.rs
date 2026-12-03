@@ -267,7 +267,7 @@ fn mate(bam: &mut Bam, r: &Record) -> Result<Option<Record>, String> {
         .map_err(|e| e.to_string())?
     {
         let m = m.map_err(|e| e.to_string())?;
-        if m.flags() & want != 0 && m.qname() == r.qname() {
+        if m.flags() & want != 0 && m.qname() == r.qname() && usable(&m) {
             return Ok(Some(m));
         }
     }
@@ -930,5 +930,65 @@ mod tests {
         let read = bam.fetch("chr4", 0, 100).unwrap().next().unwrap().unwrap();
         assert_eq!(read.mtid(), 5);
         assert!(matches!(mate(&mut bam, &read), Ok(None)));
+    }
+
+    #[test]
+    fn mate_skips_unusable_record_at_mpos_to_rescue_primary() {
+        use rust_htslib::bam::{self as hb, header::HeaderRecord, record::Cigar};
+
+        let dir = std::env::temp_dir().join(format!("og-bam-mate-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = hb::Header::new();
+        h.push_record(
+            HeaderRecord::new(b"SQ")
+                .push_tag(b"SN", "chr4")
+                .push_tag(b"LN", 10000),
+        );
+        let path = dir.join("m.bam");
+        {
+            let mut w = hb::Writer::from_path(&path, &h, hb::Format::Bam).unwrap();
+            w.set_compression_level(hb::CompressionLevel::Uncompressed)
+                .unwrap();
+            // Primary read1 at pos 100, mate at pos 5000 (outside fetched window).
+            let mut r1 = Record::new();
+            let c4 = hb::record::CigarString(vec![Cigar::Match(4)]);
+            r1.set(b"pair1", Some(&c4), b"ACGT", &[30; 4]);
+            r1.set_tid(0);
+            r1.set_pos(100);
+            r1.set_mtid(0);
+            r1.set_mpos(5000);
+            r1.set_flags(0x1 | 0x40);
+            w.write(&r1).unwrap();
+
+            // Secondary (0x100) alignment of read2 at pos 5000 precedes primary read2.
+            let mut r2_sec = Record::new();
+            r2_sec.set(b"pair1", Some(&c4), b"ACGT", &[30; 4]);
+            r2_sec.set_tid(0);
+            r2_sec.set_pos(5000);
+            r2_sec.set_mtid(0);
+            r2_sec.set_mpos(100);
+            r2_sec.set_flags(0x1 | 0x80 | 0x100);
+            w.write(&r2_sec).unwrap();
+
+            // Primary read2 at pos 5000 carries the repeat motif.
+            let mut r2_pri = Record::new();
+            let seq = b"AAGGG".repeat(6);
+            let c30 = hb::record::CigarString(vec![Cigar::Match(seq.len() as u32)]);
+            r2_pri.set(b"pair1", Some(&c30), &seq, &vec![30; seq.len()]);
+            r2_pri.set_tid(0);
+            r2_pri.set_pos(5000);
+            r2_pri.set_mtid(0);
+            r2_pri.set_mpos(100);
+            r2_pri.set_flags(0x1 | 0x80);
+            w.write(&r2_pri).unwrap();
+        }
+        hb::index::build(&path, None, hb::index::Type::Bai, 1).unwrap();
+        let mut bam = Bam::open(&path).unwrap();
+        let read1 = bam.fetch("chr4", 50, 200).unwrap().next().unwrap().unwrap();
+        let rescued = mate(&mut bam, &read1).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let rescued = rescued.expect("primary mate should be rescued past secondary record");
+        assert!(usable(&rescued), "rescued mate must be usable (primary)");
     }
 }

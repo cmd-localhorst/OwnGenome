@@ -14,7 +14,7 @@ use crate::answers::{self, Answers, Memo, Offline};
 use crate::files::{last_rerun, log_check, write_check};
 use crate::rerun::{Rerun, launch_dir_command, refresh_clinvar, rerun};
 use crate::{DEFAULT_REPO, Here, RAW, affected_steps, check, print_check};
-use og_fresh::pins::{Pins, hla_db_release};
+use og_fresh::pins::Pins;
 use og_runlog::steps::read_steps;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -173,10 +173,10 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             return 1;
         }
     };
-    let this_hla = hla_db_release(&root.join("scripts/lib/common.sh")).ok();
+    let this_hla = this_pins.get("HLA_DB_RELEASE");
     let here = Here {
         pins: &this_pins,
-        hla: this_hla.as_deref(),
+        hla: this_hla.map(String::as_str),
     };
     let inner: Box<dyn Answers> = match one("offline") {
         Some(f) => match Offline::read(Path::new(f)) {

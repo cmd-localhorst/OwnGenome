@@ -52,22 +52,6 @@ fn leading_number(s: &[u8]) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// GRCh38's pseudoautosomal regions, 1-based and inclusive, as in
-/// `assets/par_grch38.bed`.
-const PAR_X: [(u64, u64); 2] = [(10_001, 2_781_479), (155_701_383, 156_030_895)];
-const PAR_Y: [(u64, u64); 2] = [(10_001, 2_781_479), (56_887_903, 57_217_415)];
-
-/// True where a caller may write one copy: chrX and chrY outside the
-/// pseudoautosomal regions.
-fn one_copy(chrom: &[u8], pos: u64) -> bool {
-    let par = match chrom.strip_prefix(b"chr").unwrap_or(chrom) {
-        b"X" => &PAR_X,
-        b"Y" => &PAR_Y,
-        _ => return false,
-    };
-    !par.iter().any(|&(a, b)| (a..=b).contains(&pos))
-}
-
 /// What a record's GT says.
 #[derive(Clone, Copy, PartialEq)]
 enum Gt {
@@ -105,10 +89,14 @@ impl Gt {
 
 /// A carried GT in words: `hemizygous` for one copy, else as the hits word it.
 fn words(gt: &[u8]) -> Vec<u8> {
-    if gt.contains(&b'/') || gt.contains(&b'|') {
-        zygosity(gt)
-    } else {
+    let n = gt
+        .split(|&c| c == b'/' || c == b'|')
+        .filter(|a| !a.is_empty())
+        .count();
+    if n <= 1 {
         b"hemizygous".to_vec()
+    } else {
+        zygosity(gt)
     }
 }
 
@@ -235,7 +223,7 @@ fn lines(text: &[u8]) -> Vec<&[u8]> {
 /// The call at one site.
 fn call(st: &[&[u8]], vcf: &[Vec<&[u8]>], gvcf: &[Vec<&[u8]>], o: &Options) -> (Vec<u8>, Vec<u8>) {
     let pos = leading_number(nth(st, 2));
-    let haploid = one_copy(nth(st, 1), pos as u64);
+    let haploid = og_io::one_copy(nth(st, 1), pos as u64);
     let (mut found, mut other, mut why, mut why_other) = (None, Vec::new(), None, None);
     for vr in vcf {
         if !same(nth(vr, 1), nth(st, 1)) || !same(nth(vr, 2), nth(st, 2)) {
@@ -289,20 +277,104 @@ fn call(st: &[&[u8]], vcf: &[Vec<&[u8]>], gvcf: &[Vec<&[u8]>], o: &Options) -> (
     if !other.is_empty() {
         return (b"other allele".to_vec(), other);
     }
-    let over = gvcf.iter().find(|gr| {
-        same(nth(gr, 1), nth(st, 1))
-            && leading_number(nth(gr, 2)) <= pos
-            && leading_number(nth(gr, 3)) >= pos
-    });
-    if let Some(gr) = over {
-        let (gt, filter) = (nth(gr, 6), nth(gr, 9));
-        return match Gt::of(gt, haploid) {
-            Gt::Ref => o.reference(nth(gr, 7), nth(gr, 8), filter, true),
-            state => (
+    let ref_len = nth(st, 3).len() as u64;
+    let site_pos = pos as u64;
+    let site_end = site_pos.saturating_add(ref_len.saturating_sub(1));
+    if site_end <= site_pos {
+        let over = gvcf.iter().find(|gr| {
+            same(nth(gr, 1), nth(st, 1))
+                && leading_number(nth(gr, 2)) <= pos
+                && leading_number(nth(gr, 3)) >= pos
+        });
+        if let Some(gr) = over {
+            let (gt, filter) = (nth(gr, 6), nth(gr, 9));
+            return match Gt::of(gt, haploid) {
+                Gt::Ref => o.reference(nth(gr, 7), nth(gr, 8), filter, true),
+                state => (
+                    b"no call".to_vec(),
+                    unread(b"the gVCF record over the site", gt, filter, state),
+                ),
+            };
+        }
+    } else {
+        let mut ref_spans: Vec<(u64, u64, &Vec<&[u8]>)> = Vec::new();
+        let mut first_non_ref: Option<(&[u8], &[u8], Gt)> = None;
+        for gr in gvcf {
+            if !same(nth(gr, 1), nth(st, 1)) {
+                continue;
+            }
+            let s = leading_number(nth(gr, 2)) as u64;
+            let e = leading_number(nth(gr, 3)) as u64;
+            if s == 0 || e < s || s > site_end || e < site_pos {
+                continue;
+            }
+            let (gt, filter) = (nth(gr, 6), nth(gr, 9));
+            match Gt::of(gt, haploid) {
+                Gt::Ref => ref_spans.push((s.max(site_pos), e.min(site_end), gr)),
+                state => {
+                    first_non_ref.get_or_insert((gt, filter, state));
+                }
+            }
+        }
+        if !ref_spans.is_empty() || first_non_ref.is_some() {
+            ref_spans.sort_by_key(|&(s, e, _)| (s, e));
+            let mut covered_to: Option<u64> = None;
+            let mut gap = false;
+            for &(s, e, _) in &ref_spans {
+                match covered_to {
+                    None => {
+                        if s > site_pos {
+                            gap = true;
+                            break;
+                        }
+                        covered_to = Some(e);
+                    }
+                    Some(cur) => {
+                        if s > cur.saturating_add(1) {
+                            gap = true;
+                            break;
+                        }
+                        if e > cur {
+                            covered_to = Some(e);
+                        }
+                    }
+                }
+            }
+            if first_non_ref.is_none() && !gap && covered_to.is_some_and(|cur| cur >= site_end) {
+                let rank = |call: &[u8]| match call {
+                    b"ref (low confidence)" => 0u8,
+                    b"ref (shallow)" => 1,
+                    _ => 2,
+                };
+                let mut best = None;
+                for &(_, _, gr) in &ref_spans {
+                    let gq = nth(gr, 7);
+                    let res = o.reference(gq, nth(gr, 8), nth(gr, 9), true);
+                    let gq_num = if is_digits(gq) {
+                        leading_number(gq) as u64
+                    } else {
+                        0
+                    };
+                    let key = (rank(&res.0), gq_num);
+                    if best.as_ref().is_none_or(|(bk, _)| key < *bk) {
+                        best = Some((key, res));
+                    }
+                }
+                if let Some((_, res)) = best {
+                    return res;
+                }
+            }
+            if let Some((gt, filter, state)) = first_non_ref {
+                return (
+                    b"no call".to_vec(),
+                    unread(b"the gVCF record over the site", gt, filter, state),
+                );
+            }
+            return (
                 b"no call".to_vec(),
-                unread(b"the gVCF record over the site", gt, filter, state),
-            ),
-        };
+                b"the gVCF reference blocks do not cover the full span of the site".to_vec(),
+            );
+        }
     }
     if let Some(w) = why.or(why_other) {
         return (b"no call".to_vec(), w);
@@ -672,6 +744,100 @@ mod tests {
         assert_eq!(
             run("", "chr1\t90\t120\tA\t<*>\t0/.\t30\t.\n", true),
             "no call|the gVCF record over the site is not a reference call (GT 0/.)"
+        );
+    }
+
+    #[test]
+    fn multi_base_deletion_requires_full_span_gvcf_ref_coverage() {
+        let del = "chr7\t1000\tACGTA\tA";
+        // Anchor-only ref block followed by a no-call across the deleted bases.
+        assert_eq!(
+            run_at(
+                del,
+                "",
+                "chr7\t990\t1000\tA\t<*>\t0/0\t50\t30\tPASS\n\
+                 chr7\t1001\t1004\tC\t<*>\t./.\t0\t0\t.\n",
+                true
+            ),
+            "no call|the gVCF record over the site has no genotype (GT ./.)"
+        );
+        // Anchor-only ref block with an uncovered gap over 1001-1004.
+        let gap = run_at(
+            del,
+            "",
+            "chr7\t990\t1000\tA\t<*>\t0/0\t50\t30\tPASS\n",
+            true,
+        );
+        assert!(
+            gap.starts_with("no call|"),
+            "expected no call for partial gVCF coverage, got {gap:?}"
+        );
+        // Contiguous ref blocks spanning the full 1000-1004 deletion rule it out.
+        assert_eq!(
+            run_at(
+                del,
+                "",
+                "chr7\t990\t1000\tA\t<*>\t0/0\t50\t30\tPASS\n\
+                 chr7\t1001\t1010\tC\t<*>\t0/0\t45\t28\tPASS\n",
+                true
+            ),
+            "ref|GQ 45 (gVCF block)"
+        );
+    }
+
+    #[test]
+    fn chrm_haploid_and_phased_haploid_calls_are_hemizygous_or_ref() {
+        assert_eq!(
+            run_at(
+                "chrM\t1555\tA\tG",
+                "chrM\t1555\t1555\tA\tG\t1\t99\t500\n",
+                "",
+                true
+            ),
+            "hemizygous|GQ 99, DP 500"
+        );
+        assert_eq!(
+            run_at(
+                "chrM\t1555\tA\tG",
+                "chrM\t1555\t1555\tA\tG\t0\t99\t500\n",
+                "",
+                true
+            ),
+            "ref|GQ 99, DP 500"
+        );
+        assert_eq!(
+            run_at(
+                "MT\t1555\tA\tG",
+                "MT\t1555\t1555\tA\tG\t1\t99\t500\n",
+                "",
+                true
+            ),
+            "hemizygous|GQ 99, DP 500"
+        );
+        assert_eq!(
+            run_at(
+                GLA,
+                "chrX\t101399747\t101399747\tC\tT\t|1\t99\t30\n",
+                "",
+                true
+            ),
+            "hemizygous|GQ 99, DP 30"
+        );
+    }
+
+    #[test]
+    fn multi_base_deletion_with_overlapping_gvcf_alt_and_companion_ref_block_is_no_call() {
+        let del = "chr7\t1000\tACGTA\tA";
+        // Probe 3: earlier 0/1 deletion in gVCF plus companion 0/0 ref block covering the span.
+        assert_eq!(
+            run_at(
+                del,
+                "",
+                "chr7\t998\t1004\tTTACGTA\tT\t0/1\t50\t30\tPASS\n\
+                 chr7\t999\t1010\tT\t<*>\t0/0\t40\t28\tPASS\n",
+                true
+            ),
+            "no call|the gVCF record over the site is not a reference call (GT 0/1)"
         );
     }
 }

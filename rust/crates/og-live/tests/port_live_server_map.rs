@@ -54,7 +54,12 @@ const FINDING: &str = "clinvar-plantgene1-1";
 
 /// The stub results: their answer carries every argument, so a site that
 /// built them unlike results.json sends og another body.
-fn build(name: &str, summary: &Value, files: Option<&BTreeSet<String>>) -> Result<Value, String> {
+fn build(
+    name: &str,
+    summary: &Value,
+    files: Option<&BTreeSet<String>>,
+    _: Option<&Value>,
+) -> Result<Value, String> {
     let files: Vec<String> = files
         .map(|f| f.iter().cloned().collect())
         .unwrap_or_default();
@@ -379,4 +384,66 @@ fn a_finding_page_is_served_only_for_a_finding_of_the_run() {
             .unwrap()
             .contains(FINDING)
     );
+    // One row for the page served, and its section column says nothing
+    // about the result: not the id, not the gene.
+    let opened: Vec<_> = rows
+        .iter()
+        .filter(|r| r[3] == "finding" && r[6] == "200")
+        .collect();
+    assert_eq!(opened.len(), 1, "{rows:?}");
+    assert_eq!(
+        opened[0][5], "-",
+        "the finding row's section names a result"
+    );
+    let log = fs::read_to_string(m.w.state().join("access.log"))
+        .unwrap()
+        .to_lowercase();
+    assert!(!log.contains("plantgene1"), "the gene in the access log");
+}
+
+#[test]
+fn the_map_only_uses_results_from_the_requested_snapshot() {
+    let m = Map::new("snapshot-map");
+    let mut cfg = m.config(true);
+    cfg.ops.disk_warn_percent = Some("invalid".into());
+    let server = start(cfg);
+    let route = format!("/runs/{RUN}/snapshot.json");
+    let hash = |response: &Resp| {
+        assert_eq!(response.status, 200);
+        response
+            .header("etag")
+            .unwrap()
+            .trim_matches('"')
+            .to_owned()
+    };
+    let before = hash(&get(server.port(), &route));
+    write(
+        &m.w.root().join(RUN).join("summary.json"),
+        r#"{"sections": {}, "planted": false}"#,
+    );
+    let request_map = |hash: &str| {
+        get(
+            server.port(),
+            &format!("/runs/{RUN}/map.json?snapshot={hash}"),
+        )
+    };
+    let old = request_map(&before);
+    assert_eq!(
+        old.status, 409,
+        "a map was built with newer results than its page"
+    );
+    assert!(m.calls().is_empty());
+
+    let current = get(server.port(), &route);
+    let want = current.json();
+    assert_eq!(request_map(&hash(&current)).status, 200);
+    let calls = m.calls();
+    assert_eq!(calls.len(), 1);
+    let Value::Object(sent) = loads(&calls[0].1).unwrap() else {
+        panic!("invalid map input");
+    };
+    let Value::Object(want) = want else {
+        panic!("invalid snapshot");
+    };
+    assert_eq!(sent.get("results"), want.get("results"));
 }

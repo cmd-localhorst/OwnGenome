@@ -1,0 +1,55 @@
+{
+  "base": "106cd6c65325639d2fdfd6c656e32247a4c00ea0",
+  "reviewed": "4a0555b979f2a1dccda680c0e71b3c30b913f70b",
+  "cases": [
+    [
+      "fixtures/justfile",
+      1,
+      0,
+      "probe:\n    #!/bin/sh\n    cat <<'PY'\n    PY\n"
+    ],
+    [
+      "fixtures/implicit.nf",
+      1,
+      0,
+      "process PROBE {\n    \"\"\"\n    cat <<'PY'\n    PY\n    \"\"\"\n}\n"
+    ],
+    [
+      "fixtures/space-before-colon.nf",
+      1,
+      0,
+      "process PROBE {\n    script :\n    \"\"\"\n    cat <<'PY'\n    PY\n    \"\"\"\n}\n"
+    ],
+    [
+      "fixtures/nextflow.config",
+      1,
+      0,
+      "process.beforeScript = '''\ncat <<'PY'\nPY\n'''\n"
+    ],
+    [
+      "fixtures/embedded.rs",
+      1,
+      0,
+      "pub fn run() {\n    let _ = std::process::Command::new(\"sh\").arg(\"-c\").arg(r#\"cat <<'PY'\nPY\n\"#).output();\n}\n"
+    ],
+    [
+      "fixtures/embedded.js",
+      1,
+      0,
+      "const { execSync } = require(\"node:child_process\");\nexecSync(`cat <<'PY'\nPY\n`);\n"
+    ],
+    [
+      "fixtures/shebang.js",
+      1,
+      0,
+      "#!/bin/sh\ncat <<'PY'\nPY\n"
+    ],
+    [
+      "fixtures/commands.tsv",
+      1,
+      0,
+      "id\tcommand\nprobe\tcat <<'PY'\n"
+    ]
+  ],
+  "accepted_shift": "pub fn shift(py: u32) -> u32 { 1 << py }\n"
+}

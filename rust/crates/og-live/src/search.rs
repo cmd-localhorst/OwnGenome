@@ -9,11 +9,46 @@
 //! in no request and no log.
 
 use pycompat::json::Value;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+type Stamp = (i128, u64);
+
+#[derive(Default)]
+pub(crate) struct Sidecars(Mutex<HashMap<PathBuf, (Stamp, bool)>>);
+
+impl Sidecars {
+    fn allows(&self, path: &Path, stamp: Stamp, read: impl FnOnce() -> bool) -> bool {
+        let mut cache = crate::state::lock(&self.0);
+        if let Some(&(cached_stamp, allowed)) = cache.get(path)
+            && cached_stamp == stamp
+        {
+            return allowed;
+        }
+        let allowed = read();
+        cache.insert(path.to_owned(), (stamp, allowed));
+        allowed
+    }
+}
 
 /// `{file, mtime}` (mtime in ns) of the file `<folder name><suffix>` in
 /// `run_dir`, or `{}` while there is none.
 pub fn file_state(run_dir: &Path, suffix: &str) -> Value {
+    cached_file_state(
+        run_dir,
+        suffix,
+        &Sidecars::default(),
+        crate::state::secondary_findings_enabled(run_dir),
+    )
+}
+
+pub(crate) fn cached_file_state(
+    run_dir: &Path,
+    suffix: &str,
+    cache: &Sidecars,
+    show_secondary: bool,
+) -> Value {
     let base = run_dir
         .components()
         .next_back()
@@ -23,12 +58,22 @@ pub fn file_state(run_dir: &Path, suffix: &str) -> Value {
     let p = run_dir.join(&name);
     let mut o = indexmap::IndexMap::new();
     if p.is_file()
-        && let Ok(ns) = pycompat::mtime::mtime_ns(&p)
+        && let Some(stamp) = crate::state::file_stamp(&p)
+        && (show_secondary
+            || cache.allows(&p, stamp, || {
+                std::fs::read(&p).is_ok_and(|body| filtered_json(&body))
+            }))
     {
         o.insert("file".to_owned(), Value::Str(name));
-        o.insert("mtime".to_owned(), Value::Int(ns));
+        o.insert("mtime".to_owned(), Value::Int(stamp.0));
     }
     Value::Object(o)
+}
+
+pub(crate) fn filtered_json(body: &[u8]) -> bool {
+    pycompat::json::loads(&String::from_utf8_lossy(body))
+        .as_ref()
+        .is_ok_and(og_summary::secondary_findings::filtered)
 }
 
 /// `plugins.search` of `state.json`: `{file, mtime}` of the run's
@@ -40,6 +85,16 @@ pub fn state(run_dir: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_marker_is_read_once_per_file_version() {
+        let cache = Sidecars::default();
+        let path = Path::new("S/S_search_index.json");
+        assert!(!cache.allows(path, (1, 10), || false));
+        assert!(!cache.allows(path, (1, 10), || panic!("unchanged file was read")));
+        assert!(cache.allows(path, (2, 10), || true));
+        assert!(cache.allows(path, (2, 10), || panic!("unchanged replacement was read")));
+    }
 
     #[test]
     fn the_index_file_or_nothing() {

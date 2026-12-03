@@ -1,4 +1,4 @@
-// charts.js: the report's charts on the live page (a plugin, bin/owngenome_live_charts.py).
+// charts.js: the report's charts on the live page (a plugin, rust/crates/og-live/src/charts.rs).
 // When state.json says the run's <sample>_charts.json exists, it is fetched from the run
 // folder (same origin, nothing else) and each chart's SVG is shown with its caveat. A click on
 // a mark opens a panel with the mark's detail, the chart's caveat, a link to the reads in the
@@ -47,7 +47,8 @@
         : el('a', { href: 'viewer/#' + m.locus, 'class': 'viewer' }, 'See the reads at ' + m.locus));
       links.appendChild(document.createTextNode(' · '));
     }
-    links.appendChild(el('a', { href: 'report.html#' + (m.anchor || ''), 'class': 'report' }, 'Open it in the report'));
+    links.appendChild(window.PGPUI.reportLink({ href: 'report.html#' + (m.anchor || ''), 'class': 'report' },
+      'Open it in the report', window.PGP.state.report_pending));
     side.appendChild(links);
     var close = el('button', { type: 'button' }, 'Close');
     close.addEventListener('click', function () { side.hidden = true; side.textContent = ''; });
@@ -124,15 +125,25 @@
     document.documentElement.setAttribute('data-pgp-charts', String(data.charts.length));
   }
 
+  var reportPending, filtered = false;
   function onState(state) {
+    var nextFiltered = window.PGPUI.filteredResults(state);
+    if (nextFiltered && !filtered && shownKey !== null) { clear(); }
+    filtered = nextFiltered;
+    if (reportPending !== state.report_pending && side) {
+      reportPending = state.report_pending;
+      side.hidden = true;
+      side.textContent = '';
+    }
     var c = state && state.plugins && state.plugins.charts;
     if (!list || !c) { return; }
+    if ('data' in c) { draw(c.data); return; }
     if (!c.file) {
       // The file went away (step 24 deletes it before it writes the report again).
       if (shownKey !== null) { clear(); }
       return;
     }
-    var key = c.file + '@' + c.mtime;
+    var key = c.file;
     if (key === shownKey) { return; }
     shownKey = key;
     fetch(encodeURIComponent(c.file), { credentials: 'same-origin', cache: 'no-store' })

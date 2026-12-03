@@ -43,17 +43,41 @@ enum Item {
 
 fn items(d: &Section<'_>) -> Result<Vec<Item>, Malformed> {
     let mut out = Vec::new();
+    let scope = d.get("scope")?.filter(|v| truthy(v));
+    let scope_partial = match scope {
+        Some(sc) => get(sc, "partial", &format!("{PATH}.scope"))?.is_some_and(truthy),
+        None => false,
+    };
+    let scope_autosomes = match scope {
+        Some(sc) => list(
+            get(sc, "autosomes", &format!("{PATH}.scope"))?,
+            &format!("{PATH}.scope.autosomes"),
+        )?
+        .len(),
+        None => 0,
+    };
     let f_roh = d.get("f_roh")?.filter(|v| num(Some(v)).is_some());
     if let Some(f) = f_roh {
         let band = match d.get("relationship")?.filter(|v| truthy(v)) {
             Some(b) => py(b)?,
+            None if scope_partial => "no band (partial or unverified chromosome scope)".to_owned(),
             None => "no band (one chromosome holds most of the runs)".to_owned(),
         };
         let long = d.get("long_mb")?.map_or(Ok("None".to_owned()), py)?;
+        let over = if scope_partial && scope_autosomes > 0 {
+            format!(", over {scope_autosomes} covered autosomes")
+        } else {
+            String::new()
+        };
         out.push(Item::Text(format!(
-            "F_ROH: {} ({long} MB in runs of 5 MB or more); nearest: {band}",
+            "F_ROH: {} ({long} MB in runs of 5 MB or more{over}); nearest: {band}",
             pycompat::fmt::fixed(num(Some(f)).unwrap_or_default(), 4)
         )));
+    }
+    if let Some(sc) = scope
+        && let Some(note) = get(sc, "note", &format!("{PATH}.scope"))?.filter(|v| truthy(v))
+    {
+        out.push(Item::Text(py(note)?));
     }
     if let Some(u) = d.get("upd_flag")?.filter(|v| truthy(v)) {
         let p = format!("{PATH}.upd_flag");
@@ -63,16 +87,25 @@ fn items(d: &Section<'_>) -> Result<Vec<Item>, Malformed> {
              come from one parent (uniparental isodisomy) **",
             py(need(u, "mb", &p)?)?
         )));
+        if let Some(note) = get(u, "note", &p)?.filter(|v| truthy(v)) {
+            out.push(Item::Text(py(note)?));
+        }
         let imprinted = get(u, "imprinted", &p)?;
         for r in list(imprinted, &format!("{p}.imprinted"))? {
             let q = format!("{p}.imprinted[]");
-            out.push(Item::Text(format!(
-                "Imprinted {}: from the mother: {}; from the father: {} (PMID {})",
-                py(need(r, "region", &q)?)?,
-                py(need(r, "maternal_upd", &q)?)?,
-                py(need(r, "paternal_upd", &q)?)?,
-                py(need(r, "pmid", &q)?)?
-            )));
+            let region = py(need(r, "region", &q)?)?;
+            let mat = py(need(r, "maternal_upd", &q)?)?;
+            let pat = py(need(r, "paternal_upd", &q)?)?;
+            let pmid = py(need(r, "pmid", &q)?)?;
+            if mat == "-" && pat == "-" {
+                out.push(Item::Text(format!(
+                    "Imprinted region on {chrom}: {region} (PMID {pmid})"
+                )));
+            } else {
+                out.push(Item::Text(format!(
+                    "Imprinted {region}: from the mother: {mat}; from the father: {pat} (PMID {pmid})"
+                )));
+            }
         }
         if !imprinted.is_some_and(truthy) {
             out.push(Item::Text(format!(

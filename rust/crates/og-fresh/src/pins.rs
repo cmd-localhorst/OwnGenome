@@ -1,5 +1,4 @@
-//! The pins: `versions.env`, and the few that live in `scripts/setup.sh`
-//! and `scripts/lib/common.sh`.
+//! Read pins from versions.env and URLs from the setup source table.
 
 use crate::{Lookup, failed};
 use indexmap::IndexMap;
@@ -83,43 +82,25 @@ pub fn plain_pins(text: &str) -> IndexMap<String, String> {
         .collect()
 }
 
-/// `HLA_DB_RELEASE`'s default in a `scripts/lib/common.sh` text
-/// (`HLA_DB_RELEASE=${HLA_DB_RELEASE:-x.y.z}`).
-pub fn hla_release_in(text: &str) -> Option<String> {
-    static P: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)^HLA_DB_RELEASE=\$\{HLA_DB_RELEASE:-(\d+(?:\.\d+)+)\}").expect("hla")
-    });
-    P.captures(text).map(|c| c[1].to_owned())
+/// The raw URL of an ID in assets/data-sources.tsv.
+pub fn source_url(table: &Path, id: &str) -> Lookup<String> {
+    let text = std::fs::read_to_string(table)
+        .map_err(|e| crate::LookupError::Failed(format!("cannot read {}: {e}", table.display())))?;
+    let sources = og_setup::fetch::Sources::parse(&text).map_err(crate::LookupError::Failed)?;
+    let row = sources.get(id).map_err(crate::LookupError::Failed)?;
+    if !row.url.starts_with("https://") && !row.url.starts_with("http://") {
+        return failed(format!("no HTTP URL for {id} in {}", table.display()));
+    }
+    Ok(row.url.clone())
 }
 
-/// [`hla_release_in`] of a file; a missing line is a failed lookup.
-pub fn hla_db_release(common: &Path) -> Lookup<String> {
-    let text = std::fs::read_to_string(common).unwrap_or_default();
-    hla_release_in(&text).ok_or_else(|| {
-        crate::LookupError::Failed(format!(
-            "no HLA_DB_RELEASE=${{HLA_DB_RELEASE:-x.y.z}} line in {}",
-            common.display()
-        ))
-    })
-}
-
-/// The `vep_cache_url` printf template of `scripts/lib/common.sh`.
-pub fn vep_cache_template(common: &Path) -> Lookup<String> {
-    static P: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"vep_cache_url\(\)\s*\{\s*printf '([^']+)'").expect("vep"));
-    let text = std::fs::read_to_string(common).unwrap_or_default();
-    P.captures(&text).map(|c| c[1].to_owned()).ok_or_else(|| {
-        crate::LookupError::Failed("no vep_cache_url template in scripts/lib/common.sh".into())
-    })
-}
-
-/// The value of the first line matching `pattern` (one group) in a file.
-pub fn setting(path: &Path, pattern: &Regex, what: &str) -> Lookup<String> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    pattern
-        .captures(&text)
-        .map(|c| c[1].to_owned())
-        .ok_or_else(|| crate::LookupError::Failed(format!("no {what} in {}", path.display())))
+/// The VEP cache URL with `%s` for the release.
+pub fn vep_cache_template(table: &Path) -> Lookup<String> {
+    let url = source_url(table, "vep_cache")?;
+    if !url.contains("${VEP_CACHE_RELEASE}") {
+        return failed("vep_cache URL is missing ${VEP_CACHE_RELEASE}");
+    }
+    Ok(url.replace("${VEP_CACHE_RELEASE}", "%s"))
 }
 
 #[cfg(test)]
@@ -139,12 +120,12 @@ mod tests {
     }
 
     #[test]
-    fn common_sh_values() {
-        assert_eq!(
-            hla_release_in("x\nHLA_DB_RELEASE=${HLA_DB_RELEASE:-3.65.0}\n").as_deref(),
-            Some("3.65.0")
-        );
-        assert_eq!(hla_release_in("HLA_DB_RELEASE=3.65.0"), None);
+    fn source_table_holds_the_vep_template() {
+        let real = vep_cache_template(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/data-sources.tsv"),
+        )
+        .expect("the checkout's table");
+        assert!(real.starts_with("https://ftp.ensembl.org/pub/release-%s/"));
         let pins = plain_pins("A=\"1\" # x\n  B=\"2\"\nC_D=\"\"\n");
         assert_eq!(pins.get("A").map(String::as_str), Some("1"));
         assert!(!pins.contains_key("B"));

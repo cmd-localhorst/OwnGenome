@@ -198,7 +198,7 @@ process MEI_REPORT {
     """
     printf 'chrom\\tpos\\tend\\telement\\tsubfamily\\tcopies\\tfilter\\tconfidence\\tgenes\\tlocation\\tbenign_af\\tacmg_class\\n' > ${meta.id}_mei.tsv
     printf 'gene\\tchrom\\tstart\\tend\\tsite\\telement\\tinheritance\\tcondition\\tclinvar\\tpmid\\tstatus\\tmean_depth\\tcall\\n' > ${meta.id}_mei_sites.tsv
-    printf 'FKTN\\tchr9\\t1\\t2\\t1\\tSVA\\tautosomal recessive\\tstub\\t.\\t.\\tnot callable\\t.\\t.\\n' >> ${meta.id}_mei_sites.tsv
+    printf 'FKTN\\tchr9\\t1\\t2\\t1\\tSVA\\tautosomal recessive\\tstub\\t.\\t.\\tnot assessed\\t.\\t.\\n' >> ${meta.id}_mei_sites.tsv
     ${annotations_dir ? "touch ${meta.id}_mei_annotsv.tsv" : ''}
 
     cat <<-END_VERSIONS > versions.yml

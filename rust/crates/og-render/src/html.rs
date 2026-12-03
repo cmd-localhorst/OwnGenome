@@ -605,6 +605,7 @@ pub fn report_using(
             why: why.to_string(),
         });
     };
+    let hide = og_summary::secondary_findings::filtered(s.root());
     let specs = guarded(|| charts::build(s)).unwrap_or_else(|why| {
         fail("charts", &why);
         Vec::new()
@@ -628,13 +629,17 @@ pub fn report_using(
             if let Some((_, html)) = writers(sec.id) {
                 // A section whose data could not be read shows as failed in
                 // the contents and its badge, whatever its keys' states say.
-                let (part, failed) = match guarded(|| html(s)) {
+                let (mut part, failed) = match guarded(|| html(s)) {
                     Ok(part) => (part, false),
                     Err(why) => {
                         fail(sec.id, &why);
                         (unreadable(sec, &why), true)
                     }
                 };
+                if hide {
+                    part.files
+                        .retain(|(href, _)| !og_summary::secondary_findings::raw_result(href));
+                }
                 if !part.cards.is_empty() {
                     shown.push((sec, part, failed));
                 }
@@ -746,6 +751,9 @@ pub fn report_using(
     out.push(
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">".to_owned(),
     );
+    if hide {
+        out.push(og_summary::secondary_findings::REPORT_MARKER.to_owned());
+    }
     out.push("<title>OwnGenome Report</title>".to_owned());
     out.push(format!("<style>{CSS}{READING}</style>"));
     out.extend(["</head>", "<body>", SKIP_LINK, "<div class=\"layout\">"].map(str::to_owned));

@@ -210,14 +210,31 @@ pub fn quote(out: &mut String, s: &str, ensure_ascii: bool) {
 
 /// `json.loads(text)`.
 pub fn loads(text: &str) -> Result<Value, JsonError> {
+    parse(text, &[], None)
+}
+
+type FieldCheck = fn(&str, &Value) -> Result<(), &'static str>;
+
+/// Parse JSON and check a named object field using its original token.
+/// The path consists of object keys from the root to the field.
+pub fn loads_with_field_check(
+    text: &str,
+    path: &[&str],
+    check: FieldCheck,
+) -> Result<Value, JsonError> {
+    parse(text, path, Some(check))
+}
+
+fn parse(text: &str, path: &[&str], check: Option<FieldCheck>) -> Result<Value, JsonError> {
     let mut p = Parser {
+        check,
         s: text.as_bytes(),
         text,
         i: 0,
         depth: 0,
     };
     p.ws();
-    let v = p.value()?;
+    let v = p.value(path)?;
     p.ws();
     if p.i != p.s.len() {
         return Err(JsonError::Decode("Extra data", p.i));
@@ -226,6 +243,7 @@ pub fn loads(text: &str) -> Result<Value, JsonError> {
 }
 
 struct Parser<'a> {
+    check: Option<FieldCheck>,
     s: &'a [u8],
     text: &'a str,
     i: usize,
@@ -253,7 +271,7 @@ impl Parser<'_> {
         }
     }
 
-    fn value(&mut self) -> Result<Value, JsonError> {
+    fn value(&mut self, path: &[&str]) -> Result<Value, JsonError> {
         match self.s.get(self.i) {
             Some(b'{' | b'[') => {
                 if self.depth == MAX_DEPTH {
@@ -261,7 +279,7 @@ impl Parser<'_> {
                 }
                 self.depth += 1;
                 let v = if self.s[self.i] == b'{' {
-                    self.object()
+                    self.object(path)
                 } else {
                     self.array()
                 };
@@ -426,7 +444,7 @@ impl Parser<'_> {
         }
         loop {
             self.ws();
-            a.push(self.value()?);
+            a.push(self.value(&[])?);
             self.ws();
             if self.eat("]") {
                 return Ok(Value::Array(a));
@@ -437,7 +455,7 @@ impl Parser<'_> {
         }
     }
 
-    fn object(&mut self) -> Result<Value, JsonError> {
+    fn object(&mut self, path: &[&str]) -> Result<Value, JsonError> {
         self.i += 1;
         let mut m = IndexMap::new();
         self.ws();
@@ -455,7 +473,18 @@ impl Parser<'_> {
                 return self.err("Expecting ':' delimiter");
             }
             self.ws();
-            let v = self.value()?;
+            let remaining = path
+                .split_first()
+                .filter(|(key, _)| **key == k)
+                .map(|(_, rest)| rest);
+            let start = self.i;
+            let v = self.value(remaining.unwrap_or_default())?;
+            if remaining == Some(&[])
+                && let Some(check) = self.check
+            {
+                check(&self.text[start..self.i], &v)
+                    .map_err(|why| JsonError::Decode(why, start))?;
+            }
             // A duplicate key keeps its first place and takes the last value, as a dict does.
             m.insert(k, v);
             self.ws();

@@ -2,7 +2,7 @@
 # Every script that takes a sample name refuses one that is not a plain name,
 # with exit 2, before it starts a container or creates a directory. The name
 # goes into container paths and `bash -c` bodies, so '../x' or 'x;id' must
-# never get that far. Nor may '-x': CPSR and bin/collect_summary.py take the
+# never get that far. Nor may '-x': CPSR and og summary collect take the
 # name as an argument value, and their option parsers read '-x' as an option.
 # A plain name with '.', '_' and '-' is accepted, and so is
 # a two-character one (CPSR's 3-character minimum is handled at step 17).
@@ -16,7 +16,8 @@ export PLATFORM=ont   # the long-read scripts ask for it before anything else
 checked=0
 for s in "${SCRIPTS}"/*.sh; do
   name=$(basename "$s")
-  [ "$name" != setup.sh ] || continue   # takes a directory, not a sample
+  # These commands take a directory path.
+  case "$name" in setup.sh|publish-run.sh) continue ;; esac
   for bad in '../x' '..' '.' 'a b' 'x;id' 'x$(id)' '-x' ''; do
     [ -n "$bad" ] || [ "$name" != validate-setup.sh ] || continue   # no sample is valid there
     rc=0

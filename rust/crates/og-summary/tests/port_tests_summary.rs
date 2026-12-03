@@ -633,8 +633,8 @@ fn the_partial_call_construct_scan_and_always_report_rows_reach_the_summary() {
     expect(cv, "construct_sites", "1");
     expect(
         data(&summary, "carrier"),
-        "carriers.0.genotype",
-        r#""one copy, other copy not called ref (1/.)""#,
+        "uncertain.0.interpretation",
+        r#""two variants found, phase not determined; confirm with clinical testing""#,
     );
 
     let mut hits = Vec::new();
@@ -751,12 +751,8 @@ fn annotsv_postfilter_preserves_the_phase_used_by_two_hits() {
     const INPUT: &str = "annotsv/S_sv_class4_5.tsv";
     const OUTPUT: &str = "annotsv/S_sv_class4_5_checked.tsv";
     let d = Sample::new("annotsv-phase", "S");
-    d.put(CLINVAR, format!("{VCF}chr1\t45332000\t.\tC\tT\t50\tPASS\tGENEINFO=MUTYH:4595;CLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_multiple_submitters,_no_conflicts\tGT:GQ:DP:PS\t1|0:50:30:45330000\n"));
-    for (gt, verdict) in [
-        ("0|1", "biallelic"),
-        ("0/0", ""),
-        (".|1", "possibly biallelic"),
-    ] {
+    d.put(CLINVAR, format!("{VCF}chr1\t45332000\t.\tC\tT\t50\tPASS\tGENEINFO=MUTYH:4595;CLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_multiple_submitters,_no_conflicts\tGT:GQ:DP:AD:PS\t1|0:50:30:15,15:45330000\n"));
+    for gt in ["0|1", "0/0", ".|1"] {
         d.put(INPUT, format!(
             "AnnotSV_ID\tSV_chrom\tSV_start\tSV_end\tSV_length\tSV_type\tID\tINFO\tFORMAT\tS\tAnnotation_mode\tGene_name\tB_loss_AFmax\tACMG_class\tAnnotSV_ranking_score\n\
              1_45335001_45337000_DEL_1\t1\t45335000\t45337000\t-2000\tDEL\tSV1\tEND=45337000;SVTYPE=DEL;SVCALLER=manta\tGT:PS\t{gt}:45330000\tfull\tMUTYH\t\t4\t0.95\n"
@@ -777,23 +773,10 @@ fn annotsv_postfilter_preserves_the_phase_used_by_two_hits() {
         let Value::Array(genes) = at(data(&summary, "carrier"), "two_hits.genes") else {
             panic!("missing two-hit gene list");
         };
-        let pair = genes
-            .iter()
-            .find(|row| matches!(at(row, "gene"), Value::Str(g) if g == "MUTYH"));
-        if verdict.is_empty() {
-            assert!(pair.is_none());
-        } else {
-            let pair = pair.expect("the MUTYH deletion and ClinVar hit should pair");
-            assert_eq!(at(pair, "verdict"), &Value::Str(verdict.into()));
-            let why = string(pair, "why");
-            if gt == "0|1" {
-                assert!(why.contains("in trans"), "{why}");
-                assert!(why.contains("phase set 45330000"), "{why}");
-            } else {
-                assert!(why.starts_with("phase unknown"), "{why}");
-                assert!(!why.contains("in cis"), "{why}");
-            }
-        }
+        assert!(
+            genes.is_empty(),
+            "structural calls cannot supply a phase witness"
+        );
     }
 }
 
@@ -1467,6 +1450,70 @@ fn combined_ugt1a1_agrees(case: &str, pharmcat: &str) {
         },
     );
     ugt1a1_call(&d.collect(), "*1/*28", "agrees");
+}
+
+#[test]
+fn extra_repeats_do_not_compare_an_incomplete_ugt1a1_call() {
+    let d = Sample::new("extra-repeats-incomplete-ugt1a1", "S");
+    put_extra_repeats(
+        &d,
+        ExtraRepeats {
+            ugt: "7/7",
+            ..ExtraRepeats::default()
+        },
+    );
+    let cpic = "Gene\tDiplotype\tPhenotype\tStatus\n\
+UGT1A1\t*1/*1\tNormal Metabolizer\t";
+    d.put("cpic/S_phenotypes.tsv", format!("{cpic}incomplete\n"));
+    let summary = d.collect();
+    ugt1a1_call(&summary, "*1/*1", "not_compared");
+    let ugt = repeat_reading(&summary, "UGT1A1");
+    expect(ugt, "pharmcat", r#"".""#);
+    assert!(string(ugt, "reading").contains("Not compared with PharmCAT"));
+
+    d.put("cpic/S_phenotypes.tsv", format!("{cpic}normal\n"));
+    let summary = d.collect();
+    ugt1a1_call(&summary, "*1/*1", "agrees");
+    expect(repeat_reading(&summary, "UGT1A1"), "pharmcat", r#""*1/*1""#);
+}
+
+#[test]
+fn extra_repeats_do_not_compare_a_non_normal_ugt1a1_call_with_unread_sites() {
+    let d = Sample::new("extra-repeats-ugt1a1-unread-sites", "S");
+    put_extra_repeats(
+        &d,
+        ExtraRepeats {
+            ugt: "7/8",
+            ..ExtraRepeats::default()
+        },
+    );
+    let cpic = "Gene\tDiplotype\tPhenotype\tStatus\n\
+UGT1A1\t*1/*28\tIntermediate Metabolizer";
+    d.put(
+        "cpic/S_phenotypes.tsv",
+        format!("{cpic} [incomplete: positions not read: rs1]\tnon-normal\n"),
+    );
+
+    let summary = d.collect();
+    ugt1a1_call(&summary, "*1/*28", "not_compared");
+    let ugt = repeat_reading(&summary, "UGT1A1");
+    expect(ugt, "status", r#""read""#);
+    expect(ugt, "pharmcat", r#"".""#);
+    let reading = string(ugt, "reading");
+    assert!(reading.contains("1 decreased-function allele"), "{reading}");
+    assert!(
+        reading.contains("did not read all defining positions"),
+        "{reading}"
+    );
+
+    d.put("cpic/S_phenotypes.tsv", format!("{cpic}\tnon-normal\n"));
+    let summary = d.collect();
+    ugt1a1_call(&summary, "*1/*28", "agrees");
+    expect(
+        repeat_reading(&summary, "UGT1A1"),
+        "pharmcat",
+        r#""*1/*28""#,
+    );
 }
 
 #[test]
@@ -2160,4 +2207,138 @@ fn prs_format_copies_the_legacy_score_evaluations_and_applies_to() {
             );
         }
     }
+}
+
+#[test]
+fn secondary_findings_opt_out_keeps_primary_cpsr_and_other_clinvar_results() {
+    let d = Sample::new("sf-opt-out", "S");
+    d.put(
+        CLINVAR,
+        format!(
+            "{VCF}chr1\t101\t.\tA\tT\t.\tPASS\tGENEINFO=MYH7:1;CLNSIG=Pathogenic\tGT:GQ:DP\t0/1:60:40\n\
+             chr1\t102\t.\tA\tC\t.\tPASS\tGENEINFO=BRCA1:2;CLNSIG=Pathogenic\tGT:GQ:DP\t0/1:60:40\n\
+             chr1\t103\t.\tA\tG\t.\tPASS\tGENEINFO=CFTR:3;CLNSIG=Pathogenic\tGT:GQ:DP\t0/1:60:40\n"
+        ),
+    );
+    d.gzip(
+        "cpsr/S.cpsr.grch38.classification.tsv.gz",
+        "SYMBOL\tCLASSIFICATION\tVAR_ID\nMYH7\tPathogenic\t1_101_A_T\nBRCA1\tPathogenic\t1_102_A_C\n",
+    );
+    d.put(
+        "clinical/S_clinical_summary.tsv",
+        "GENE\tIMPACT\nMYH7\tHIGH\nBRCA1\tHIGH\n",
+    );
+    let before = d.collect();
+    expect(data(&before, "clinvar"), "count", "3");
+    expect(data(&before, "cpsr"), "classification.Pathogenic", "2");
+
+    d.put(RUN, "meta\tcpsr_secondary_findings\tfalse\n");
+    let after = d.collect();
+    let clinvar = data(&after, "clinvar");
+    let cpsr = data(&after, "cpsr");
+    let clinical = data(&after, "clinical");
+    let Value::Object(sections) = at(&after, "sections") else {
+        panic!("no sections")
+    };
+    let Value::Object(clinical_fields) = clinical else {
+        panic!("no clinical data")
+    };
+    let golden = loads(include_str!("acmg_opt_out.json")).unwrap();
+    let Value::Array(hits) = at(clinvar, "hits") else {
+        panic!("no ClinVar hits")
+    };
+    let snapshot = pycompat::json::Value::Array(vec![
+        at(clinvar, "count").clone(),
+        Value::Array(hits.iter().map(|row| at(row, "gene").clone()).collect()),
+        at(cpsr, "classification.Pathogenic").clone(),
+        at(cpsr, "plp.0.gene").clone(),
+        at(clinical, "variants").clone(),
+        Value::Bool(sections.contains_key("acmg_sf") || clinical_fields.contains_key("acmg_sf")),
+    ]);
+    assert_eq!(snapshot, golden);
+    assert!(
+        fs::read_to_string(d.path(CLINVAR))
+            .unwrap()
+            .contains("MYH7")
+    );
+}
+
+#[test]
+fn secondary_findings_opt_out_keeps_pgx_and_filters_result_counts() {
+    let d = Sample::new("sf-opt-out-sections", "S");
+    let header = VCF.replace(
+        "#CHROM",
+        "##INFO=<ID=CSQ,Description=\"Format: Allele|IMPACT|SYMBOL\">\n#CHROM",
+    );
+    let vcf = format!(
+        "{header}chr1\t101\t.\tA\tT\t.\tPASS\tPGP_GENE=CFTR;CSQ=T|HIGH|CFTR,T|LOW|MYH7\tGT\t0/1\n\
+         chr1\t102\t.\tA\tC\t.\tPASS\tGENEINFO=MYH7:1;CSQ=C|HIGH|CFTR\tGT\t0/1\n\
+         chr1\t103\t.\tA\tG\t.\tPASS\tGENEINFO=CFTR:2;CSQ=G|HIGH|CFTR\tGT\t0/1\n"
+    );
+    d.gzip(CLINICAL_VCF, &vcf);
+    d.gzip("slivar/S_prioritized.vcf.gz", &vcf);
+    d.put(
+        CLINVAR,
+        format!(
+            "{VCF}chr14\t23412800\t.\tA\tT\t.\tPASS\tGENEINFO=MYH7:1;CLNSIG=Pathogenic\tGT:AD:GQ:DP\t0/1:20,20:60:40\n\
+             chr7\t117530000\t.\tA\tG\t.\tPASS\tGENEINFO=CFTR:2;CLNSIG=Pathogenic\tGT:AD:GQ:DP\t0/1:20,20:60:40\n"
+        ),
+    );
+    d.put(
+        "annotsv/S_sv_class4_5_checked.tsv",
+        "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tCaller\tGene_name\tExon_edge\tPopulation_AF\tCommon\n\
+         1\t14\t23412800\t23412900\tDEL\t4\tmanta\tMYH7;CFTR\tno\t\tno\n\
+         2\t13\t20189500\t20189600\tDEL\t4\tmanta\tGJB2\tno\t\tno\n",
+    );
+    d.put(
+        "exomiser/S_exomiser_top.tsv",
+        "rank\tgene\tmoi\texomiser_score\tphenotype_score\tvariant\tgenotype\tconsequence\thgvs\tacmg\tdisease\n\
+         1\tMYH7\tAD\t0.9\t0.8\tchr14:23412800\t0/1\tmissense\t.\tP\tCardiomyopathy\n\
+         2\tCFTR\tAR\t0.7\t0.6\tchr7:117530000\t0/1\tmissense\t.\tP\tCystic fibrosis\n",
+    );
+    d.put(
+        "couple/S_couple_carrier.tsv",
+        format!(
+            "{COUPLE_HEADER}MYH7\tAD\tACMG\tCardiomyopathy\tone_partner\t.\tS\tvariant\tB\t.\t.\n\
+             CFTR\tAR\tACMG\tCystic fibrosis\tone_partner\t.\tS\tvariant\tB\t.\t.\n"
+        ),
+    );
+    d.put(
+        CPIC,
+        "Gene\tDiplotype\tPhenotype\tStatus\nRYR1\tfixture\tMalignant Hyperthermia Susceptibility\tnon-normal\n",
+    );
+    let before = d.collect();
+    for (section, field, n) in [
+        ("clinical", "variants", "3"),
+        ("slivar", "prioritized", "3"),
+        ("annotsv", "count", "2"),
+        ("couple", "one_partner", "2"),
+    ] {
+        expect(data(&before, section), field, n);
+    }
+    d.put(".owngenome-secondary-findings", "false\n");
+    let after = d.collect();
+    let snapshot = Value::Object(
+        [
+            ("clinical_variants", "clinical", "variants"),
+            ("slivar_prioritized", "slivar", "prioritized"),
+            ("carrier_gene", "carrier", "carriers.0.gene"),
+            ("annotsv_variants", "annotsv", "count"),
+            ("exomiser_gene", "exomiser", "genes.0.gene"),
+            ("couple_one_partner", "couple", "one_partner"),
+            ("cpic_non_normal", "cpic", "non_normal"),
+            ("cpic_gene", "cpic", "genes.0.gene"),
+            ("cpic_phenotype", "cpic", "genes.0.phenotype"),
+        ]
+        .into_iter()
+        .map(|(key, section, field)| (key.into(), at(data(&after, section), field).clone()))
+        .collect(),
+    );
+    assert_eq!(
+        snapshot,
+        loads(include_str!("acmg_opt_out_sections.json")).unwrap()
+    );
+    let json = dumps(&after, &Dump::default()).unwrap();
+    assert!(!json.contains("MYH7"));
+    assert!(!json.contains("ACMG SF"));
 }

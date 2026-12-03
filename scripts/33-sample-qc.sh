@@ -123,11 +123,13 @@ case "$DECLARED_SEX" in male) PED_SEX=1 ;; female) PED_SEX=2 ;; esac
 printf '%s\t%s\t-9\t-9\t%s\t-9\n' "$SOMALIER_ID" "$SOMALIER_ID" "$PED_SEX" > "${OUT}/somalier/${SAMPLE}.declared.ped"
 
 echo "--- somalier relate"
+# -o ends with its own '.': somalier adds one only when -o has none, so a
+# sample name ending in '.' would otherwise lose the dot before samples.tsv.
 run_in --cpus 1 --memory 2g "$SOMALIER_IMAGE" \
   somalier relate --infer \
     --ped "/genome/${SAMPLE}/qc/somalier/${SAMPLE}.declared.ped" \
     --sites "$SITES_C" \
-    -o "/genome/${SAMPLE}/qc/somalier/${SAMPLE}" \
+    -o "/genome/${SAMPLE}/qc/somalier/${SAMPLE}." \
     "/genome/${SAMPLE}/qc/somalier/${SOMALIER_ID}.somalier"
 for f in samples pairs; do
   [ -s "${OUT}/somalier/${SAMPLE}.${f}.tsv" ] || { echo "ERROR: somalier relate wrote no ${SAMPLE}.${f}.tsv" >&2; exit 1; }
@@ -233,8 +235,22 @@ case "$(val mosaic_call)" in
   detected|gain) echo "  A population-level marker, not a diagnosis: see docs/33-sample-qc.md." ;;
 esac
 echo "Sex from the reads (somalier): $(val inferred_sex)"
+# The matches as the reports word them: with identity uncertain every one
+# is only possible; otherwise those named in possible_same_person_as (their
+# pair shares fewer than 1,000 sites) are, and the rest are the same person.
 if [ -n "$(val same_person_as)" ]; then
-  echo "!!! The same person as: $(val same_person_as)" >&2
+  awk -v all="$(val same_person_as)" -v thin="$(val possible_same_person_as)" \
+    -v unsure="$([ "$(val identity)" = uncertain ] && echo 1)" 'BEGIN {
+      n = split(thin, t, ", "); for (i = 1; i <= n; i++) th[t[i]] = 1
+      n = split(all, a, ", ")
+      for (i = 1; i <= n; i++) {
+        if (a[i] == "") continue
+        if (unsure || (a[i] in th)) poss = poss (poss == "" ? "" : ", ") a[i]
+        else firm = firm (firm == "" ? "" : ", ") a[i]
+      }
+      if (firm != "") print "!!! The same person as: " firm
+      if (poss != "") print "Possible match to: " poss (unsure ? "" : " (on fewer than 1,000 shared sites)")
+    }' >&2
 fi
 echo "Identity: $(val identity) ($(val identity_reason))"
 case "$(val sex_check)" in

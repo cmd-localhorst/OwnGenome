@@ -15,7 +15,7 @@ ANNOT="${GENOME_DIR}/annotations"
 (
   set -e
   mkdir -p "${GENOME_DIR}/${S}/vep" "$ANNOT" "$P/bin/.og"
-  cp "${REPO}/bin/og" "$P/bin/"
+  cp "${REPO}/bin/og" "${REPO}/bin/check_revel_header.sh" "$P/bin/"
   cp "${REPO}"/bin/.og/og-linux-* "$P/bin/.og/"
 
   # Use synthetic CSQ entries with LOW impact so that an impact tier cannot
@@ -135,5 +135,36 @@ check_eq "Nextflow score INFO types" \
   "$(info_types "nextflow/${S}/vep/${S}_annotated.vcf.gz")" "$expected_types"
 check_eq "step 30 score INFO types" \
   "$(info_types "${S}/vep/${S}_annotated.vcf.gz")" "$expected_types"
+
+# vcfanno can misread an original nine-column header over five-column
+# records. Check both a comment header and a header skipped by tabix.
+for prefix in '#' ''; do
+  skip=()
+  kind=comment
+  if [ -z "$prefix" ]; then skip=(-S 1); kind=noncomment; fi
+  {
+    printf '%schr\thg19_pos\tgrch38_pos\tref\talt\taaref\taaalt\tREVEL\tEnsembl_transcriptid\n' "$prefix"
+    tail -n +2 "$ANNOT/revel_grch38.tsv"
+  } > "$ANNOT/revel_wrong.tsv"
+  in_genome "$BCFTOOLS_HTTPS_IMAGE" bash -ec '
+    bgzip -c annotations/revel_wrong.tsv > annotations/revel_grch38.tsv.gz
+    tabix -f -s 1 -b 2 -e 2 "$@" annotations/revel_grch38.tsv.gz
+  ' bash "${skip[@]}"
+  check_eq "build the malformed REVEL table and index ($kind)" "$?" 0
+  (
+    cd "$WORK" && nextflow run "$P/main.nf" -ansi-log false \
+      -c "${REPO}/conf/containers.config" -work-dir "${WORK}/wrong-$kind" --outdir "${WORK}/out-$kind"
+  ) > "${CASE_TMP}/wrong-$kind.log" 2>&1
+  NF_RC=$?
+  cat "${CASE_TMP}/wrong-$kind.log"
+  check "Nextflow rejects a malformed $kind REVEL header" test "$NF_RC" -ne 0
+  check "Nextflow names the $kind header problem" grep -q 'has the header line' "${CASE_TMP}/wrong-$kind.log"
+  check "Nextflow publishes no VCF for the malformed $kind table" test ! -e "${WORK}/out-$kind/${S}/vep/${S}_annotated.vcf.gz"
+
+  rm -f "${GENOME_DIR}/${S}/vep/${S}_annotated.vcf.gz" "${GENOME_DIR}/${S}/vep/${S}_annotated.vcf.gz.tbi"
+  run_step 30-vcfanno.sh "$S"
+  check "step 30 rejects a malformed $kind REVEL header" test "$STEP_RC" -ne 0
+  check "step 30 names the $kind header problem" grep -q 'has the header line' "$STEP_LOG"
+done
 
 finish

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Step 50 (MEGAnE: Alu, L1 and SVA insertions) on real reads:
 #   - HG002's chr20 at 30x: the reads of chr20 in GIAB's 60x novoalign BAM,
-#     half the pairs, realigned with minimap2 to chr20 alone. MEGAnE's k-mer
-#     set holds 16 bytes per reference base in memory, so the fixture's
-#     1.4 Gb reference does not fit a runner and chr20's 64 Mb does. The reads
+#     half the pairs, realigned with minimap2 to chr20 alone. The case was
+#     cut to chr20 when MEGAnE's own builder made the k-mer set: on GRCh38
+#     it peaked at about 67 GB, RAM plus swap, so the fixture's 1.4 Gb
+#     reference did not fit a runner. og builds the set now, in about 5 GB
+#     for GRCh38, and chr20's 64 Mb keeps the case short. The reads
 #     left unmapped are dropped: MEGAnE searches each one against the whole
 #     genome, which took 21 minutes of a 23-minute run on this slice;
 #   - setup.sh --megane-kmers builds the k-mer set of that reference, and
@@ -16,7 +18,7 @@
 #     precision, the Alu calls inside the benchmark regions within 100 bp of
 #     any GIAB insertion, at least 0.80;
 #   - the catalog: the BAM has none of chr9, chrX and chr11, so all three
-#     known disease insertions are not callable;
+#     known disease insertions are not assessed;
 #   - AnnotSV on the calls, with the made-up AnnotSV data of
 #     tests/fixtures/annotsv/class45.sh plus one made-up gene, FIXCHR20, over
 #     all of chr20 (two exons at its ends): every call comes back in
@@ -51,7 +53,7 @@ dk "$SAMTOOLS_IMAGE" sh -c 'samtools faidx "$1" chr20 > "$2" && samtools faidx "
 check_eq "chr20 alone, all of it" "$(cut -f1,2 "${R}/chr20.fa.fai" 2>/dev/null)" $'chr20\t64444167'
 export REF_FASTA="${R}/chr20.fa"
 echo "+ scripts/setup.sh --megane-kmers"
-"${REPO}/scripts/setup.sh" --megane-kmers "$G" 2>&1 | tee "$STEP_LOG"
+"${REPO}/bin/og" setup install --megane-kmers "$G" 2>&1 | tee "$STEP_LOG"
 check_eq "setup.sh --megane-kmers exits 0" "${PIPESTATUS[0]}" 0
 MK="${G}/reference/megane/chr20.mk"
 check "the k-mer set is where step 50 looks for it" test -s "$MK"
@@ -134,9 +136,9 @@ M="${G}/${H}/mei/${H}"
 check "the step says MEGAnE used its fixed thresholds on one chromosome" grep -q "used fixed ones" "$STEP_LOG"
 check "MEGAnE's VCF is kept" grep -q '^#CHROM' "${M}_megane.vcf"
 check_ge "the calls table has insertions" "$(awk 'NR > 1' "${M}_mei.tsv" 2>/dev/null | wc -l | tr -d ' ')" 10
-check_eq "the catalog: chr9, chrX and chr11 are not in the BAM, so every row is not callable" \
+check_eq "the catalog: chr9, chrX and chr11 are not in the BAM, so every row is not assessed" \
   "$(awk -F'\t' 'NR > 1 {print $1 ":" $(NF - 2)}' "${M}_mei_sites.tsv" 2>/dev/null | paste -sd, -)" \
-  "FKTN:not callable,TAF1:not callable,BBS1:not callable"
+  "FKTN:not assessed,TAF1:not assessed,BBS1:not assessed"
 
 # AnnotSV's columns: every call inside FIXCHR20, with a location there, class NA.
 annotsv_cols() {  # annotsv_cols TABLE: "<calls>/<in FIXCHR20>/<with a FIXCHR20 location>/<class NA>"

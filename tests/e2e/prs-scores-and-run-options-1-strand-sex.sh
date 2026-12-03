@@ -83,8 +83,8 @@ for id in $(awk -F'\t' '$1 ~ /^PGS[0-9]+$/ {print $1}' "${REPO}/assets/pgs_score
         cp "${PGS_CACHE}/${id}.txt.gz" "${SCORES}/${id}.txt.gz"
         want=$(awk '{print $1; exit}' "${PGS_CACHE}/${id}.txt.gz.md5")
       else
-        curl -fsSL --retry 3 -o "${SCORES}/${id}.txt.gz" "$url"
-        want=$(curl -fsSL --retry 3 "${url}.md5" | awk '{print $1}')
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${SCORES}/${id}.txt.gz" "$url"
+        want=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 "${url}.md5" | awk '{print $1}')
       fi
       check_eq "${id}: the PGS Catalog's GRCh38-harmonised file, md5 checked" \
         "$( (md5sum "${SCORES}/${id}.txt.gz" 2>/dev/null || echo x) | awk '{print $1}')" "${want:-none}"

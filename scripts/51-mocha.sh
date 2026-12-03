@@ -95,13 +95,14 @@ if [ "$PHASING" = beagle ]; then
   [ -n "$PHASE" ] || { echo "ERROR: the panel has none of the VCF's chromosomes (${CHROMS})" >&2; exit 1; }
   [ -z "$NOPANEL" ] || echo "[WARN] The panel has no file for ${NOPANEL% }: not phased, so a heterozygous site there makes the sample not assessed"
   echo "[2/4] Phasing with Beagle against the panel (${PHASE% })..."
-  # shellcheck disable=SC2016  # $1 to $4 belong to the inner bash
+  # $5 is the -Xmx scripts/lib/jvm-heap.sh allows in the 16 GiB container.
+  # shellcheck disable=SC2016  # $1 to $5 belong to the inner bash
   run_in --cpus "$THREADS" --memory 16g "$BEAGLE_IMAGE" bash -euo pipefail -c '
       for c in $4; do
-        beagle -Xmx14g gt="$2/phase_in.vcf.gz" chrom="$c" ref="$1/panel/$c.vcf.gz" map="$1/maps/$c.map" \
+        beagle "$5" -XX:+ExitOnOutOfMemoryError gt="$2/phase_in.vcf.gz" chrom="$c" ref="$1/panel/$c.vcf.gz" map="$1/maps/$c.map" \
           out="$2/phase/$c" impute=false seed=1 nthreads="$3" > "$2/phase/$c.out" 2>&1 \
-          || { tail -n 20 "$2/phase/$c.out"; exit 1; }
-      done' _ "$D" "$WC" "$THREADS" "$PHASE" \
+          || { rc=$?; tail -n 20 "$2/phase/$c.out"; exit "$rc"; }
+      done' _ "$D" "$WC" "$THREADS" "$PHASE" "$(jvm_xmx 16g)" \
     || { echo "ERROR: Beagle failed (log above)" >&2; exit 1; }
   tr ' ' '\n' <<< "${PHASE% }" > "${W}/phased_chroms.txt"
 else

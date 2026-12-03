@@ -57,8 +57,19 @@ include { exome_dropped } from './workflows/exome'
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
-workflow {
+def publish_run(publisher, String action, sample, String id, stage = null) {
+    def command = ['bash', publisher.toString(), action, sample.toString(), id]
+    if (stage != null) {
+        command.add(stage.toString())
+    }
+    def child = command.execute()
+    child.consumeProcessOutput(System.out, System.err)
+    if (child.waitFor() != 0) {
+        throw new IllegalStateException("Could not ${action} the report publication for ${sample.name}")
+    }
+}
 
+workflow {
     // ─── Validate inputs ────────────────────────────────────────────────
     // Every parameter must be one nextflow_schema.json declares: Nextflow
     // takes any --name as a new parameter, so a misspelt option (--outdirr,
@@ -74,6 +85,20 @@ workflow {
               "${unknown_params.collect { k -> '--' + k }.join(', ')}: not an option of this pipeline " +
               "(nextflow_schema.json lists them; options take underscores, as --max_cpus). Check the spelling."
     }
+
+    // Nextflow normalizes a separate empty CLI argument to the string 'true'.
+    // The original command line retains the blank argument.
+    def task_time = params.max_time?.toString()?.trim()
+    if (!task_time || (task_time == 'true' && workflow.commandLine =~ /(?:^| )--max_time (?: |$)/)) {
+        task_time = '48.h'
+    }
+    def task_time_ms = null
+    try {
+        task_time_ms = nextflow.util.Duration.of(task_time.toString()).toMillis()
+    } catch (e) {
+        error "Invalid --max_time. Use a Nextflow duration such as 48.h or '30 min'."
+    }
+    log.debug "OwnGenome max_time milliseconds: ${task_time_ms}"
 
     if (!params.input) {
         error "Please provide a samplesheet with --input <samplesheet.csv>"
@@ -287,6 +312,18 @@ workflow {
     if (params.hla_qc && !tools_list.contains('hla_typing')) {
         log.warn "--hla_qc does nothing without hla_typing in --tools: OptiType runs as a second caller beside T1K."
     }
+    // A results folder that a run before 1.0 wrote into: MULTIQC and
+    // SOMALIER_RELATE published multiqc/ and somalier/ beside the sample
+    // folders on every run, one sample at a time too, so they can hold the
+    // last sample's report and tables only. Now each sample has its own, and
+    // those two folders are the cohort's, for a run of two samples or more;
+    // their somalier/ never holds a versions.yml (the old one did).
+    if (file("${params.outdir}/somalier/versions.yml").exists()) {
+        log.warn "${params.outdir}/multiqc and ${params.outdir}/somalier are left from a run before 1.0, and may hold " +
+                 "the report and somalier tables of the last sample that ran there only. Each sample's are now in " +
+                 "<sample>/multiqc and <sample>/qc/somalier, and these two folders are written only by a run of two " +
+                 "samples or more. Delete them, or move them into that sample's folder (UPGRADING.md)."
+    }
     if (tools_list.contains('parascopy') && !(params.parascopy_population in ['AFR', 'AMR', 'EAS', 'EUR', 'SAS'])) {
         error "--parascopy_population must be one of AFR, AMR, EAS, EUR, SAS (the 1000 Genomes models), " +
               "got '${params.parascopy_population}'."
@@ -339,18 +376,20 @@ workflow {
     // Rows are read and checked here, before any task starts, so a bad row
     // stops the run at once.
     def samplesheet_rows = file(params.input, checkIfExists: true).splitCsv(header: true, strip: true)
+    def prs_requires_gvcf = tools_list.contains('prs') && params.pgs_scoring &&
+                            params.prs_keep_ambiguous.toString() == 'true'
     def seen_samples = [] as Set
     samplesheet_rows.each { row ->
         if (!row.sample) {
             error "Samplesheet row without a 'sample' value. Columns found: ${row.keySet()}"
         }
         // Sanitize sample ID — used in shell commands, file paths, and HTML output
-        if (!(row.sample ==~ /^[a-zA-Z0-9._-]+$/)) {
+        if (!(row.sample ==~ /^[a-zA-Z0-9._-]+$/) || row.sample in ['.', '..']) {
             error "Sample name '${row.sample}' contains invalid characters. Use only a-z, A-Z, 0-9, '.', '_', '-'"
         }
-        // CPSR, bin/pgx_parse.py and bin/collect_summary.py take the id as an
-        // argument value, and argparse reads '-x' as an option. (CPSR's 3 to
-        // 40 characters are handled by bin/cpsr_sample_id.)
+        // CPSR and og take the id as an argument value, where '-x' would
+        // read as an option. (CPSR's 3 to 40 characters are handled by
+        // bin/cpsr_sample_id.)
         if (row.sample.startsWith('-')) {
             error "Sample name '${row.sample}' starts with '-', which tools read as an option. Start it with a letter or digit."
         }
@@ -374,6 +413,12 @@ workflow {
         if (row.gvcf && !row.vcf) {
             error "Sample '${row.sample}': a gvcf goes with the vcf it belongs to. A row without a VCF is " +
                   "called here, and DEEPVARIANT writes its own gVCF: remove the gvcf columns, or add the vcf."
+        }
+        // A supplied VCF bypasses DeepVariant. Refuse an invalid PRS option
+        // here, before report-only task handling can turn it into a skipped result.
+        if (prs_requires_gvcf && row.vcf && !row.gvcf) {
+            error "Sample '${row.sample}': --prs_keep_ambiguous needs the sample's gVCF (WGS). " +
+                  "Add the 'gvcf' and 'gvcf_index' columns for this VCF, or leave --prs_keep_ambiguous out."
         }
         if (row.bam && row.cram) {
             error "Sample '${row.sample}': the row has both a BAM and a CRAM. Keep one of them."
@@ -477,9 +522,67 @@ workflow {
         }
     }
 
+    def sf_choice = params.cpsr_secondary_findings?.toString()
+    if (sf_choice != null && !(sf_choice in ["true", "false"])) {
+        error "--cpsr_secondary_findings must be true or false, got '${sf_choice}'"
+    }
+    def sf_by_sample = samplesheet_rows.collectEntries { row ->
+        def dir = file("${params.outdir}/${row.sample}")
+        def preference = dir.resolve(".owngenome-secondary-findings")
+        def saved = preference.exists() ? preference.text.trim() : null
+        if (saved != null && !(saved in ["true", "false"])) {
+            error "Invalid secondary-findings preference for ${row.sample}"
+        }
+        def recorded = null
+        if (saved == null && dir.resolve("logs/run_status.tsv").exists()) {
+            // Match run-all.sh's fallback for a run without a preference file.
+            def setting = ['bash', '-c', '. "$0" && secondary_findings_setting "$1" ""',
+                "${projectDir}/scripts/lib/secondary-findings.sh", dir.toString()].execute()
+            recorded = setting.text.trim()
+            if (setting.waitFor() != 0) {
+                error "Cannot read the secondary-findings preference for ${row.sample}"
+            }
+        }
+        def previous = (saved ?: recorded) == "false" ? "false" : "true"
+        def choice = sf_choice ?: previous
+        if (choice != saved && (choice == "false" || choice != previous)) {
+            java.nio.file.Files.createDirectories(dir)
+            def tmp = java.nio.file.Files.createTempFile(dir, ".owngenome-secondary-findings.", ".tmp")
+            java.nio.file.Files.writeString(tmp, choice + "\n")
+            // The live site can run as a different account from Nextflow.
+            tmp.toFile().setReadable(true, false)
+            java.nio.file.Files.move(tmp, preference, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+        [(row.sample): choice != "false"]
+    }
+
+    // run-all.sh already recorded its attempt. Standalone Nextflow gets a
+    // fresh id even with -resume, before tasks can publish anything.
+    def publisher = file("${projectDir}/scripts/publish-run.sh")
+    def report_destinations = samplesheet_rows.collectEntries { row ->
+        [(row.sample): file("${params.outdir}/${row.sample}")]
+    }
+    def report_run_id = System.getenv('OWNGENOME_RUN_ID')
+    if (report_run_id && !(report_run_id ==~ /[0-9a-f]{32}/)) {
+        error 'Invalid run id from run-all.sh'
+    }
+    def standalone_report = !report_run_id && !workflow.stubRun && !workflow.preview
+    if (!report_run_id) {
+        report_run_id = UUID.randomUUID().toString()
+    }
+    if (standalone_report) {
+        report_destinations.values().each { sample ->
+            publish_run(publisher, 'start', sample, report_run_id)
+        }
+    }
+
     ch_rows = Channel
         .fromList(samplesheet_rows)
-        .map { row -> [[id: row.sample, sex: row.sex ? row.sex.toLowerCase() : null], row] }
+        .map { row ->
+            def meta = [id: row.sample, sex: row.sex ? row.sex.toLowerCase() : null]
+            [meta, row]
+        }
 
     // The PRS score sets the run needs, from the samplesheet alone: with_x for
     // a row that gives the sex, autosomes for one that does not (the rule
@@ -875,7 +978,8 @@ workflow {
         ch_bam,
         ch_gencode_exons,
         ch_prs_score_sets,
-        ch_roh_af_panel
+        ch_roh_af_panel,
+        sf_by_sample
     )
 
     // ─── Traits panel (traits, step 42) ─────────────────────────────────
@@ -1193,6 +1297,7 @@ workflow {
     // --annotsv_annotations, MEI_REPORT runs AnnotSV on the calls first.
     // A sample without a BAM is left out. Equivalent to scripts/50-mei.sh.
     ch_mei          = Channel.empty()
+    ch_mei_vcf      = Channel.empty()
     ch_mei_versions = Channel.empty()
     if (tools_list.contains('mei')) {
         def mk = file(params.megane_kmers, checkIfExists: true)
@@ -1204,6 +1309,7 @@ workflow {
         MEI_REPORT(MEI.out.vcf.join(MEI_DEPTH.out.depth.map { meta, mainchr, depth -> [meta, depth] }), ch_mei_sites,
                    ch_annotsv_annotations)
         ch_mei          = MEI_REPORT.out.tables
+        ch_mei_vcf      = MEI.out.vcf
         ch_mei_versions = MEI_DEPTH.out.versions.mix(MEI.out.versions, MEI_REPORT.out.versions)
     }
 
@@ -1249,7 +1355,7 @@ workflow {
 
     // Per-sample report inputs: the sample's VCF, and the output files of the
     // steps that ran for it, as one list (HTML_REPORT links each where
-    // bin/collect_summary.py reads it). remainder: true keeps a sample a step
+    // og summary collect reads it). remainder: true keeps a sample a step
     // did not run for, or whose task failed and was ignored; that step's slot
     // is null and drops out of the list. The join also makes the report wait
     // for every selected step it shows, the SV consensus merge included.
@@ -1257,13 +1363,19 @@ workflow {
     // confirmed mtDNA variants and the two paralog catalogs (step 35's loci,
     // step 35b's regions) the report applies, the step catalogue, which
     // maps each --tools name to its sections, and the PGS score list, whose
-    // licence column names the academic-only scores a run left out (bin/ is
-    // the only repository folder a task sees).
+    // licence column names the academic-only scores a run left out, and the
+    // PAR regions (par_grch38.bed) (bin/ is the only repository folder a
+    // task sees). bin/cn_loci.tsv is not staged: og summary collect reads it
+    // beside og, as it reads bin/hla_alleles.tsv. Add a file to this list as
+    // [file(...)]: List + Path adds each folder name of the path as an
+    // input of its own.
     def report_assets = ["acmg_sf.tsv", "carrier_genes.tsv", "callability_genes.tsv", "mito_confirmed.tsv",
-                         "paralog_loci.tsv", "paraphase_genes.tsv", "steps.tsv", "pgs_scores.tsv"].collect { n -> file("${projectDir}/assets/${n}", checkIfExists: true) }
+                         "paralog_loci.tsv", "paraphase_genes.tsv", "steps.tsv", "pgs_scores.tsv", "par_grch38.bed"].collect { n -> file("${projectDir}/assets/${n}", checkIfExists: true) }
     ch_report_inputs = ch_vcf
         .map { meta, vcf, idx -> [meta.id, meta, vcf] }
         .join(PGX.out.clinvar_dir.map             { meta, f -> [meta.id, f] }, remainder: true)
+        .join(PGX.out.clinvar_pass.map            { meta, f -> [meta.id, f] }, remainder: true)
+        .join(PGX.out.clinvar_pass_index.map      { meta, f -> [meta.id, f] }, remainder: true)
         .join(PGX.out.clinvar_cdna.map            { meta, f -> [meta.id, f] }, remainder: true)
         .join(PGX.out.clinvar_cdna_scan.map       { meta, f -> [meta.id, f] }, remainder: true)
         .join(PGX.out.clinvar_deep_intronic.map   { meta, f -> [meta.id, f] }, remainder: true)
@@ -1324,6 +1436,9 @@ workflow {
         .join(SV.out.manta_vcf.map                { meta, f -> [meta.id, f] }, remainder: true)
         .join(SV.out.delly_vcf.map                { meta, f -> [meta.id, f] }, remainder: true)
         .join(SV.out.cnvpytor_calls.map           { meta, f -> [meta.id, f] }, remainder: true)
+        .join(SV.out.cnvpytor_vcf.map             { meta, f -> [meta.id, f] }, remainder: true)
+        .join(SV.out.duphold_vcf.map              { meta, f -> [meta.id, f] }, remainder: true)
+        .join(SV.out.annotsv_input.map            { meta, f -> [meta.id, f] }, remainder: true)
         .join(SV.out.merged_sv.map                { meta, f -> [meta.id, f] }, remainder: true)
         .join(SV.out.annotsv_class4_5.map         { meta, f -> [meta.id, f] }, remainder: true)
         .join(PGX.out.pypgx_summary.map           { meta, f -> [meta.id, f] }, remainder: true)
@@ -1348,6 +1463,7 @@ workflow {
         .join(ch_exomiser_terms.map               { meta, f -> [meta.id, f] }, remainder: true)
         .join(ch_chip.map                         { meta, f -> [meta.id, f] }, remainder: true)
         .join(ch_chip_depth.map                   { meta, f -> [meta.id, f] }, remainder: true)
+        .join(ch_mei_vcf.map                      { meta, f -> [meta.id, f] }, remainder: true)
         .join(ch_mei.map                          { meta, calls, sites -> [meta.id, calls] }, remainder: true)
         .join(ch_mei.map                          { meta, calls, sites -> [meta.id, sites] }, remainder: true)
         .join(ch_mocha.map                        { meta, f -> [meta.id, f] }, remainder: true)
@@ -1369,17 +1485,24 @@ workflow {
         .join(ch_gvcf.map { meta, gvcf, idx -> [meta.id, [gvcf, idx]] }, remainder: true)
         .filter { items -> items[1] != null }
         .map { id, meta, vcf, files, gvcf ->
-            def report_meta = meta + [tools: tools_list, model_type: params.model_type]
+            def report_meta = meta + [tools: tools_list, model_type: params.model_type, run_id: report_run_id]
+            if (!sf_by_sample[id]) report_meta.secondary_findings = false
             gvcf ? [report_meta + [gvcf: gvcf.collect { f -> f.name }], vcf, files + gvcf] : [report_meta, vcf, files]
         }
 
     // QC files for MultiQC (mosdepth summaries)
-    ch_multiqc_files = BAM_ANALYSIS.out.coverage.map { meta, f -> f }
+    ch_multiqc_files = BAM_ANALYSIS.out.coverage
 
     REPORTING(
         ch_report_inputs,
         ch_multiqc_files
     )
+    if (!workflow.stubRun && !workflow.preview) {
+        REPORTING.out.report_bundles.subscribe { meta, report, summary, search, charts ->
+            publish_run(publisher, 'report', report_destinations[meta.id], meta.run_id, summary.parent)
+        }
+    }
+
 
     // ─── Software versions ──────────────────────────────────────────────
     // Every task writes a versions.yml whose first line is the tag of the
@@ -1464,6 +1587,13 @@ workflow {
         .collect { d -> file("${params.outdir}/${d}") }
     def index_skip  = workflow.workDir.toAbsolutePath().normalize().toString() + '/'
     run_info.onComplete {
+        if (standalone_report) {
+            def stamp = java.time.Instant.now().toString()
+            report_destinations.values().each { sample ->
+                publish_run(publisher, 'finish', sample, report_run_id, stamp)
+            }
+        }
+
         try {
             def start_ms = run_info.start.toInstant().toEpochMilli()
             def kept = []

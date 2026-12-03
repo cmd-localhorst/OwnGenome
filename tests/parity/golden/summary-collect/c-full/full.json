@@ -1,7 +1,7 @@
 {
  "schema_version": 2,
  "sample": "S",
- "generated_utc": "2026-11-16 16:16 UTC",
+ "generated_utc": "2026-11-30 23:29 UTC",
  "run": {
   "status_file": false,
   "started_utc": null,
@@ -157,6 +157,15 @@
       "text": "4 (2 region(s), quality 35.25 or more, filter PASS)"
      },
      {
+      "table": "pms2_pms2cl",
+      "genes": "PMS2,PMS2CL",
+      "tag": "SF",
+      "reading": ".",
+      "status": "called",
+      "cn": null,
+      "text": "chr7:5970001-5980000 4 (quality 50, filter PASS); chr7:5980001-5990000 3 (quality 12, filter LowQual)"
+     },
+     {
       "table": "strc",
       "genes": "STRC,STRCP1",
       "tag": "carrier",
@@ -173,15 +182,6 @@
       "status": "not assessed",
       "cn": null,
       "text": "not assessed: no read over the locus"
-     },
-     {
-      "table": "pms2",
-      "genes": "pms2",
-      "tag": ".",
-      "reading": ".",
-      "status": "called",
-      "cn": null,
-      "text": "chr7:5970001-5980000 4 (quality 50, filter PASS); chr7:5980001-5990000 3 (quality 12, filter LowQual)"
      }
     ]
    }
@@ -751,8 +751,8 @@
     "total": 8,
     "deletions": 5,
     "duplications": 3,
-    "significant": 7,
-    "significant_filtered": 4,
+    "significant": 6,
+    "significant_filtered": 3,
     "filtered_chry": 1,
     "dropped": {
      "q0": 1,
@@ -2197,7 +2197,7 @@
       "element": "SVA",
       "condition": "XDP",
       "inheritance": "XL",
-      "status": "not callable",
+      "status": "not assessed",
       "mean_depth": "2",
       "call": "."
      }

@@ -19,6 +19,8 @@
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
+include { jvmXmx } from '../jvm_heap'
+
 process EXOMISER_PREPARE {
     tag "$meta.id"
     label 'process_single'
@@ -109,7 +111,8 @@ process EXOMISER {
     script:
     // Exomiser reads its data folder and versions from these variables (its
     // installation docs); the version is the one <version>_phenotype folder.
-    def xmx = Math.max(1, (task.memory.toGiga() * 3 / 4) as int)
+    // Its heap: what jvm_heap.nf allows in the task's memory.
+    def xmx = jvmXmx(task.memory)
     def asm = params.exomiser_assembly.toUpperCase()
     """
     set -- ${exomiser_data}/*_phenotype
@@ -119,7 +122,7 @@ process EXOMISER {
     fi
     version=\$(basename "\$1" _phenotype)
     mkdir -p results
-    JAVA_OPTS="-Xmx${xmx}g" EXOMISER_DATA_DIRECTORY="\$(readlink -f ${exomiser_data})" \\
+    JAVA_OPTS="${xmx}" EXOMISER_DATA_DIRECTORY="\$(readlink -f ${exomiser_data})" \\
         EXOMISER_${asm}_DATA_VERSION="\$version" EXOMISER_PHENOTYPE_DATA_VERSION="\$version" \\
         exomiser analyse --analysis ${analysis}
     test -f results/${meta.id}_exomiser.variants.tsv

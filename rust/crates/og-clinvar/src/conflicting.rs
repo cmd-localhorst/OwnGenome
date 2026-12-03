@@ -266,6 +266,7 @@ pub fn table(
             return Ok(());
         }
         let body = line.strip_suffix(b"\n").unwrap_or(&line);
+        let body = body.strip_suffix(b"\r").unwrap_or(body);
         if !body.is_empty() && !body.starts_with(b"#") {
             out.write_all(&row(body, floor))?;
             out.write_all(b"\n")?;
@@ -440,5 +441,20 @@ mod tests {
             condition(b"", b"OMIM:1"),
             (b".".to_vec(), b"OMIM:1".to_vec())
         );
+    }
+
+    #[test]
+    fn crlf_vcf_preserves_last_format_field_for_low_confidence() {
+        let vcf = "##fileformat=VCFv4.2\r\n\
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\r\n\
+chr1\t10\t5\tC\tT\t.\tPASS\tGENEINFO=A:1;CLNSIG=Conflicting_classifications_of_pathogenicity;CLNSIGCONF=Pathogenic(1),Benign(1);CLNREVSTAT=criteria_provided,_conflicting_classifications\tGT:GQ:DP\t0/1:40:4\r\n";
+        let mut out = Vec::new();
+        table(Some(vcf.as_bytes()), None, &CallFloor::default(), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let row = text.lines().nth(1).unwrap();
+        let cols: Vec<&str> = row.split('\t').collect();
+        assert_eq!(cols[cols.len() - 3], "4", "DP column: {row}");
+        assert_eq!(cols[cols.len() - 2], "40", "GQ column: {row}");
+        assert_eq!(cols[cols.len() - 1], "yes", "low_confidence column: {row}");
     }
 }

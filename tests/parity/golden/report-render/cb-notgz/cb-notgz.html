@@ -240,11 +240,11 @@
     <p class="caveat">A list to review with a clinician, not a diagnosis. Each gene&#x27;s ACMG SF v3.3 reporting rule (assets/acmg_sf.tsv) is applied: one variant in a dominant gene; two in a recessive gene such as MUTYH, BTD or ATP7B, even when their phase is unknown; HFE only as homozygous p.C282Y. A variant the rule does not report is listed apart with the reason. A rare HIGH-impact record is not a ClinVar classification.</p>
     <div class="tscroll" role="region" aria-label="Secondary-Findings Genes (ACMG SF v3.3)" tabindex="0"><table>
       <tr><th>Gene</th><th>Variant</th><th>Genotype</th><th>Evidence</th><th>Viewer</th></tr>
-<tr><td>MYBPC3</td><td>chr11:47332000 G&gt;A</td><td>het</td><td>splice_donor_variant,intron_variant</td><td><a class="locus" href="http://127.0.0.1:8765/#chr11:47332000" target="_blank" rel="noopener noreferrer">chr11:47332000</a></td></tr>
-<tr><td>MSH2</td><td>chr2:47414000 A&gt;AT</td><td>het</td><td>frameshift_variant; weak call (alt reads 0.07 of the depth on a heterozygote): check the reads; A deletion of the 3&#x27; end of EPCAM silences MSH2 and counts as an MSH2 finding.</td><td><a class="locus" href="http://127.0.0.1:8765/#chr2:47414000" target="_blank" rel="noopener noreferrer">chr2:47414000</a></td></tr>
+<tr><td>MYBPC3</td><td>chr11:47332000 G&gt;A</td><td>unknown</td><td>splice_donor_variant,intron_variant; no GQ, DP or AD to judge the call, not counted as rare; two variants found, phase not determined; confirm with clinical testing</td><td><a class="locus" href="http://127.0.0.1:8765/#chr11:47332000" target="_blank" rel="noopener noreferrer">chr11:47332000</a></td></tr>
+<tr><td>MSH2</td><td>chr2:47414000 A&gt;AT</td><td>unknown</td><td>frameshift_variant; weak call (alt reads 0.07 of the depth on a heterozygote): check the reads; A deletion of the 3&#x27; end of EPCAM silences MSH2 and counts as an MSH2 finding.; two variants found, phase not determined; confirm with clinical testing</td><td><a class="locus" href="http://127.0.0.1:8765/#chr2:47414000" target="_blank" rel="noopener noreferrer">chr2:47414000</a></td></tr>
     </table></div>
-    <p>MUTYH chr1:45332000 G&gt;A het (HIGH impact): not reported, one heterozygous variant; MUTYH is reported with P and LP (2 variants)</p>
-    <p>HFE chr6:26093000 C&gt;T hom (HIGH impact): not reported, HFE is reported only for: HFE p.C282Y homozygotes only</p>
+    <p>MUTYH chr1:45332000 G&gt;A het (HIGH impact): not reported, MUTYH is reported for P and LP (2 variants)</p>
+    <p>HFE chr6:26093000 C&gt;T unknown (HIGH impact): not reported, two variants found, phase not determined; confirm with clinical testing</p>
     <p class="viewer">The Viewer column opens the reads at each row in the genome viewer on this computer (start it first: scripts/owngenome-view.sh &lt;sample&gt;, docs/viewer.md).</p>
   </div>
   </section>

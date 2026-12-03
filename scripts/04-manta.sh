@@ -89,7 +89,7 @@ else
   run_in \
     --cpus "$THREADS" --memory 16g \
     "${MANTA_IMAGE}" \
-    "/genome/${SAMPLE}/manta/runWorkflow.py" -j "$THREADS"
+    "/genome/${SAMPLE}/manta/runWorkflow.py" -j "$THREADS" -g 16
 
   if [ ! -f "$DIPLOID" ] || [ ! -f "${DIPLOID}.tbi" ]; then
     echo "ERROR: Manta finished without ${DIPLOID}(.tbi)." >&2

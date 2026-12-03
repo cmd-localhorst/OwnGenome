@@ -1,6 +1,6 @@
 {
  "$schema": "http://json-schema.org/draft-07/schema#",
- "title": "OwnGenome sample summary (bin/collect_summary.py)",
+ "title": "OwnGenome sample summary (og summary collect)",
  "description": "Both reports are rendered from this file. og dev schema checks a summary against it.",
  "definitions": {
   "section": {
@@ -70,6 +70,15 @@
     "type": "string"
    }
   },
+  "clinical_assessment": {
+   "type": "object",
+   "required": ["version", "outcome", "witness"],
+   "properties": {
+    "version": {"enum": [1, 2, 3, 4]},
+    "outcome": {"enum": ["hom", "trans", "unphased", "unclear"]},
+    "witness": {"type": "array", "items": {"type": "string"}, "maxItems": 2}
+   }
+  },
   "carrier_row": {
    "type": "object",
    "required": [
@@ -136,6 +145,13 @@
     "condition": {
      "type": "string"
     },
+    "dominant": {
+     "enum": [
+      "AD",
+      "SD",
+      "XLD"
+     ]
+    },
     "clinvar_condition": {
      "$ref": "#/definitions/clinvar_condition"
     },
@@ -155,6 +171,12 @@
      "type": "string"
     },
     "hemizygous": {
+     "type": "string"
+    },
+    "clinical_assessment": {
+     "$ref": "#/definitions/clinical_assessment"
+    },
+    "interpretation": {
      "type": "string"
     },
     "pair": {
@@ -1699,6 +1721,12 @@
             "$ref": "#/definitions/carrier_row"
            }
           },
+          "uncertain": {
+           "type": "array",
+           "items": {
+            "$ref": "#/definitions/carrier_row"
+           }
+          },
           "hom_or_hemizygous": {
            "type": "array",
            "items": {
@@ -1731,7 +1759,8 @@
                 "enum": [
                  "biallelic",
                  "possibly biallelic",
-                 "possibly biallelic (low-confidence call)"
+                 "possibly biallelic (low-confidence call)",
+                 "unclear"
                 ]
                }
               }

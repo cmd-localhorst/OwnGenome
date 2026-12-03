@@ -24,6 +24,8 @@ ${GENOME_DIR}/${SAMPLE}/facts/${SAMPLE}_genome_facts.json
 
 The facts file names each VCF by its SHA-256, and OwnHealth keeps a copy that matches. With the VCF, OwnHealth can answer a variant lookup at any position. With the gVCF too, it can also tell "you match the reference here" from "this position was not read". Without them the import still works, but a lookup can only answer the positions the findings cite.
 
+With secondary findings off, import the newly generated facts JSON on its own. It contains the filtered findings and omits the raw VCF links. A VCF you attach separately still permits raw variant lookups. See [Turn off secondary findings](results/secondary-findings.md#turn-off-secondary-findings).
+
 When you run the pipeline again on the same sample, import the new file. It replaces the older one for that sample. OwnHealth refuses a facts file that is already imported for another person.
 
 ## What the file holds

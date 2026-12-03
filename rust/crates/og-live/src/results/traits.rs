@@ -94,7 +94,7 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
             let scores = array(d, "scores")?;
             if !truthy(val(d, "adjusted")) {
                 out.fact("Scores", scores.len().to_string());
-                out.lines.push("Raw scores only: without the ancestry panel no percentile is shown (docs/25-prs.md).".into());
+                out.lines.push(prs::note(d)?);
             } else {
                 let rows = scores
                     .iter()

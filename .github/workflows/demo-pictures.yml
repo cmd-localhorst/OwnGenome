@@ -28,7 +28,6 @@ on:
     branches: [main]
     paths:
       - 'tests/demo/**'
-      - 'tests/og_binary.py'
       # og dev demo-sample, which writes the sample the pictures show
       - 'rust/crates/og-dev/src/demo/**'
       - 'rust/crates/og-live/src/demo.rs'
@@ -105,10 +104,9 @@ jobs:
           rustup toolchain install "$channel" --profile minimal
           rustc --version
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust
-
+      # No rust-cache here: this workflow runs only on pull requests and manual
+      # dispatches and only builds og --release, so caching writes per-branch
+      # entries toward the 10 GB E2E cache budget without speeding up the build.
       - name: Build og
         working-directory: rust
         run: |

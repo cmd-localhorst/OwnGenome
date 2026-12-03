@@ -347,7 +347,7 @@ pub fn variant_phase(rows: &[Row]) -> HashMap<[String; 4], &'static str> {
     let mut seen: HashMap<[String; 4], Vec<&'static str>> = HashMap::new();
     for r in rows {
         for v in [&r.v1, &r.v2] {
-            let key = [r.v1.0.clone(), v.1.to_string(), v.2.clone(), v.3.clone()];
+            let key = [v.0.clone(), v.1.to_string(), v.2.clone(), v.3.clone()];
             seen.entry(key).or_default().push(r.phase);
         }
     }
@@ -673,6 +673,31 @@ mod tests {
         assert_eq!(
             String::from_utf8(warn).unwrap(),
             "WARNING: pair 3 in B names 3 variants, not 2; skipped\n"
+        );
+    }
+
+    #[test]
+    fn variant_phase_keys_second_variant_under_its_own_contig() {
+        let rows = vec![Row {
+            gene: "G".into(),
+            v1: ("chr1".into(), 100, "A".into(), "C".into()),
+            v2: ("chr2".into(), 200, "G".into(), "T".into()),
+            phase: "unknown",
+            counts: None,
+            note: "the two variants are on different contigs".into(),
+        }];
+        let map = variant_phase(&rows);
+        assert_eq!(
+            map.get(&["chr1".into(), "100".into(), "A".into(), "C".into()]),
+            Some(&"unknown")
+        );
+        assert_eq!(
+            map.get(&["chr2".into(), "200".into(), "G".into(), "T".into()]),
+            Some(&"unknown")
+        );
+        assert!(
+            !map.contains_key(&["chr1".into(), "200".into(), "G".into(), "T".into()]),
+            "v2 must not be keyed under v1's contig"
         );
     }
 }

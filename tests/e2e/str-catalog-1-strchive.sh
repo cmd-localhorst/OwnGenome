@@ -31,7 +31,7 @@ mkdir -p "$SETUP"
 CAT="${SETUP}/reference/strchive-${STRCHIVE_VERSION}/catalog.json"
 
 # --- 1. setup ---------------------------------------------------------------------------
-"${REPO}/scripts/setup.sh" --strchive-data "$SETUP" > "${CASE_TMP}/setup.log" 2>&1
+"${REPO}/bin/og" setup install --strchive-data "$SETUP" > "${CASE_TMP}/setup.log" 2>&1
 check_eq "setup.sh --strchive-data exits 0" "$?" 0
 cat "${CASE_TMP}/setup.log"
 check "setup.sh names the catalog it wrote" has "\[OK\] STRchive ${STRCHIVE_VERSION//./\\.} catalog" "$(cat "${CASE_TMP}/setup.log")"

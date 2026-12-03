@@ -251,7 +251,7 @@ pub(crate) mod tests {
 
     #[test]
     fn random_is_cpythons() {
-        // python3 -c 'import random; r = random.Random(1);
+        // CPython reference: import random; r = random.Random(1);
         //   print(r.random(), r.randrange(0, 16569), r.choice((0, 16)))'
         let mut r = PyRandom::new(1);
         assert_eq!(r.random(), 0.134_364_244_112_401_22);

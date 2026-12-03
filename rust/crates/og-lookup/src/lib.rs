@@ -33,6 +33,7 @@ pub mod names {
 pub use query::{Query, parse as parse_query};
 
 use std::io::{self, Write};
+use std::path::Path;
 use vcf::{Region, Span};
 
 /// Why a query or a command stopped: the message after `ERROR: ` and the
@@ -306,6 +307,48 @@ fn position(a: &Args, name: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("argument {name}: invalid int value: {}", repr(v)))
 }
 
+struct LookupSummary {
+    data: Option<summary::Summary>,
+    hide_secondary: bool,
+}
+
+impl LookupSummary {
+    fn load(inp: &Inputs) -> Result<Self, Error> {
+        use og_summary::secondary_findings::{enabled, filtered};
+
+        let mut hide_secondary = false;
+        let summary_dir = inp.summary.as_deref().and_then(|p| Path::new(p).parent());
+        let analysis_dirs = [
+            (inp.gvcf.as_deref(), "vcf"),
+            (inp.annotated.as_deref(), "vep"),
+        ];
+        let run_dirs = analysis_dirs.into_iter().filter_map(|(p, name)| {
+            let dir = Path::new(p?).parent()?;
+            (dir.file_name()?.to_str()? == name).then_some(dir.parent()?)
+        });
+        for dir in summary_dir.into_iter().chain(run_dirs) {
+            hide_secondary |= !enabled(dir).map_err(|e| {
+                Error::other(format!(
+                    "cannot read the secondary-findings preference: {e}"
+                ))
+            })?;
+        }
+        let data = inp.summary.as_deref().map(summary::load);
+        let is_filtered = data
+            .as_ref()
+            .is_some_and(|s| s.as_ref().is_ok_and(filtered));
+        if hide_secondary && data.is_some() && !is_filtered {
+            return Err(Error::other(
+                "secondary findings are off. Generate a filtered summary first.",
+            ));
+        }
+        Ok(Self {
+            data,
+            hide_secondary: hide_secondary || is_filtered,
+        })
+    }
+}
+
 fn run_report(a: &Args, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let (start, end) = match (position(a, "--start"), position(a, "--end")) {
         (Ok(s), Ok(e)) => (s, e),
@@ -327,9 +370,12 @@ fn run_report(a: &Args, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         ref_: a.get("--ref").unwrap_or(".").to_owned(),
         source: a.get("--source").unwrap_or_default().to_owned(),
     };
-    let summary = inp.summary.as_deref().map(summary::load);
+    let summary = match LookupSummary::load(&inp) {
+        Ok(summary) => summary,
+        Err(e) => return fail(err, &e),
+    };
     let query = a.get("--query").unwrap_or_default();
-    match answer(query, &row, &inp, summary.as_ref(), &mut io::sink()) {
+    match answer(query, &row, &inp, &summary, &mut io::sink()) {
         Ok(text) => write_out(out, err, &text, 0),
         Err((text, e)) => {
             let rc = write_out(out, err, &text, 0);
@@ -351,7 +397,7 @@ fn answer(
     query: &str,
     row: &resolve::Row,
     inp: &Inputs,
-    summary: Option<&summary::Summary>,
+    summary: &LookupSummary,
     note: &mut dyn Write,
 ) -> Result<String, (String, Error)> {
     let chrom = query::norm_chrom(&row.chrom);
@@ -372,7 +418,8 @@ fn answer(
         row,
         gvcf: &gvcf,
         ann: ann.as_ref(),
-        summary,
+        summary: summary.data.as_ref(),
+        hide_secondary: summary.hide_secondary,
     };
     let mut text = String::new();
     match report::write(&ask, &mut text) {
@@ -385,14 +432,17 @@ fn answer(
 /// stderr and a blank line. The exit code is the last failing query's.
 fn run_query(a: &Args, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let inp = a.inputs();
-    let summary = inp.summary.as_deref().map(summary::load);
+    let summary = match LookupSummary::load(&inp) {
+        Ok(summary) => summary,
+        Err(e) => return fail(err, &e),
+    };
     let mut rc = 0;
     for (q, res) in a.pos.iter().zip(resolve::resolve_all(&a.pos, &inp)) {
         match res {
             Err(e) => rc = fail(err, &e),
             Ok(rows) => {
                 for row in rows {
-                    let (text, e) = match answer(q, &row, &inp, summary.as_ref(), err) {
+                    let (text, e) = match answer(q, &row, &inp, &summary, err) {
                         Ok(t) => (t, None),
                         Err((t, e)) => (t, Some(e)),
                     };

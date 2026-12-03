@@ -32,7 +32,7 @@ T=$'\t'
 
 YDATA="${GENOME_DIR}/reference/yleaf-${YLEAF_DATA_VERSION}/data"
 YT="${YDATA}/ytree"
-check "Yleaf's tables and the current tree install" "${REPO}/scripts/setup.sh" --yleaf-data "$GENOME_DIR"
+check "Yleaf's tables and the current tree install" "${REPO}/bin/og" setup install --yleaf-data "$GENOME_DIR"
 check "the tree folder has both position tables and the callable mask" \
   test -s "${YT}/positions_ftdna_hg38.txt" -a -s "${YT}/positions_yfull_hg38.txt" \
   -a -s "${YT}/callable_mask_chrY.fasta.gz"

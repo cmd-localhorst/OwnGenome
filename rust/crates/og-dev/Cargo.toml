@@ -15,15 +15,21 @@ pycompat.workspace = true
 og-io.workspace = true
 og-nf.workspace = true
 og-runlog.workspace = true
+og-setup.workspace = true
 og-summary.workspace = true
 og-intervals.workspace = true
 og-browser.workspace = true
 flate2.workspace = true
 indexmap.workspace = true
 png = "0.18"
+sha2 = "0.11"
+serde = { version = "1", default-features = false }
+serde_json = "1"
+rustix.workspace = true
 fancy-regex = "=0.16.2"
 regex-syntax = "=0.8.11"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+url = "2"
 
 [lints]
 workspace = true

@@ -13,12 +13,18 @@
 //! 2. a second run asks for nothing;
 //! 3. a mask that fails its sha256 (one byte added) is downloaded again,
 //!    and nothing else is;
-//! 4. a new tree pin (an older version.txt) downloads the three tree files
-//!    and keeps the mask, with no request for it;
-//! 5. a tree download that fails keeps the checked mask, and no
+//! 4. a new tree pin (an older version.txt) downloads the tree alone and
+//!    keeps the mask and the two position tables, which still match their
+//!    pins, with no request for them;
+//! 5. a position table that fails its sha256 is downloaded again with the
+//!    tree, and the other is kept;
+//! 6. a tree download that fails keeps the checked mask and tables, and no
 //!    version.txt, so no step reads the tree; the next run asks for the
-//!    tree files only;
-//! 6. a missing mask beside current tables is downloaded on its own.
+//!    tree alone;
+//! 7. a missing mask beside current tables is downloaded on its own.
+//!
+//! Setup downloads through `og setup fetch`; the og it runs (`OG`) is this
+//! test binary, re-entered in [`og_child`].
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -46,6 +52,45 @@ src="$SERVE/$(basename "$url")"
 [ -f "$src" ] || exit 22
 if [ -z "$out" ] || [ "$out" = "-" ]; then cat "$src"; else cat "$src" > "$out"; fi
 "#;
+
+const CHILD: &str = "OG_TEST_YMASK_CHILD";
+
+/// In the child process only: `og setup TOOL ARGS` with the arguments in
+/// [`CHILD`] (separated by U+001F); its stdout goes to the file
+/// `OG_TEST_YMASK_OUT`, as the test harness writes its own lines to stdout.
+#[test]
+fn og_child() {
+    let Ok(joined) = std::env::var(CHILD) else {
+        return;
+    };
+    let args: Vec<String> = joined.split('\u{1f}').map(str::to_owned).collect();
+    let (mut out, mut err) = (Vec::new(), std::io::stderr());
+    let code = match args.get(1).map(String::as_str) {
+        Some("install") => og_setup::install::cli(&args[2..], &mut out, &mut err),
+        Some("fetch") => og_setup::fetch::cli(&args[2..], &mut out, &mut err),
+        Some("source") => og_setup::fetch::source_cli(&args[2..], &mut out, &mut err),
+        Some("plan") => og_setup::plan::cli(&args[2..], &mut out, &mut err),
+        _ => 2,
+    };
+    fs::write(std::env::var("OG_TEST_YMASK_OUT").unwrap(), out).unwrap();
+    std::process::exit(i32::from(code));
+}
+
+/// The og setup.sh runs: this test binary in [`og_child`].
+fn og_wrapper(bindir: &Path) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let p = bindir.join("og");
+    fs::write(
+        &p,
+        format!(
+            "#!/usr/bin/env bash\no=$(mktemp); rc=0\n{CHILD}=\"$(IFS=$'\\037'; echo \"$*\")\" OG_TEST_YMASK_OUT=\"$o\" \\\n  '{}' og_child --exact -q --test-threads=1 > /dev/null || rc=$?\ncat \"$o\"; rm -f \"$o\"; exit \"$rc\"\n",
+            exe.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -131,6 +176,7 @@ impl World {
             .env("CURL_LOG", &self.log)
             .env("CURL_FAIL", fail)
             .env("CONTAINER_ENGINE", "true")
+            .env("OG", self.bindir.join("og"))
             .env("FETCH_TRIES", "1")
             .env("FETCH_WAIT", "0")
             .output()
@@ -161,6 +207,12 @@ fn setup_keeps_the_checked_chry_mask() {
         work,
     };
     fs::create_dir_all(w.root.join("scripts/lib")).unwrap();
+    fs::create_dir_all(w.root.join("assets")).unwrap();
+    fs::copy(
+        repo().join("assets/data-sources.tsv"),
+        w.root.join("assets/data-sources.tsv"),
+    )
+    .unwrap();
     fs::create_dir_all(&w.serve).unwrap();
     fs::create_dir_all(&w.bindir).unwrap();
     fs::copy(
@@ -171,6 +223,12 @@ fn setup_keeps_the_checked_chry_mask() {
     fs::copy(
         repo().join("scripts/lib/common.sh"),
         w.root.join("scripts/lib/common.sh"),
+    )
+    .unwrap();
+    // common.sh sources the Java heap rule beside it.
+    fs::copy(
+        repo().join("scripts/lib/jvm-heap.sh"),
+        w.root.join("scripts/lib/jvm-heap.sh"),
     )
     .unwrap();
     let mut env = fs::read_to_string(repo().join("versions.env")).unwrap();
@@ -207,6 +265,7 @@ fn setup_keeps_the_checked_chry_mask() {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, "seeded\n").unwrap();
     }
+    og_wrapper(&w.bindir);
     let curl = w.bindir.join("curl");
     fs::write(&curl, FAKE_CURL).unwrap();
     fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
@@ -243,40 +302,60 @@ fn setup_keeps_the_checked_chry_mask() {
             && fs::read_to_string(&version).unwrap() == version_before,
         "3. a mask that fails its sha256 is downloaded again, and nothing else: {rc} {asked:?} {out}"
     );
+    let ftdna = yt.join("positions_ftdna_hg38.txt");
+    let want_ftdna = sha256(&ftdna);
     fs::write(&version, "tree\tan older pin\n").unwrap();
     let (rc, asked, out) = w.setup("");
     assert!(
         rc == 0
-            && asked == tree3
+            && asked == ["current_tree.json"]
             && sha256(&mask) == want_mask
             && fs::read_to_string(&version).unwrap() == version_before,
-        "4. a new tree pin downloads the tree files and keeps the mask: {rc} {asked:?} {out}"
+        "4. a new tree pin downloads the tree alone and keeps the mask and tables: {rc} {asked:?} {out}"
+    );
+    let mut f = fs::OpenOptions::new().append(true).open(&ftdna).unwrap();
+    f.write_all(b"x").unwrap();
+    drop(f);
+    fs::write(&version, "tree\tan older pin\n").unwrap();
+    let (rc, asked, out) = w.setup("");
+    assert!(
+        rc == 0
+            && asked == ["current_tree.json", "ftdna_positions_hg38.txt"]
+            && sha256(&ftdna) == want_ftdna
+            && fs::read_to_string(&version).unwrap() == version_before,
+        "5. a position table that fails its sha256 is downloaded again with the tree: {rc} {asked:?} {out}"
     );
     fs::write(&version, "tree\tan older pin\n").unwrap();
     let (rc, asked, out) = w.setup("current_tree");
-    let left: Vec<String> = fs::read_dir(&yt)
+    let mut left: Vec<String> = fs::read_dir(&yt)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
+    left.sort();
     assert!(
         rc == 0
             && !asked.contains(&mask_name)
             && sha256(&mask) == want_mask
             && !version.exists()
-            && left == ["callable_mask_chrY.fasta.gz"],
-        "5. a failed tree download keeps the checked mask and leaves no version.txt: \
+            && left
+                == [
+                    "callable_mask_chrY.fasta.gz",
+                    "positions_ftdna_hg38.txt",
+                    "positions_yfull_hg38.txt",
+                ],
+        "6. a failed tree download keeps the checked mask and tables and leaves no version.txt: \
          {rc} {asked:?} {left:?} {out}"
     );
     let (rc, asked, out) = w.setup("");
     assert!(
-        rc == 0 && asked == tree3 && sha256(&mask) == want_mask,
-        "5. the next run asks for the tree files only: {rc} {asked:?} {out}"
+        rc == 0 && asked == ["current_tree.json"] && sha256(&mask) == want_mask,
+        "6. the next run asks for the tree alone: {rc} {asked:?} {out}"
     );
     fs::remove_file(&mask).unwrap();
     let (rc, asked, out) = w.setup("");
     assert!(
         rc == 0 && asked == [mask_name.as_str()] && sha256(&mask) == want_mask,
-        "6. a missing mask beside current tables is downloaded on its own: {rc} {asked:?} {out}"
+        "7. a missing mask beside current tables is downloaded on its own: {rc} {asked:?} {out}"
     );
     fs::remove_dir_all(&w.work).unwrap();
 }

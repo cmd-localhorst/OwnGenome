@@ -147,7 +147,7 @@ impl GeneticMap {
             }
             let bp = parse_int(c[3]).ok().and_then(|v| i64::try_from(v).ok());
             match (bp, parse_float(c[2])) {
-                (Some(bp), Ok(cm)) => rows.push((bp, cm)),
+                (Some(bp), Ok(cm)) if cm.is_finite() => rows.push((bp, cm)),
                 _ => {
                     return Err(Die::one(format!(
                         "{path} line {n}: cM and bp must be numbers"
@@ -166,10 +166,7 @@ impl GeneticMap {
             )));
         }
         // Python sorts the (bp, cM) tuples: by bp, then cM.
-        rows.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-        });
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         let (bp, cm) = rows.into_iter().unzip();
         Ok(GeneticMap { bp, cm })
     }

@@ -20,7 +20,7 @@ downloaded 2026-11-10). GENCODE's data is free to use with no restriction.
 ## How it was cut
 
 1. The two full files, written the way `scripts/lib/common.sh`
-   (`_install_gencode`, `_gtf_exons`) writes them:
+   (`og setup install`) writes them:
 
    ```bash
    gzip -cd gencode.v50.basic.annotation.gtf.gz | awk -F'\t' '$3 == "gene"' > gencode.v50.basic.genes.gtf

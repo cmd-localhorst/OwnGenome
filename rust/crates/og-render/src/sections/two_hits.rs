@@ -5,22 +5,18 @@
 use crate::model::Malformed;
 use crate::sections::clinvar::D;
 
-/// `str.capitalize()`: the first character upper case, the rest lower.
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(first) => {
-            pycompat::text::upper(&first.to_string()) + &pycompat::text::lower(c.as_str())
-        }
-        None => String::new(),
-    }
-}
-
 /// `"; ".join(items)` of a list of strings.
 fn joined(v: &D<'_>) -> Result<String, Malformed> {
     let items = v.items()?;
     let parts: Vec<&str> = items.iter().map(D::string).collect::<Result<_, _>>()?;
     Ok(parts.join("; "))
+}
+
+/// Source and file diagnostics saved alongside a provisional assessment.
+pub fn evidence_notes(row: &D<'_>) -> Result<String, Malformed> {
+    row.opt("evidence_notes")?
+        .as_ref()
+        .map_or_else(|| Ok(String::new()), joined)
 }
 
 /// The lines, none for a summary written before the rule.
@@ -31,19 +27,18 @@ pub fn lines(t: Option<&D<'_>>) -> Result<Vec<String>, Malformed> {
     let mut out = Vec::new();
     let genes = t.at("genes")?;
     for x in genes.items()? {
-        let allele = match x.opt("allele")? {
-            Some(a) => format!(" ({})", a.text()?),
-            None => String::new(),
+        let (meaning, _) = og_summary::collect::phase::interpretation(x.v)
+            .unwrap_or((og_summary::collect::phase::UNPHASED, Vec::new()));
+        // A structural variant is outside the 1.0 allowlist, including in caches.
+        let meaning = if meaning == og_summary::collect::phase::UNCLEAR {
+            meaning
+        } else {
+            og_summary::collect::phase::UNPHASED
         };
         out.push(format!(
-            "{}: {} ({}; AR), both copies may be hit: {} and {} {}{allele}; {}",
-            capitalize(x.at("verdict")?.string()?),
+            "{} ({}); {meaning}",
             x.s("gene")?,
-            x.s("condition")?,
-            x.s("deletion")?,
-            x.s("variant")?,
-            x.s("genotype")?,
-            x.s("why")?
+            x.s("condition")?
         ));
     }
     let found = if genes.truthy() {
@@ -63,9 +58,9 @@ pub fn lines(t: Option<&D<'_>>) -> Result<Vec<String>, Malformed> {
     } else {
         String::new()
     };
+    let title = "Deletion and sequence findings across callers";
     out.push(format!(
-        "Two hits across callers (a deletion plus a variant on the other copy): {found}deletions read from \
-         {read}{not_read}"
+        "{title}: {found}deletions read from {read}{not_read}"
     ));
     Ok(out)
 }

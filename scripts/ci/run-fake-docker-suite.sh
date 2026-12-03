@@ -9,12 +9,15 @@
 # Each case runs under `env -i` in its own temp directory (see
 # scripts/ci/fake-docker/lib.sh for what it receives). A case fails when it
 # exits non-zero, runs longer than CASE_TIMEOUT seconds (default 300), or when
-# the fake docker logged an empty image name, a missing image or an unknown
-# docker option. Adding a case is adding a file; this runner never changes.
-# --self-test runs five planted cases and checks the runner fails the four
+# the fake docker logged an empty image name, a missing image, an unknown
+# docker option or a JVM launch with no heap within scripts/lib/jvm-heap.sh's
+# rule. Adding a case is adding a file; this runner never changes.
+# --self-test runs eleven planted cases and checks the runner fails the nine
 # that must fail (a non-zero exit, a quoted empty image, an unquoted empty
-# image variable and an unknown --name=value option, each docker error
-# swallowed) and passes the clean one.
+# image variable, an unknown --name=value option, and a JVM launch with no
+# heap, a heap over the rule, no --memory or too small a cap, each docker
+# error swallowed, and a JVM launch with no heap in a log the case emptied)
+# and passes the two clean ones.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -31,6 +34,26 @@ if [ "${1:-}" = "--self-test" ]; then
   # shellcheck disable=SC2016  # the dollar signs are the test input
   printf '%s\n' '#!/usr/bin/env bash' 'IMG=""' 'docker run --rm $IMG tool --flag || true' > "${tmp}/planted-unquoted-empty.sh"
   printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm --imaginary=1 example/tool:1.0 true || true' > "${tmp}/planted-unknown-eq-option.sh"
+  # JVM launches: a heap within scripts/lib/jvm-heap.sh's rule passes (in an
+  # argument, an -e value, a nested bash body, GRIDSS's --jvmheap or below the
+  # rule); no heap, a heap over the rule, no --memory and a cap under the
+  # minimum each fail.
+  # shellcheck disable=SC2016  # the dollar signs are the test input
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'docker run --rm --memory 8g example/picard:1.0 java -Xmx5888m -XX:+ExitOnOutOfMemoryError -jar picard.jar' \
+    'docker run --rm --memory 2g -e "_JAVA_OPTIONS=-Xmx1280m -XX:+ExitOnOutOfMemoryError" example/haplogrep3:1.0 haplogrep3 classify' \
+    'docker run --rm --memory 8g example/beagle:1.0 bash -c "beagle \$1 -XX:+ExitOnOutOfMemoryError gt=x" _ -Xmx4g' \
+    'docker run --rm --memory 32g -e "JAVA_TOOL_OPTIONS=-Xmx24320m -XX:+ExitOnOutOfMemoryError" example/gridss:1.0 gridss --jvmheap 24320m -r x' \
+    'docker run --rm --memory=4g --entrypoint=/usr/local/bin/exomiser -e "JAVA_OPTS=-Xmx2816m -XX:+ExitOnOutOfMemoryError" example/exomiser:1.0 analyse' \
+    'docker run --rm --memory 8g -e RTG_MEM=5888m -e "JAVA_TOOL_OPTIONS=-Xmx5888m -XX:+ExitOnOutOfMemoryError" example/happy:1.0 /opt/hap.py/bin/hap.py --engine=vcfeval' \
+    'docker run --rm --memory 4g example/bcftools:1.0 bcftools view x' > "${tmp}/planted-jvm-ok.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm --memory 4g example/gatk:1.0 gatk Mutect2 -R x' > "${tmp}/planted-jvm-no-heap.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm --memory 4g -e JAVA_TOOL_OPTIONS=-Xmx2816m example/gatk:1.0 gatk Mutect2 -R x' > "${tmp}/planted-jvm-no-oom-exit.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm --memory 2g example/haplogrep3:1.0 bash -c "java -Xmx10G -jar h.jar" -Xmx1280m' > "${tmp}/planted-jvm-over.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm example/pharmcat:1.0 java -Xmx1g -jar pharmcat.jar' > "${tmp}/planted-jvm-no-memory.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm --memory 512m example/beagle:1.0 beagle -Xmx256m gt=x' > "${tmp}/planted-jvm-small.sh"
+  # shellcheck disable=SC2016  # the dollar signs are the test input
+  printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm --memory 8g example/gatk:1.0 gatk Mutect2 -R x' ': > "$FAKE_DOCKER_LOG"' > "${tmp}/planted-jvm-emptied.sh"
   rc=0
   out=$(FAKE_DOCKER_CASE_DIR="$tmp" GITHUB_ACTIONS='' "$0" 2>&1) || rc=$?
   ok=true
@@ -38,11 +61,17 @@ if [ "${1:-}" = "--self-test" ]; then
   for want in 'PASS planted-clean' 'FAIL planted-empty-image' 'bad docker call: EMPTY_IMAGE run' \
               'FAIL planted-exit' 'FAIL planted-unquoted-empty' 'bad docker call: NO_IMAGE run untagged=tool' \
               'FAIL planted-unknown-eq-option' 'bad docker call: UNKNOWN_OPTION run --imaginary=1' \
-              '1 passed, 4 failed'; do
+              'PASS planted-jvm-ok' 'FAIL planted-jvm-no-heap' 'bad docker call: JVM_HEAP no -Xmx for --memory 4g image=example/gatk:1.0' \
+              'FAIL planted-jvm-over' 'bad docker call: JVM_HEAP heap 10G over the 1280 MiB rule for --memory 2g image=example/haplogrep3:1.0' \
+              'FAIL planted-jvm-no-memory' 'bad docker call: JVM_HEAP no --memory image=example/pharmcat:1.0' \
+              'FAIL planted-jvm-small' 'bad docker call: JVM_HEAP --memory 512m: ERROR: a 512 MiB container is too small for a Java tool' \
+              'FAIL planted-jvm-no-oom-exit' 'bad docker call: JVM_HEAP no -XX:+ExitOnOutOfMemoryError for --memory 4g image=example/gatk:1.0' \
+              'FAIL planted-jvm-emptied' 'bad docker call: JVM_HEAP no -Xmx for --memory 8g image=example/gatk:1.0' \
+              '2 passed, 10 failed'; do
     grep -qF "$want" <<<"$out" || { echo "self-test: missing '${want}'"; ok=false; }
   done
   if $ok; then
-    echo "self-test: a swallowed empty image (quoted or not), an unknown --name=value option and a failing case are reported, a clean case passes: PASS"
+    echo "self-test: a swallowed empty image (quoted or not), an unknown --name=value option, a failing case and a JVM launch with no heap, a heap over the rule, no --memory, too small a cap or in an emptied log are reported; a clean case and JVM launches within the rule pass: PASS"
     exit 0
   fi
   printf '%s\n' "$out"
@@ -91,7 +120,9 @@ for c in "${cases[@]}"; do
     REPO_ROOT="$ROOT" CASE_WORK="$work" FAKE_DOCKER_LOG="${work}/docker.log" \
     "${timeout_cmd[@]}" bash "$c" > "${work}/case.out" 2>&1 || rc=$?
 
-  bad_calls=$(grep -E '^(EMPTY_IMAGE|NO_IMAGE|UNKNOWN_OPTION)' "${work}/docker.log" || true)
+  # docker.log.jvm keeps the JVM_HEAP lines of a log the case emptied.
+  bad_calls=$(cat "${work}/docker.log" "${work}/docker.log.jvm" 2>/dev/null \
+    | grep -E '^(EMPTY_IMAGE|NO_IMAGE|UNKNOWN_OPTION|JVM_HEAP)' | awk '!seen[$0]++' || true)
 
   group "${name} (exit ${rc})"
   cat "${work}/case.out"

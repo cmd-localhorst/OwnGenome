@@ -89,13 +89,19 @@ run_lines() { grep "^run image=[^ ]*$1" "$FAKE_DOCKER_LOG" || true; }
 run_expect 1 noinstall "${SCRIPTS}/21-cyrius.sh" sample1
 output_has noinstall "Cyrius ${CYRIUS_VERSION} is not installed"
 output_has noinstall 'scripts/setup.sh --cyrius '
-[ -z "$(run_lines python)" ] || fail "step 21 started a container before Cyrius was installed"
+cyrius_image=python
+if [ -n "$(run_lines "$cyrius_image")" ]
+then
+  fail "step 21 started a container before Cyrius was installed"
+fi
 
 : > "$FAKE_DOCKER_LOG"
 run_expect 0 install "${SCRIPTS}/setup.sh" --cyrius "$G"
 output_has install 'PolyForm Strict'
-INSTALL=$(run_lines python)
-[ "$(grep -c . <<<"$INSTALL")" -eq 1 ] || fail "setup.sh --cyrius ran $(grep -c . <<<"$INSTALL") python containers, expected 1"
+INSTALL=$(run_lines "$cyrius_image")
+if [ "$(grep -c . <<<"$INSTALL")" -ne 1 ]; then
+  fail "setup.sh --cyrius ran $(grep -c . <<<"$INSTALL") containers for the interpreter image, expected 1"
+fi
 grep -qE -- '--require-hashes --no-deps --only-binary :all: --target /genome/tools/cyrius-[0-9.]+\.part -r /lock\.txt' <<<"$INSTALL" \
   || fail "the install is not hash-locked from the lock file: ${INSTALL}"
 grep -qE -- "-v ${REPO_ROOT}/scripts/cyrius-constraints\.txt:/lock\.txt:ro" <<<"$INSTALL" \
@@ -112,8 +118,14 @@ RUNS=$(grep '^run image=' "$FAKE_DOCKER_LOG")
 [ "$(grep -c . <<<"$RUNS")" -ge 4 ] || fail "step 21 ran fewer containers than the depth check and Cyrius need: ${RUNS}"
 if grep -v -- '--network none' <<<"$RUNS"; then fail "a container of step 21 had network"; fi
 grep -q 'mosdepth' <<<"$RUNS" || fail "step 21 ran no depth check before Cyrius"
-grep -q -- 'python3 -m cyrius' <<<"$RUNS" || fail "step 21 did not run Cyrius from the install"
-if grep -q 'pip install' <<<"$RUNS"; then fail "step 21 still installs with pip"; fi
+if ! grep -q -- 'python3 -m cyrius' <<<"$RUNS"
+then
+  fail "step 21 did not run Cyrius from the install"
+fi
+if grep -q 'pip install' <<<"$RUNS"
+then
+  fail "grep found that step 21 still installs with pip"
+fi
 og_runs() {  # og_runs STEP OUTDIR: the depth check runs og from OUTDIR, never the Python
   local verb
   for verb in bed check; do

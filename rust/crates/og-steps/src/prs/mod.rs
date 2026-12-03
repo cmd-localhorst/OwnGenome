@@ -56,8 +56,7 @@ pub const EVALS_FILE: &str = "score_evaluations.tsv";
 const USAGE: &str = "usage: og prs format --scores DIR [--ids A,B] [--labels TSV] --out DIR --alleles F\n                     [--keep-x] [--keep-ambiguous --reference FASTA] [--academic]\n";
 
 /// Why a score was left out without `--academic`.
-pub const ACADEMIC_REASON: &str =
-    "academic-only licence (setup.sh --prs-academic, then PRS_ACADEMIC=true, to include)";
+pub const ACADEMIC_REASON: &str = "academic-only licence (setup.sh --prs-academic, then PRS_ACADEMIC=true, or --pgs_academic true in Nextflow, to include)";
 
 // Keep the shipped restrictions when the standalone CLI has no licence
 // labels. The formatter tests compare this behaviour to assets/pgs_scores.tsv.
@@ -341,7 +340,10 @@ pub fn run(a: &Args, out: &mut impl Write) -> Result<(), String> {
 
     let write = |name: &str, body: String| -> Result<(), String> {
         let p = a.out.join(name);
-        fs::write(&p, body).map_err(|e| format!("{}: {e}", p.display()))
+        let fail = |e: io::Error| format!("{}: {e}", p.display());
+        let mut f = AtomicFile::create(&p).map_err(fail)?;
+        f.write_all(body.as_bytes()).map_err(fail)?;
+        f.commit().map_err(fail)
     };
     let chrx = if a.keep_x { "scored" } else { "left out" };
     let mut text = String::from("pgs_id\tchrx_rows\tchrx\n");
@@ -554,5 +556,35 @@ mod tests {
             Some("unrecognized arguments: --keep-x=1")
         );
         assert!(e(&["--scores=a", "--out", "b", "--alleles", "c"]).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn summary_tsvs_replace_symlinks_atomically() {
+        let d = Dir::new("atomic_tsv");
+        fs::create_dir_all(d.0.join("in")).unwrap();
+        fs::create_dir_all(d.0.join("pgs")).unwrap();
+        gz(
+            &d.0.join("in/PGS1_hmPOS_GRCh38.txt.gz"),
+            "#pgs_id=PGS1\n#HmPOS_build=GRCh38\nhm_chr\thm_pos\teffect_allele\tother_allele\teffect_weight\n1\t10\tA\tG\t0.5\n",
+        );
+        let victim = d.0.join("victim.txt");
+        fs::write(&victim, "keep").unwrap();
+        for name in [CHRX_FILE, SCORE_NOTES_FILE, EVALS_FILE] {
+            std::os::unix::fs::symlink(&victim, d.0.join("pgs").join(name)).unwrap();
+        }
+        let a = args(&d.0, &[]);
+        let mut out = Vec::new();
+        run(&a, &mut out).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        for name in [CHRX_FILE, SCORE_NOTES_FILE, EVALS_FILE] {
+            assert!(
+                !fs::symlink_metadata(d.0.join("pgs").join(name))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "{name} remained a symlink"
+            );
+        }
     }
 }

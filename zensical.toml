@@ -1,9 +1,9 @@
 # The docs site, built with Zensical and published at the site_url below.
-# Build: `python -m zensical build --clean --strict`, then
-# `python -I .github/scripts/site-check.py site` (the Docs workflow runs both).
-# The strict build fails on a broken link or anchor. site-check.py fails on what
-# the build does not check: a page in no nav entry, a nav entry for a missing
-# file, a missing image, a link rooted at /. exclude_docs lists what under docs/
+# Build: `python -m zensical build --clean --strict` inside PYTHON_IMAGE, then
+# `og dev site-check site` (the Docs workflow runs both).
+# The strict build fails on a broken link or anchor. og dev site-check fails on
+# what the build does not check: a page in no nav entry, a nav entry for a
+# missing file, a missing image, a link rooted at /. exclude_docs lists what under docs/
 # is not a page; the nav title of each page equals its H1.
 
 [project]
@@ -15,20 +15,18 @@ repo_name = "GeiserX/OwnGenome"
 edit_uri = "edit/main/docs/"
 strict = true
 extra_css = ["stylesheets/theme.css"]
-# releases/ keeps release notes off the site until their release is tagged; the
-# cut moves the page from exclude_docs into the nav.
 exclude_docs = """
 [A-Z]*.md
 design/
 research/
 notes/
-releases/
 requirements-docs.txt
 """
 nav = [
   { Home = "index.md" },
   { "Get started" = [
       { "Getting started" = "getting-started.md" },
+      { "Upgrading" = "https://github.com/GeiserX/OwnGenome/blob/main/UPGRADING.md" },
       { "Hardware and Storage Requirements" = "hardware-requirements.md" },
       { "Why run locally?" = "why-local.md" },
       { "Vendor Compatibility Guide" = "vendor-guide.md" },
@@ -115,6 +113,7 @@ nav = [
           { "Where a Run Stands" = "run-state.md" },
           { "Run Alerts" = "alerts.md" },
           { "Look Up a Variant, an rsID or a Gene" = "lookup.md" },
+          { "Use Your Results from an AI Client" = "mcp.md" },
           { "Bring Your Results into OwnHealth" = "ownhealth.md" },
           { "Step 28: MultiQC Aggregated QC Report" = "28-multiqc.md" },
           { "Step 33: Sample Identity and Contamination" = "33-sample-qc.md" },

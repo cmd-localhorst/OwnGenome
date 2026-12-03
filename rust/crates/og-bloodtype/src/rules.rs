@@ -1177,7 +1177,10 @@ fn system_rhd(sites: &Genotyped, rhd: &RhdDepth, row: &Locus) -> Result<Row, Err
             ),
         ));
     }
-    let margin = (copies - 0.5).abs().min((copies - 1.5).abs());
+    let margin = cuts
+        .iter()
+        .map(|c| (copies - c).abs())
+        .fold(f64::INFINITY, f64::min);
     let mut conf = if !used.is_empty() {
         level_of(&used)
     } else if call == 0 {
@@ -1426,5 +1429,45 @@ mod tests {
     #[test]
     fn join_skips_empty_parts() {
         assert_eq!(join_parts(["", "a", "", "b"]), "a; b");
+    }
+
+    #[test]
+    fn rhd_confidence_margin_uses_catalog_cutpoints() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let cat = crate::catalog(Some(root.join("bin/cn_loci.tsv").to_str().unwrap())).unwrap();
+        let mut rhd = cat.loci["RHD"].clone();
+        rhd.call = CallRule::Cut(vec![0.8, 1.8]);
+        let markers = crate::markers::read_markers(
+            root.join("assets/bloodtype_markers.tsv").to_str().unwrap(),
+        )
+        .unwrap();
+        let mut sites = Genotyped::new();
+        for id in ["RHD_PSI_DUP", "RHD_PSI_609"] {
+            let row = markers[id].clone();
+            sites.insert(
+                id.to_owned(),
+                Site {
+                    row,
+                    status: crate::genotypes::Status::Absent,
+                    n: None,
+                    depth: None,
+                    note: String::new(),
+                    weak: String::new(),
+                    phase: None,
+                },
+            );
+        }
+        let depth = RhdDepth::Copies {
+            copies: 0.85,
+            flank: 30.0,
+            exons: vec![],
+        };
+        let row = system_rhd(&sites, &depth, &rhd).unwrap();
+        assert_eq!(row.confidence, "low", "0.85 is within 0.2 of cutpoint 0.8");
+        assert!(
+            row.note.contains("near a copy-number boundary"),
+            "{}",
+            row.note
+        );
     }
 }

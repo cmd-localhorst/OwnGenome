@@ -51,7 +51,7 @@ printf 'chr20\t0\t%s\n' "$(awk '$1 == "chr20" {print $2}' "$REF_FAI")" > "${CASE
 echo "+ ANCESTRY_FINE_DIR=${PANEL#"${G}"/} ANCESTRY_FINE_REGIONS=chr20 scripts/setup.sh --ancestry-fine-panel"
 T0=$(date +%s)
 ANCESTRY_FINE_DIR="$PANEL" ANCESTRY_FINE_REGIONS="${CASE_TMP}/chr20.bed" \
-  "${REPO}/scripts/setup.sh" --ancestry-fine-panel "$G" > "${CASE_TMP}/setup.log" 2>&1
+  "${REPO}/bin/og" setup install --ancestry-fine-panel "$G" > "${CASE_TMP}/setup.log" 2>&1
 check_eq "setup.sh --ancestry-fine-panel (chr20) exits 0" "$?" 0
 tail -n 5 "${CASE_TMP}/setup.log"
 echo "ibd-segments: chr20 panel install $(( $(date +%s) - T0 )) s" >> "$E2E_NOTES"
@@ -62,7 +62,7 @@ check_ge "panel SNVs on chr20" "$(wc -l < "${PANEL}/panel/sites.tsv" | tr -d ' '
 for s in HG002 HG003 HG004 HG005; do
   bed=${TRUTH[$s]}.bed
   [ "$s" = HG005 ] || bed=${TRUTH[$s]}_noinconsistent.bed
-  curl -fsSL --retry 5 "$bed" | awk '$1 == "chr20"' > "${CASE_TMP}/${s}.bed"
+  curl -fsSL --retry 5 --retry-delay 10 --connect-timeout 30 "$bed" | awk '$1 == "chr20"' > "${CASE_TMP}/${s}.bed"
   check_ge "${s}: confident regions on chr20" "$(wc -l < "${CASE_TMP}/${s}.bed" | tr -d ' ')" 1000
   docker run --rm -u "$(id -u):$(id -g)" -v "${CASE_TMP}:/w" -w /w "$BCFTOOLS_HTTPS_IMAGE" \
     bcftools view -H -r chr20 -v snps -m2 -M2 "${TRUTH[$s]}.vcf.gz" > "${CASE_TMP}/${s}.vcf" 2> "${CASE_TMP}/${s}.log"
@@ -94,6 +94,8 @@ check_ge "the planted trio's joint call: panel SNVs on chr20" "$(vcf_count ibd_s
 # --- 3. Step 38, shared segments only -------------------------------------------------------
 export FAMILY_IBD_ONLY=true ANCESTRY_FINE_DIR="$PANEL" THREADS=4
 T0=$(date +%s)
+# The sliced gVCFs fit in the same 8 GiB used by the family joint-call fixture.
+export GLNEXUS_MEM=8
 run_step 38-family.sh ibd_trio "${G}/ibd_trio/pedigree.tsv"
 check_step_exit 38-family.sh
 echo "ibd-segments: step 38 shared segments on chr20 of the trio $(( $(date +%s) - T0 )) s" >> "$E2E_NOTES"

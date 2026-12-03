@@ -81,14 +81,14 @@ export GENOME_DIR=/path/to/your/data
 | `THREADS` | 4 | CPU threads for Mutect2 |
 | `INTERVALS` | `chip` | `chip`: the CHIP driver genes in `assets/chip_genes_grch38.bed` (minutes). `genome`: the whole genome (hours; an estimate of 2-6, not measured here). Anything else is passed to Mutect2 as it is: a region such as `chr22` or `chr17:7500000-7700000`, or a BED under `/genome` |
 | `ALIGN_DIR` | `aligned` | Use `aligned_bwamem2` for BWA-MEM2 alignments |
-| `SCATTER_JOBS` | THREADS/2 | With `INTERVALS=genome`: units Mutect2 runs at once (2 CPUs, 8 GB each) |
+| `SCATTER_JOBS` | THREADS/2 | With `INTERVALS=genome`: units Mutect2 runs at once (2 CPUs, 8 GiB each). Fewer run when their 8 GiB caps do not fit the container engine's memory. If the engine reports less than 8 GiB, the script stops before launching any worker with `ERROR: <engine> reports <bytes> bytes. A scatter worker needs 8 GiB (8589934592 bytes).` |
 | `SCATTER` | `true` | `false` calls the whole genome in one Mutect2 process |
 
 ### What the script runs
 
 1. Mutect2 in tumor-only mode on the intervals, with `--f1r2-tar-gz` (read orientation counts), the gnomAD germline resource and the Panel of Normals when present.
 2. LearnReadOrientationModel, which turns the orientation counts into priors (`--ob-priors`) for FilterMutectCalls.
-3. GetPileupSummaries and CalculateContamination, when the common-sites VCF is present, limited to the same intervals.
+3. GetPileupSummaries and CalculateContamination estimate contamination from common sites across the BAM when the common-sites VCF is present.
 4. FilterMutectCalls with all of the above.
 
 ### The whole genome
@@ -176,10 +176,10 @@ Estimates, not measured here; the end test does not run step 29.
 
 | Scope | Approximate Time | Memory |
 |---|---|---|
-| CHIP genes (default) | minutes | 8 GB |
-| Full genome (`INTERVALS=genome`) | 2-6 hours | 8 GB |
-| Single chromosome (`INTERVALS=chr22`) | 15-30 minutes | 8 GB |
-| Targeted region (e.g., TP53 locus) | <5 minutes | 8 GB |
+| CHIP genes (default) | minutes | 8 GiB |
+| Full genome (`INTERVALS=genome`) | 2-6 hours | 8 GiB |
+| Single chromosome (`INTERVALS=chr22`) | 15-30 minutes | 8 GiB |
+| Targeted region (e.g., TP53 locus) | <5 minutes | 8 GiB |
 
 ## Tumor-Only vs. Tumor-Normal: Why It Matters
 

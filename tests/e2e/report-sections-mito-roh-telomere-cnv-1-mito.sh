@@ -24,21 +24,21 @@ check "the step wrote the annotation table" test -s "$T"
 head -n 3 "$T"
 check "without the gnomAD file the table says it is not annotated" has $'^# gnomad\tnot annotated' "$(head -n 3 "$T")"
 check_eq "alleles with a gnomAD value without the file" "$(filled 11)" 0
-run_step validate-setup.sh "$SAMPLE"
+run_setup_check "$SAMPLE"
 check "validate-setup.sh warns without the gnomAD file ($(validate_line))" has '\[WARN\].*not found at' "$(validate_line)"
 
 # --- 2. another file under its name ---------------------------------------------
 mkdir -p "$(dirname "$G")"
 printf 'not the pinned file\n' > "$G"
-run_step validate-setup.sh "$SAMPLE"
+run_setup_check "$SAMPLE"
 check "validate-setup.sh fails on a file that is not the pinned one ($(validate_line))" has '\[FAIL\].*sha256 differs' "$(validate_line)"
 
 # --- 3. the pinned file ---------------------------------------------------------
 rm -f "$G"
-curl -fsSL --retry 3 -o "${G}.part" "$GNOMAD_MITO_URL"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${G}.part" "$GNOMAD_MITO_URL"
 check_eq "the download has the pinned sha256" "$(sha256sum "${G}.part" 2>/dev/null | awk '{print $1}')" "$GNOMAD_MITO_SHA256"
 mv -f "${G}.part" "$G"
-run_step validate-setup.sh "$SAMPLE"
+run_setup_check "$SAMPLE"
 check "validate-setup.sh passes the pinned file ($(validate_line))" has '\[OK\].*present' "$(validate_line)"
 
 run_step 20-mtoolbox.sh "$SAMPLE"

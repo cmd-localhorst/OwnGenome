@@ -157,6 +157,15 @@
       "text": "4 (2 region(s), quality 35.25 or more, filter PASS)"
      },
      {
+      "table": "pms2_pms2cl",
+      "genes": "PMS2,PMS2CL",
+      "tag": "SF",
+      "reading": ".",
+      "status": "not resolved",
+      "cn": null,
+      "text": "chr7:5970001-5980000 4 (quality -inf, filter PASS); chr7:5980001-5990000 3 (quality -inf, filter LowQual): no region with a whole copy number, filter PASS and quality 20 or more"
+     },
+     {
       "table": "strc",
       "genes": "STRC,STRCP1",
       "tag": "carrier",
@@ -173,15 +182,6 @@
       "status": "not assessed",
       "cn": null,
       "text": "not assessed: no read over the locus"
-     },
-     {
-      "table": "pms2",
-      "genes": "pms2",
-      "tag": ".",
-      "reading": ".",
-      "status": "not resolved",
-      "cn": null,
-      "text": "chr7:5970001-5980000 4 (quality -inf, filter PASS); chr7:5980001-5990000 3 (quality -inf, filter LowQual): no region with a whole copy number, filter PASS and quality 20 or more"
      }
     ]
    }
@@ -1950,7 +1950,7 @@
       "element": "SVA",
       "condition": "XDP",
       "inheritance": "XL",
-      "status": "not callable",
+      "status": "not assessed",
       "mean_depth": "2",
       "call": "."
      }

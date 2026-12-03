@@ -33,7 +33,7 @@ validate() {
   local name=$1
   shift
   echo "+ $* scripts/validate-setup.sh ${SAMPLE}"
-  env "$@" "${REPO}/scripts/validate-setup.sh" "$SAMPLE" > "${CASE_TMP}/${name}.log" 2>&1
+  env "$@" "${REPO}/bin/og" setup check "$SAMPLE" > "${CASE_TMP}/${name}.log" 2>&1
   echo "+ exit $?"
   grep -E 'ALT|BAM|Reference|reference' "${CASE_TMP}/${name}.log"
 }

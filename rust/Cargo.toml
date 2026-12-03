@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/pycompat", "crates/og-io", "crates/og-vcf", "crates/og-bam", "crates/og-map", "crates/og-tsv", "crates/og-intervals", "crates/og-dev", "crates/og-qc", "crates/og-clinvar", "crates/og-pgx", "crates/og-filters", "crates/og-nf", "crates/og-runlog", "crates/og-steps", "crates/og-setup", "crates/og-chip", "crates/og-cn", "crates/og-bloodtype", "crates/og-ancestry", "crates/og-pedigree", "crates/og-reports", "crates/og-summary", "crates/og-lookup", "crates/og-fresh", "crates/og-recheck", "crates/og-render", "crates/og-live", "crates/og-couple", "crates/og-admix", "crates/og-facts", "crates/og-browser", "og"]
+members = ["crates/pycompat", "crates/og-io", "crates/og-vcf", "crates/og-bam", "crates/og-map", "crates/og-tsv", "crates/og-intervals", "crates/og-dev", "crates/og-qc", "crates/og-clinvar", "crates/og-pgx", "crates/og-filters", "crates/og-nf", "crates/og-runlog", "crates/og-steps", "crates/og-setup", "crates/og-chip", "crates/og-cn", "crates/og-bloodtype", "crates/og-ancestry", "crates/og-pedigree", "crates/og-reports", "crates/og-summary", "crates/og-lookup", "crates/og-fresh", "crates/og-recheck", "crates/og-render", "crates/og-live", "crates/og-couple", "crates/og-admix", "crates/og-facts", "crates/og-browser", "crates/og-mcp", "og"]
 
 [workspace.package]
 version = "0.1.0"
@@ -41,6 +41,7 @@ og-couple = { path = "crates/og-couple" }
 og-admix = { path = "crates/og-admix" }
 og-facts = { path = "crates/og-facts" }
 og-browser = { path = "crates/og-browser" }
+og-mcp = { path = "crates/og-mcp" }
 indexmap = "2"
 flate2 = "1"
 memchr = "2"
@@ -54,6 +55,9 @@ shlex = "1"
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # statvfs(2) without unsafe code.
 rustix = { version = "1", default-features = false, features = ["std", "fs", "system"] }
+# The installers remove their locks on Ctrl-C, a kill or a closed terminal
+# (og-setup lock.rs); its iterator needs no unsafe code here.
+signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
 # Pure Rust deflate for BGZF (no C to cross-compile); the backend noodles-bgzf uses.
 zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 # htslib built from source and linked statically. curl, S3 and GCS are

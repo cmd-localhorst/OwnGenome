@@ -955,7 +955,16 @@ fn ugt1a1(c: &Ctx<'_>, by: &IndexMap<String, Sized>, cpic: State) -> Value {
                 .into_iter()
                 .find(|r| r.get("Gene").flatten() == Some("UGT1A1"))
         });
-    if let Some(row) = row {
+    // Step 27 can keep a non-normal status when it flags unread positions.
+    let incomplete = row.as_ref().is_some_and(|r| {
+        r.get("Status").flatten() == Some("incomplete")
+            || r.get("Phenotype")
+                .flatten()
+                .is_some_and(|p| p.contains(" [incomplete: positions not read: "))
+    });
+    if let Some(row) = row
+        && !incomplete
+    {
         let d = super::util::or(&row, "Diplotype", "");
         let d = pycompat::num::py_strip(&d);
         pc = if d.is_empty() {
@@ -990,6 +999,9 @@ fn ugt1a1(c: &Ctx<'_>, by: &IndexMap<String, Sized>, cpic: State) -> Value {
         "differs" => format!(
             " PharmCAT (step 7) called {pc}, a different number of *28 and *37 copies{old}: read the reads at chr2:233760234 before using either."
         ),
+        _ if incomplete => {
+            " Not compared with PharmCAT because it did not read all defining positions.".to_owned()
+        }
         _ if !readable => format!(
             " Not compared with PharmCAT (step 27's table is {}).",
             other_state(cpic)

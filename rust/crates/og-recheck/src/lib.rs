@@ -695,9 +695,8 @@ pub fn check(
             ));
         }
         if *key == "hla_database" && here.hla.is_none() {
-            item.error = Some(
-                "could not read this checkout's HLA_DB_RELEASE (scripts/lib/common.sh)".into(),
-            );
+            item.error =
+                Some("could not read this checkout's HLA_DB_RELEASE (versions.env)".into());
         }
         let answer = answers.pinned(key);
         items.push(finish(item, Some(answer), false));

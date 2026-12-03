@@ -45,7 +45,7 @@ RES="${CASE_TMP}/cnvpytor"
 mkdir -p "$RES"
 BASE=https://github.com/abyzovlab/CNVpytor/raw/v1.3.2/cnvpytor/data
 for f in gc_hg38.pytor mask_hg38.pytor gc_hg19.pytor mask_hg19.pytor gc_chm13v2.0.pytor gc_chm13v1.1.pytor gc_kn99.pytor; do
-  curl -fsSL --retry 3 -o "${RES}/${f}" "${BASE}/${f}" || fail "download of ${f}"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${RES}/${f}" "${BASE}/${f}" || fail "download of ${f}"
 done
 for f in gc_hg38.pytor mask_hg38.pytor; do
   check "${f} is an HDF5 file" sh -c "head -c 8 '${RES}/${f}' | od -An -c | tr -d ' ' | grep -q '^211HDF'"
@@ -107,7 +107,7 @@ BROKEN="${CASE_TMP}/broken"
 rm -rf "$BROKEN"
 mkdir -p "$BROKEN"
 cp -R "${REPO}/main.nf" "${REPO}/nextflow.config" "${REPO}/nextflow_schema.json" "${REPO}/versions.env" \
-  "${REPO}/conf" "${REPO}/modules" "${REPO}/workflows" "${REPO}/bin" "${REPO}/assets" "$BROKEN/"
+  "${REPO}/conf" "${REPO}/modules" "${REPO}/workflows" "${REPO}/bin" "${REPO}/assets" "${REPO}/scripts" "$BROKEN/"
 sed -i 's/--reads \${bam}/--readz ${bam}/' "${BROKEN}/modules/local/expansion_hunter/main.nf"
 check_eq "control copy: EXPANSION_HUNTER passes --readz" \
   "$(grep -c -- '--readz \${bam}' "${BROKEN}/modules/local/expansion_hunter/main.nf")" 1

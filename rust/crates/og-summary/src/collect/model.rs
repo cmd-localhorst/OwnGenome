@@ -307,6 +307,7 @@ pub struct Summary {
     pub generated_utc: String,
     pub run: Option<RunStatus>,
     pub manifest: Option<Manifest>,
+    pub secondary_findings: bool,
     pub declared_sex: Option<String>,
     pub sections: Vec<Section>,
     /// The CYP2D6 callers side by side (group b).
@@ -346,10 +347,23 @@ impl Summary {
             Value::Object(
                 self.sections
                     .iter()
-                    .map(|s| (s.spec.key.to_owned(), s.to_json()))
+                    .filter(|s| self.secondary_findings || s.spec.key != "acmg_sf")
+                    .map(|s| {
+                        let mut value = s.to_json();
+                        // PGx is a primary result of its own analysis, even for an ACMG gene.
+                        if !self.secondary_findings
+                            && !matches!(s.spec.key, "pharmcat" | "cpic" | "pypgx" | "cyrius")
+                        {
+                            crate::secondary_findings::prune_rows(&mut value);
+                        }
+                        (s.spec.key.to_owned(), value)
+                    })
                     .collect(),
             ),
         );
+        if !self.secondary_findings {
+            m.insert(crate::secondary_findings::FIELD.into(), Value::Bool(false));
+        }
         if let Some(c) = &self.cyp2d6 {
             m.insert("cyp2d6".into(), c.to_json());
         }

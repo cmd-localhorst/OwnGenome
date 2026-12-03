@@ -77,12 +77,15 @@ pub(crate) fn py_int(s: &str) -> Result<i64, Error> {
 
 /// `float(s)` with Python's message when it is not one.
 pub(crate) fn py_float(s: &str) -> Result<f64, Error> {
-    pycompat::num::parse_float(s).map_err(|_| {
-        Error(format!(
-            "could not convert string to float: {}",
-            og_filters::py_repr(s)
-        ))
-    })
+    pycompat::num::parse_float(s)
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| {
+            Error(format!(
+                "could not convert string to float: {}",
+                og_filters::py_repr(s)
+            ))
+        })
 }
 
 /// `f"{x:.{prec}f}"`.

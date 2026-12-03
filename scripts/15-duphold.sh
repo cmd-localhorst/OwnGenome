@@ -43,7 +43,7 @@ run_in \
   --cpus 4 --memory 4g \
   "${DUPHOLD_IMAGE}" \
   duphold \
-    -v "/genome/${SAMPLE}/$(echo "$MANTA_VCF" | sed "s|${SAMPLE_DIR}/||")" \
+    -v "$(cpath "$MANTA_VCF")" \
     -b "/genome/${SAMPLE}/aligned/${SAMPLE}_sorted.bam" \
     -f "${REF_FASTA_C}" \
     -o "/genome/${SAMPLE}/duphold/${SAMPLE}_sv_duphold.vcf"

@@ -10,7 +10,8 @@ fn members(text: &str) -> (Members, Vec<String>) {
     build_members(&rows, &HashMap::new(), "p.tsv", "the samplesheet")
 }
 
-/// The twin of `test_kinship` in tests/test_family_report.py.
+/// The expected relatedness of each relation; `og family check` reads it
+/// (rust/crates/og-steps/tests/family_report.rs checks the verdicts).
 #[test]
 fn expected_relatedness() {
     let (m, errors) = members(
@@ -119,4 +120,31 @@ fn par_is_bed() {
     std::fs::write(&p, "chrX\tten\t20\n").unwrap();
     assert!(Par::read(p.to_str()).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn distantly_related_partners_do_not_say_unrelated() {
+    let mut members = Members::new();
+    members.insert(
+        "A".into(),
+        Member {
+            partner: Some("B".into()),
+            ..Member::default()
+        },
+    );
+    members.insert(
+        "B".into(),
+        Member {
+            partner: Some("A".into()),
+            ..Member::default()
+        },
+    );
+    assert_eq!(
+        declared_relationship("A", "B", &members, 0.03125),
+        "partners"
+    );
+    assert_eq!(
+        declared_relationship("A", "B", &members, 0.125),
+        "partners, third degree"
+    );
 }

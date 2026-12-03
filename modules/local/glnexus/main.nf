@@ -88,9 +88,9 @@ process GLNEXUS {
     def links = [ids, gl].transpose().collect { p -> "ln -s \"\$(readlink -f ${p[1]})\" gvcf/${p[0]}.g.vcf.gz" }.join('\n    ')
     // --mem-gbytes sizes only GLnexus's RocksDB (block cache and bulk-load
     // write buffers); the alleles it discovers and the unifier's sites are
-    // held outside it. Half the task's memory leaves the rest for those, the
-    // same rule as scripts/38-family.sh (tests/test_glnexus_budget.sh).
-    def mem = Math.max(1, (task.memory.toGiga() as int).intdiv(2))
+    // held outside it. Give RocksDB one quarter of the task's effective
+    // memory, as scripts/38-family.sh does (tests/test_glnexus_budget.sh).
+    def mem = Math.max(1, (task.memory.toGiga() as int).intdiv(4))
     """
     mkdir gvcf
     ${links}

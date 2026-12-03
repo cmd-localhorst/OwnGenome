@@ -1074,6 +1074,80 @@ fn a_one_site_gene_whose_site_cannot_be_cited_is_partly_assessed() {
 }
 
 #[test]
+fn coverage_note_keeps_the_unread_exon_when_present() {
+    let sections = full_sections();
+    let (before, _) = run("without-worst-exon", &sections);
+    let baseline = coverage(&before, "PMS2")[0];
+    let note = st(baseline, &["note"]);
+    assert_eq!(
+        note,
+        "81.0% of the gene had 10 or more reads of mapping quality 20 or more (segdup)"
+    );
+
+    let sections = sections.replace(
+        r#""share":0.81,"status":"not read""#,
+        r#""share":0.81,"status":"exon not read","worst_exon":{"exon":"PMS2:exon3","share":0.412}"#,
+    );
+    let (after, _) = run("with-worst-exon", &sections);
+    let row = coverage(&after, "PMS2")[0];
+    assert_eq!(st(row, &["state"]), "partial");
+    assert_eq!(
+        st(row, &["note"]),
+        format!("{note}. Exon PMS2:exon3 was not read (41.2% callable)")
+    );
+}
+
+#[test]
+fn coverage_note_keeps_unread_exons_without_clinvar() {
+    let sections = swap("clinvar", r#""clinvar":{"state":"missing"}"#)
+        .replace(
+            r#""not_read":["#,
+            r#""not_read":[
+            {"gene":"PMS2","reasons":[],"share":0.95,"status":"exon not read",
+             "worst_exon":{"exon":"PMS2:exon3","share":0.412}},
+            {"gene":"GJB2","reasons":[],"share":0.95,"status":"exon not read",
+             "worst_exon":{"exon":"GJB2:exon2","share":0.7}},"#,
+        )
+        .replace(
+            r#"{"gene":"PMS2","reasons":["segdup"],"share":0.81,"status":"not read"},"#,
+            "",
+        );
+    let (bundle, _) = run("unread-exons-without-clinvar", &sections);
+
+    for (gene, panel, exon, share) in [
+        ("PMS2", "acmg_sf_v3.3", "PMS2:exon3", "41.2"),
+        ("GJB2", "carrier", "GJB2:exon2", "70.0"),
+    ] {
+        let row = coverage(&bundle, gene)[0];
+        assert_eq!(st(row, &["panel"]), panel);
+        assert_eq!(st(row, &["state"]), "not_assessed");
+        assert_eq!(st(row, &["reason"]), "not_run");
+        assert_eq!(
+            st(row, &["note"]),
+            format!(
+                "the ClinVar screen (step 06) did not run. Exon {exon} was not read ({share}% callable)"
+            )
+        );
+    }
+}
+
+#[test]
+fn coverage_note_does_not_round_an_unread_exon_up_to_the_cutoff() {
+    let sections = full_sections().replace(
+        r#""share":0.81,"status":"not read""#,
+        r#""share":0.95,"status":"exon not read","worst_exon":{"exon":"PMS2:exon3","share":0.8999}"#,
+    );
+    let (bundle, _) = run("unread-exon-below-cutoff", &sections);
+    let row = coverage(&bundle, "PMS2")[0];
+    assert_eq!(st(row, &["state"]), "partial");
+    let note = st(row, &["note"]);
+    assert!(
+        note.contains("PMS2:exon3 was not read (89.9% callable)"),
+        "{note}"
+    );
+}
+
+#[test]
 fn a_carrier_or_unread_gene_with_a_pgx_call_is_partly_assessed() {
     // CFTR and VKORC1 are on the CPIC and carrier lists. At mean depth 4.2
     // the carrier screen cannot show their reads were there, so the PGx call
@@ -1116,7 +1190,10 @@ fn a_carrier_or_unread_gene_with_a_pgx_call_is_partly_assessed() {
     );
     assert_eq!(get(row, &["fraction_callable"]), Some(&Value::Float(0.41)));
     let note = st(row, &["note"]);
-    assert!(note.contains("PGx call") && note.contains("41%"), "{note}");
+    assert!(
+        note.contains("PGx call") && note.contains("41.0%"),
+        "{note}"
+    );
     // Read at full depth, VKORC1 is assessed, and CFTR's row names only the
     // hit the file left out.
     let (b, _) = run(
@@ -1408,4 +1485,341 @@ fn a_wes_manifest_is_an_exome_without_coverage() {
     std::fs::write(dir.join("summary.json"), summary).unwrap();
     let b = build(SAMPLE, &dir, &panels(), &mut genome()).expect("builds");
     assert_eq!(st(&b.doc, &["assay", "type"]), "wgs");
+}
+
+#[test]
+fn secondary_findings_opt_out_refuses_a_previous_summary() {
+    let panels = panels();
+    let (myh7, _) = panels
+        .sensitive
+        .iter()
+        .find(|(span, _)| span.gene == "MYH7")
+        .unwrap();
+    let cardiac = hit(
+        &myh7.chrom,
+        myh7.start + 1,
+        "MYH7",
+        "het",
+        "Pathogenic",
+        2,
+        None,
+    );
+    let sections = format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{cardiac}]}}}}"#);
+    let cardiac_dir = folder("sf-opt-out-cardiac", &sections);
+    let result = build(SAMPLE, &cardiac_dir, &panels, &mut genome()).unwrap();
+    assert_eq!(fact(&result, "carrier", "MYH7").len(), 1);
+
+    let (r, a) = snv(32_320_000);
+    let sections = format!(
+        "{},\"cpsr\":{{\"state\":\"ok\",\"data\":{{\"plp\":[{{\"gene\":\"BRCA2\",\"variant\":\"chr13:32320000 {r}>{a}\"}}]}}}}",
+        full_sections(),
+    );
+    let d = folder("sf-opt-out", &sections);
+    let result = build(SAMPLE, &d, &panels, &mut genome()).unwrap();
+    assert_eq!(fact(&result, "acmg_sf", "BRCA2").len(), 1);
+    std::fs::write(d.join(".owngenome-secondary-findings"), "false\n").unwrap();
+    let result = build(SAMPLE, &d, &panels, &mut genome());
+    assert!(matches!(result, Err(e) if e.contains("filtered summary")));
+
+    for dir in [&d, &cardiac_dir] {
+        let path = dir.join("summary.json");
+        let mut body = std::fs::read_to_string(&path).unwrap();
+        body.insert_str(1, "\"secondary_findings\":false,");
+        std::fs::write(path, body).unwrap();
+    }
+    let tgf = panels
+        .sensitive
+        .iter()
+        .find(|(span, group)| span.gene == "TGFBR1" && group == "acmg_sf_cardiovascular")
+        .unwrap()
+        .0
+        .clone();
+    let pos = tgf.start + 1;
+    let hit = hit(&tgf.chrom, pos, "TGFBR1", "het", "Pathogenic", 2, None);
+    let (r, a) = snv(pos);
+    let vascular_dir = folder(
+        "sf-opt-out-tgfbr1",
+        &format!(
+            r#""clinvar":{{"state":"ok","data":{{"hits":[{hit}]}}}},
+            "cpsr":{{"state":"ok","data":{{"plp":[{{"gene":"TGFBR1","variant":"{}:{pos} {r}>{a}"}}]}}}}"#,
+            tgf.chrom
+        ),
+    );
+    let path = vascular_dir.join("summary.json");
+    let mut body = std::fs::read_to_string(&path).unwrap();
+    body.insert_str(1, "\"secondary_findings\":false,");
+    std::fs::write(path, body).unwrap();
+    let vascular = build(SAMPLE, &vascular_dir, &panels, &mut genome()).unwrap();
+    let primary = fact(&vascular, "monogenic_pathogenic", "TGFBR1");
+    assert_eq!(primary.len(), 1);
+    assert_eq!(
+        st(primary[0], &["sensitivity", "reason"]),
+        "cancer_predisposition"
+    );
+    std::fs::remove_dir_all(vascular_dir).unwrap();
+
+    let cancer = build(SAMPLE, &d, &panels, &mut genome()).unwrap();
+    assert!(fact(&cancer, "acmg_sf", "BRCA2").is_empty());
+    assert_eq!(fact(&cancer, "monogenic_pathogenic", "BRCA2").len(), 1);
+    assert!(arr(&cancer.doc, "files").is_empty());
+    let cardiac = build(SAMPLE, &cardiac_dir, &panels, &mut genome()).unwrap();
+    assert!(facts(&cardiac).iter().all(|f| st(f, &["gene"]) != "MYH7"));
+    std::fs::remove_dir_all(d).unwrap();
+    std::fs::remove_dir_all(cardiac_dir).unwrap();
+}
+
+#[test]
+fn secondary_findings_opt_out_preserves_cpic_coverage() {
+    let dir = folder(
+        "sf-opt-out-pgx",
+        r#""cpic":{"state":"ok","data":{"genes":[
+            {"gene":"RYR1","diplotype":"*1/*2","phenotype":"Malignant Hyperthermia Susceptibility","status":"non-normal"},
+            {"gene":"CACNA1S","diplotype":"Reference/Reference","phenotype":"Uncertain Susceptibility","status":"normal"}
+        ]}}"#,
+    );
+    std::fs::write(
+        dir.join(og_summary::secondary_findings::PREFERENCE),
+        "false\n",
+    )
+    .unwrap();
+    let path = dir.join("summary.json");
+    let mut summary = std::fs::read_to_string(&path).unwrap();
+    summary.insert_str(1, "\"secondary_findings\":false,");
+    std::fs::write(path, summary).unwrap();
+
+    let built = build(SAMPLE, &dir, &panels(), &mut genome()).unwrap();
+    for (gene, state) in [("RYR1", "alt"), ("CACNA1S", "ref")] {
+        let rows = fact(&built, "pgx", gene);
+        assert_eq!(rows.len(), 1, "{gene} PGx fact");
+        assert_eq!(st(rows[0], &["value", "call_state"]), state, "{gene}");
+        let covered = coverage(&built, gene);
+        assert_eq!(covered.len(), 1, "{gene} coverage");
+        assert_eq!(st(covered[0], &["panel"]), "cpic", "{gene}");
+        assert_eq!(st(covered[0], &["state"]), "assessed", "{gene}");
+    }
+    assert!(coverage(&built, "MYH7").is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+const CALLABILITY_PERCENT_CASES: [(&str, f64, &str); 11] = [
+    ("below", 0.8999, "89.9"),
+    ("rounds-up", 0.89995, "89.9"),
+    ("equal", 0.9, "90.0"),
+    ("above", 0.90004, "90.0"),
+    ("empty", 0.0, "0.0"),
+    ("one-base", 1.0, "100.0"),
+    ("ordinary", 0.4286, "42.9"),
+    ("above-rounds", 0.9009, "90.1"),
+    ("tiny", 5e-20, "<0.1"),
+    ("under-precision", 0.0009, "<0.1"),
+    ("at-precision", 0.001, "0.1"),
+];
+
+#[test]
+fn coverage_keeps_unread_exons_for_each_hla_and_cpic_route() {
+    let mut failures = Vec::new();
+    for (tag, call_state, hla_state) in [
+        ("present", "ok", "partial"),
+        ("typed", "ok", "assessed"),
+        ("missing", "missing", "not_assessed"),
+    ] {
+        let mut sections = full_sections()
+            .replacen(
+                "\"hla\":{\"state\":\"ok\"",
+                &format!("\"hla\":{{\"state\":\"{call_state}\""),
+                1,
+            )
+            .replacen(
+                "\"cpic\":{\"state\":\"ok\"",
+                &format!("\"cpic\":{{\"state\":\"{call_state}\""),
+                1,
+            );
+        if tag == "typed" {
+            sections = sections.replacen(r#""state":"not_determined""#, r#""state":"absent""#, 1);
+        }
+        for (edge, share, display) in CALLABILITY_PERCENT_CASES {
+            let rows = ["HLA-A", "CYP2B6", "VKORC1", "GJB2", "OR4F5"].map(|gene| {
+                format!(
+                    r#"{{"gene":"{gene}","reasons":[],"share":0.95,"status":"exon not read","worst_exon":{{"exon":"{gene}:exon2","share":{share}}}}}"#
+                )
+            });
+            let owned = format!(
+                r#""not_read_owned":[{{"gene":"CYP2D6","owner":"pypgx","share":0.95,"status":"exon not read",
+                    "worst_exon":{{"exon":"CYP2D6:exon2","share":{share}}}}}]"#
+            );
+            let sections = sections
+                .replace(
+                    r#"{"gene":"OR4F5","reasons":["segdup"],"share":0.0,"status":"not read"},"#,
+                    "",
+                )
+                .replacen(
+                    r#""not_read":["#,
+                    &format!(r#""not_read":[{},"#, rows.join(",")),
+                    1,
+                )
+                .replacen(r#""not_read_owned":[]"#, &owned, 1);
+            let (bundle, _) = run(&format!("coverage-exon-path-{tag}-{edge}"), &sections);
+            let pgx_state = if call_state == "ok" {
+                "partial"
+            } else {
+                "not_assessed"
+            };
+            for (gene, state) in [
+                ("HLA-A", hla_state),
+                ("CYP2B6", "not_assessed"),
+                ("VKORC1", pgx_state),
+                ("CYP2D6", pgx_state),
+                ("GJB2", "partial"),
+                ("OR4F5", "partial"),
+            ] {
+                let row = coverage(&bundle, gene)[0];
+                let exon = format!("{gene}:exon2 was not read ({display}% callable)");
+                if st(row, &["state"]) != state
+                    || get(row, &["note"]).is_none()
+                    || st(row, &["note"]).matches(&exon).count() != 1
+                {
+                    failures.push(format!(
+                        "{tag} {edge} {gene}: expected {state} with the exon once, got {row:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn coverage_percentages_respect_the_cutoff_and_round_to_the_nearest_when_possible() {
+    let mut failures = Vec::new();
+    for (tag, share, display) in CALLABILITY_PERCENT_CASES {
+        let sections = full_sections().replace(
+            r#""share":0.81,"status":"not read""#,
+            &format!(
+                r#""share":{share},"status":"not read","worst_exon":{{"exon":"PMS2:exon3","share":{share}}}"#
+            ),
+        );
+        let (bundle, _) = run(&format!("coverage-percent-{tag}"), &sections);
+        let note = st(coverage(&bundle, "PMS2")[0], &["note"]);
+        if !note.starts_with(&format!("{display}% of the gene"))
+            || !note.ends_with(&format!("PMS2:exon3 was not read ({display}% callable)"))
+        {
+            failures.push(format!(
+                "{tag}: expected {display}% for the body and exon, got {note}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn ownhealth_keeps_the_unread_exon_at_the_note_limit() {
+    let reasons = "é".repeat(2500);
+    let sections = full_sections().replace(
+        r#"{"gene":"PMS2","reasons":["segdup"],"share":0.81,"status":"not read"}"#,
+        &format!(
+            r#"{{"gene":"PMS2","reasons":["segdup","{reasons}"],"share":0.81,"status":"not read",
+                "worst_exon":{{"exon":"PMS2:exon3","share":0.89995}}}}"#
+        ),
+    );
+    let (bundle, _) = run("unread-exon-with-long-note", &sections);
+    let row = coverage(&bundle, "PMS2")[0];
+    assert_eq!(st(row, &["state"]), "partial");
+    assert_eq!(st(row, &["reason"]), "paralog");
+    let note = st(row, &["note"]);
+    assert!(note.chars().count() <= 2000);
+    assert!(note.starts_with("81.0% of the gene had"));
+    assert!(
+        note.ends_with("Exon PMS2:exon3 was not read (89.9% callable)"),
+        "the full exon must survive the note limit"
+    );
+}
+
+#[test]
+fn ownhealth_uses_nonzero_coverage_from_the_raw_body_counts() {
+    use og_summary::collect::sections::{Callability, CatalogRow, Data};
+
+    let catalog = [CatalogRow {
+        gene: "PMS2".into(),
+        hgnc_id: ".".into(),
+        chrom: "chr7".into(),
+        start: "0".into(),
+        reasons: "segdup".into(),
+        owner: ".".into(),
+        table: None,
+    }];
+    let mut observed = Vec::new();
+    for count in [0, 1] {
+        let dir = folder(&format!("body-counts-{count}"), &full_sections());
+        let table = dir.join("callability.tsv");
+        std::fs::write(
+            &table,
+            format!("#chrom\tstart\tend\tregion\t10X\nchr7\t0\t50000\tPMS2\t{count}\n"),
+        )
+        .unwrap();
+        let collected = Callability::read(&catalog, table.to_str().unwrap()).unwrap();
+        let data = pycompat::json::dumps(
+            &Data::Callability(collected).to_json(),
+            &pycompat::json::Dump::default(),
+        )
+        .unwrap();
+        let sections = swap(
+            "callability",
+            &format!(r#""callability":{{"state":"ok","data":{data}}}"#),
+        );
+        let (bundle, _) = run(&format!("fact-from-body-counts-{count}"), &sections);
+        observed.push(st(coverage(&bundle, "PMS2")[0], &["state"]).to_owned());
+    }
+    assert_eq!(observed, ["not_assessed", "partial"]);
+}
+
+#[test]
+fn ownhealth_distinguishes_dedicated_caller_run_states() {
+    let mut failures = Vec::new();
+    for (tag, status, expected_note) in [
+        (
+            "ran",
+            r#","owner_status":"ran""#,
+            "the dedicated caller (pypgx, step 32) ran",
+        ),
+        (
+            "absent",
+            r#","owner_status":"not run""#,
+            "the dedicated caller (pypgx, step 32) did not run",
+        ),
+        (
+            "stale",
+            r#","owner_status":"from an earlier run""#,
+            "the dedicated caller (pypgx, step 32) has a result from an earlier run",
+        ),
+        (
+            "legacy",
+            "",
+            "run status of the dedicated caller (pypgx, step 32) is unknown",
+        ),
+        (
+            "null",
+            r#","owner_status":null"#,
+            "run status of the dedicated caller (pypgx, step 32) is unknown",
+        ),
+    ] {
+        for (share, positive) in [(0.0, false), (0.4286, true)] {
+            let owned = format!(
+                r#""not_read_owned":[{{"gene":"TESTGENE","owner":"pypgx","owner_step":"32"{status},"share":{share},"status":"not read"}}]"#
+            );
+            let sections = full_sections().replacen(r#""not_read_owned":[]"#, &owned, 1);
+            let (bundle, _) = run(&format!("owner-{tag}-{positive}"), &sections);
+            let row = coverage(&bundle, "TESTGENE")[0];
+            let state = if positive || tag == "ran" {
+                "partial"
+            } else {
+                "not_assessed"
+            };
+            if st(row, &["state"]) != state || !st(row, &["note"]).contains(expected_note) {
+                failures.push(format!(
+                    "{tag}, {share}: expected {state} and {expected_note}, got {row:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

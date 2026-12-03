@@ -1,4 +1,4 @@
-# STRchive t1 repeat ranges, one row per ExpansionHunter locus (bin/strchive_convert.py)
+# STRchive t1 repeat ranges, one row per ExpansionHunter locus (og str catalog)
 locus	source_id	normal_max	intermediate_min	intermediate_max	pathogenic_min	no_thresholds
 HTT	HD_HTT	26	27	35	36	
 EIEE1_ARX	EIEE1_ARX	16			20	

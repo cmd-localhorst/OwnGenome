@@ -265,7 +265,7 @@ pub fn haplogroups(ctx: &Ctx, _rng: &mut Rng) -> Result<(), String> {
     put(
         &ctx.path(&format!("y_haplogroup/{s}_y_tree.txt")),
         &format!(
-            "Sample_name\tHg\tLevel\tPath_derived\tPath_ancestral\tPath_no_call\tAncestral_in_terminal\tSNPs_called\tMin_depth\tTree\tPositions\tOutvoted_ancestral\n{s}\tI-M253\t5\t41\t0\t3\t.\t1187\t10\tYFull YTree v14.06.0\tYleaf hg38 position tables\t.\n"
+            "Sample_name\tHg\tLevel\tPath_derived\tPath_ancestral\tPath_no_call\tAncestral_in_terminal\tSNPs_called\tMin_depth\tTree\tPositions\tOutvoted_ancestral\tInformative_callable\tPath_breadth\tConflict\tConflict_support\tTerminal_support\n{s}\tI-M253\t5\t41\t0\t3\t.\t1187\t10\tYFull YTree v14.06.0\tYleaf hg38 position tables\t.\t1205\t0.932\t.\t.\t41\n"
         ),
     )?;
     put(
@@ -274,10 +274,10 @@ pub fn haplogroups(ctx: &Ctx, _rng: &mut Rng) -> Result<(), String> {
     )
 }
 
-/// Step 26b's table (ADMIXTURE fractions with their bootstrap range, then
-/// the painted shares) and its painting, written by `og ancestry-fine
-/// report` from made-up ADMIXTURE and RFMix output. Mostly West Eurasian,
-/// as step 25's EUR placement.
+/// Step 26b's table (the projected fractions with their bootstrap range,
+/// then the painted shares) and its painting, written by `og ancestry-fine
+/// report` from made-up projection and painting output. Mostly West
+/// Eurasian, as step 25's EUR placement.
 pub fn ancestry_fine(ctx: &Ctx, rng: &mut Rng) -> Result<(), String> {
     let s = &ctx.sample;
     let continent: &[(&str, f64)] = &[

@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn random_is_cpythons() {
-        // python3 -c 'import random; r = random.Random(44); print([r.random() for _ in range(2)], r.randint(800, 1200), r.uniform(0.05, 0.95))'
+        // CPython reference: import random; r = random.Random(44); print([r.random() for _ in range(2)], r.randint(800, 1200), r.uniform(0.05, 0.95))'
         let mut r = PyRandom::new(44);
         assert_eq!(r.random(), 0.408_535_879_254_493_75);
         assert_eq!(r.random(), 0.541_972_009_104_596_2);

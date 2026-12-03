@@ -319,3 +319,85 @@ fn query_answers_every_query_and_says_how_it_read() {
     let (rc, _, err) = og(&["query", "--gvcf", &p("g.vcf")]);
     assert_eq!(rc, 2, "{err}");
 }
+
+#[test]
+fn opted_out_lookup_refuses_old_summaries_and_hides_secondary_clinvar() {
+    let dir = std::env::temp_dir().join(format!("og-lookup-opt-out-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("vcf")).unwrap();
+    std::fs::create_dir_all(dir.join("vep")).unwrap();
+    let gvcf = dir.join("vcf/S.g.vcf");
+    let annotated = dir.join("vep/S_vep.vcf");
+    let summary = dir.join("summary.json");
+    let header = "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n";
+    std::fs::write(
+        &gvcf,
+        format!("{header}chr1\t101\t.\tA\tT\t.\tPASS\t.\tGT\t0/1\nchr1\t102\t.\tA\tC\t.\tPASS\t.\tGT\t0/1\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        &annotated,
+        format!(
+            "##INFO=<ID=CSQ,Description=\"Format: Allele|SYMBOL|IMPACT|ClinVar_CLNSIG|CLIN_SIG\">\n\
+             {header}chr1\t101\t.\tA\tT\t.\tPASS\tCSQ=T|CFTR|HIGH|Pathogenic|pathogenic,T|MYH7|LOW||;CLNDN=Cardiomyopathy\tGT\t0/1\n\
+             chr1\t102\t.\tA\tC\t.\tPASS\tCSQ=C|BRCA1|HIGH|Pathogenic|pathogenic;CLNDN=Breast_cancer\tGT\t0/1\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(&summary, r#"{"sections":{}}"#).unwrap();
+    let mut args = vec![
+        "query",
+        "--gvcf",
+        gvcf.to_str().unwrap(),
+        "--annotated",
+        annotated.to_str().unwrap(),
+        "chr1:101",
+        "chr1:102",
+    ];
+    let (rc, out, err) = og(&args);
+    assert_eq!(rc, 0, "{err}");
+    assert!(out.contains("Cardiomyopathy"));
+    assert!(out.contains("Breast cancer"));
+
+    std::fs::write(dir.join(".owngenome-secondary-findings"), "false\n").unwrap();
+    let (rc, out, err) = og(&args);
+    assert_eq!(rc, 0, "{err}");
+    assert!(out.contains("variant: chr1:101"));
+    assert!(out.contains("Breast cancer"));
+    let hidden_site = out.split("== chr1:102").next().unwrap();
+    assert!(!hidden_site.contains("Pathogenic"));
+    assert!(!hidden_site.contains("clinical significance"));
+    assert!(!out.contains("Cardiomyopathy"));
+
+    args.splice(1..1, ["--summary", summary.to_str().unwrap()]);
+    let (rc, out, err) = og(&args);
+    assert_eq!(rc, 1);
+    assert!(out.is_empty());
+    assert!(err.contains("Generate a filtered summary first."));
+    let (rc, out, err) = og(&[
+        "report",
+        "--query",
+        "chr1:101",
+        "--kind",
+        "site",
+        "--chrom",
+        "chr1",
+        "--start",
+        "101",
+        "--end",
+        "101",
+        "--gvcf",
+        gvcf.to_str().unwrap(),
+        "--summary",
+        summary.to_str().unwrap(),
+    ]);
+    assert_eq!(rc, 1);
+    assert!(out.is_empty());
+    assert!(err.contains("Generate a filtered summary first."));
+
+    std::fs::write(&summary, r#"{"secondary_findings":false,"sections":{}}"#).unwrap();
+    let (rc, out, err) = og(&args);
+    assert_eq!(rc, 0, "{err}");
+    assert!(!out.contains("Cardiomyopathy"));
+    assert!(out.contains("Breast cancer"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

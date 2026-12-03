@@ -1,4 +1,4 @@
-// recheck.js: the database re-check on the live page (a plugin, bin/owngenome_live_recheck.py).
+// recheck.js: the database re-check on the live page (a plugin, rust/crates/og-live/src/recheck.rs).
 // state.json's plugins.recheck holds a banner line and, per step, its badges ("newer ClinVar
 // available", "redone 2026-10-05"). The panel shows the banner and one line per marked step; on
 // the step map a marked step gets a small dot (coloured by live.css) with the badges as its
@@ -8,8 +8,7 @@
   'use strict';
   if (!window.PGP) { return; }
   var NS = 'http://www.w3.org/2000/svg';
-  // shownKey starts undefined, so the first state draws the panel even when it has no re-check (null).
-  var banner = null, list = null, shownKey;
+  var banner = null, list = null;
 
   function el(tag, attrs, text) {
     var e = document.createElement(tag);
@@ -54,11 +53,8 @@
     Array.prototype.forEach.call(document.querySelectorAll('#map g.box'), function (g) {
       mark(g.getAttribute('data-step'), steps[g.getAttribute('data-step')]);
     });
-    var key = r && r.file ? r.file + '@' + r.mtime : null;
-    if (key === shownKey) { return; }
-    shownKey = key;
     list.textContent = '';
-    if (!key) {
+    if (!r || !r.file) {
       banner.textContent = 'No re-check yet: bin/og recheck writes one (docs/recheck.md).';
       document.documentElement.removeAttribute('data-owngenome-recheck');
       return;

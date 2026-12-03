@@ -10,7 +10,7 @@
 //! of each step (og-summary's `tests/optin_summary.rs`).
 
 use og_render::model::{Line, Summary};
-use og_render::notes::{CHIP_NOTE, MCA_NOTE, MEI_NOTE, VIRAL_NOTE};
+use og_render::notes::{CHIP_NOTE, MCA_NOTE, VIRAL_NOTE};
 use og_render::sections::{cdna_scan, chip, exomiser, mei, mocha, sv_callers, viral};
 use og_render::{html, text};
 
@@ -213,7 +213,7 @@ fn the_mei_lines_and_card() {
         lines[1],
         "FKTN SVA (Fukuyama congenital muscular dystrophy; autosomal recessive): seen (depth 30.0, chr9:105639660 SVA_F 1 copy PASS)"
     );
-    assert_eq!(lines.last().unwrap(), MEI_NOTE);
+    assert_eq!(lines.last().unwrap(), mei::note());
     let (_, page) = both(&json);
     let card = frame_of(&page, "mei");
     assert!(page.contains("Mobile Element Insertions") && card.contains("SVA_F"));

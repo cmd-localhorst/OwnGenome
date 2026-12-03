@@ -12,8 +12,8 @@
 # and time, or a missing record calls again; so does a replaced BAM for step
 # 29. A region off its contig, a start of 0, an end before its start and two
 # regions that overlap stop the step before any container; regions that only
-# touch are two units. With THREADS=16 on the fake docker's 16 GB, two 8 GB
-# units run at once, not eight; SCATTER_JOBS still sets the number.
+# touch are two units. With THREADS=16 on the fake docker's 16 GiB, two 8 GiB
+# units run at once, not eight. SCATTER_JOBS can lower the count.
 # shellcheck source=../../scripts/ci/fake-docker/lib.sh
 . "${REPO_ROOT:?}/scripts/ci/fake-docker/lib.sh"
 
@@ -122,15 +122,16 @@ for bad in "chr20:0-2000" "chr20:0-500" "chr20:1-1001" "chr20:600-500" "chr20 ch
 done
 TOUCH=$(beds "chr20:501-1000 chr20:1-500" | while read -r f; do cut -f1-3 "$f"; done | tr '\t\n' ':,')
 [ "$TOUCH" = "chr20:0:500,chr20:500:1000," ] || fail "scatter_beds did not take two regions that only touch as two units (${TOUCH})"
-# Memory: THREADS=16 would run 8 units of 8 GB at once on the fake docker's
-# 16 GB; it runs 2, and says why. SCATTER_JOBS still wins.
+# Memory: THREADS=16 would run 8 units of 8 GiB at once on the fake docker's
+# 16 GiB. It runs two and says why. SCATTER_JOBS can lower a count that fits.
 rm -rf "$G"
 : > "$FAKE_DOCKER_LOG"
 THREADS=16 run_expect 0 gatk-memory "${SCRIPTS}/03a-gatk-haplotypecaller.sh" sample1
 output_has gatk-memory '3 unit\(s\), 2 at a time'
-output_has gatk-memory 'NOTE: 2 unit\(s\) at a time, not 8: docker has 16 GB and each unit may use 8 GB'
+output_has gatk-memory 'NOTE: 2 unit\(s\) at a time, not 8: docker reports 17179869184 bytes and each unit may use 8 GiB'
+[ "$(count ' --memory 8g .* HaplotypeCaller ')" -eq 3 ] || fail "03a did not apply the 8 GiB cap to each scatter worker"
 rm -rf "$G"
-THREADS=16 SCATTER_JOBS=3 run_expect 0 gatk-jobs "${SCRIPTS}/03a-gatk-haplotypecaller.sh" sample1
+FAKE_DOCKER_MEM_BYTES=34359738368 THREADS=16 SCATTER_JOBS=3 run_expect 0 gatk-jobs "${SCRIPTS}/03a-gatk-haplotypecaller.sh" sample1
 output_has gatk-jobs '3 unit\(s\), 3 at a time'
 
 # --- 03b FreeBayes -----------------------------------------------------------------------
