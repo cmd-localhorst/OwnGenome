@@ -123,7 +123,7 @@ pub fn depth_text(x: &D<'_>, large_copy_number: bool) -> Result<Option<String>, 
     if let Some(ratio) = x.opt("independent_depth_ratio")? {
         text += &format!(" (ratio {:.3})", ratio.num()?);
     }
-    text += ".";
+    text.push('.');
     if let Some(source) = x.opt("independent_depth_source")?.filter(|d| d.truthy()) {
         text += &format!(" Measured with {}.", source.text()?);
     }

@@ -180,7 +180,7 @@ fn checksum(path: &str) -> io::Result<String> {
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn inputs<'a>(o: &'a Options) -> Result<&'a str, Evidence> {
+fn inputs(o: &Options) -> Result<&str, Evidence> {
     let invalid = |detail| Evidence::new("inconclusive", detail);
     let Some(windows) = o.windows.as_deref() else {
         return Err(Evidence::new(
