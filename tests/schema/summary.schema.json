@@ -2186,6 +2186,19 @@
                "unknown"
               ]
              },
+             "independent_depth_status": {
+              "enum": ["supported", "conflicting", "missing", "inconclusive", "not_applicable"]
+             },
+             "independent_depth_detail": {
+              "type": "string"
+             },
+             "independent_depth_source": {
+              "type": "string"
+             },
+             "independent_depth_ratio": {
+              "type": ["number", "null"],
+              "minimum": 0
+             },
              "benign_match": {
               "enum": [
                "same",

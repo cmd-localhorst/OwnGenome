@@ -63,6 +63,7 @@ use og_pedigree::Par;
 use pycompat::csv::{DictReader, DictRow, Quoting, Writer};
 use pycompat::fmt::{general, percent};
 
+use super::independent_depth::{self, Candidate, DETAIL, RATIO, SOURCE, STATUS};
 use super::{
     CnvExclusion, DEPTH_MIN_SIZE, Rdcn, Sex, SvKind, chrom_key, cnvpytor_exclusion, delly_par,
     depth_contradicts, info_value, sample_call_holds,
@@ -71,6 +72,9 @@ use super::{
 const USAGE: &str = "usage: og sv postfilter --class45 CLASS45.tsv [--genes GENES.bed]
        [--rules RULES.tsv] [--consensus CONSENSUS.vcf.gz] [--benign-dir GRCh38_DIR]
        [--sex male|female] [--par-bed PAR.bed] --out CHECKED.tsv
+       [--depth-vcf INPUT.vcf] [--depth-regions REGIONS.bed.gz] [--depth-manifest MANIFEST.tsv]
+       [--depth-alignment ALIGNMENT] [--depth-reference REF.fa] [--depth-fai REF.fa.fai]
+       [--depth-mask MASK.bed.gz] [--depth-min-bp BP]
 ";
 
 const SPEC: Spec = Spec {
@@ -84,6 +88,14 @@ const SPEC: Spec = Spec {
         "--benign-dir",
         "--sex",
         "--par-bed",
+        "--depth-vcf",
+        "--depth-regions",
+        "--depth-manifest",
+        "--depth-alignment",
+        "--depth-reference",
+        "--depth-fai",
+        "--depth-mask",
+        "--depth-min-bp",
         "--out",
     ],
     positionals: &[],
@@ -1090,10 +1102,14 @@ struct Checked {
 
 /// Runs the step; returns the summary line.
 pub fn run(o: &Opts) -> Result<String, Error> {
-    run_with_benign(o, None)
+    run_with_benign(o, None, None)
 }
 
-fn run_with_benign(o: &Opts, benign_dir: Option<&str>) -> Result<String, Error> {
+fn run_with_benign(
+    o: &Opts,
+    benign_dir: Option<&str>,
+    depth_options: Option<independent_depth::Options>,
+) -> Result<String, Error> {
     let par = match o.par_bed.as_deref() {
         Some(p) if !std::path::Path::new(p).is_file() => {
             return Err(Error(format!("no PAR file {p}")));
@@ -1201,7 +1217,26 @@ fn run_with_benign(o: &Opts, benign_dir: Option<&str>) -> Result<String, Error> 
             checked.cols.insert(i + 1, BENIGN_MATCH.to_owned());
         }
     }
-    for r in &rows {
+    let independent = depth_options.map(|options| {
+        checked
+            .cols
+            .extend([STATUS, SOURCE, RATIO, DETAIL].map(str::to_owned));
+        independent_depth::assess(
+            &options,
+            rows.iter().map(|r| {
+                let (start, end) = r.start_end().unwrap_or((-1, -1));
+                Candidate {
+                    chrom: r.get("SV_chrom"),
+                    id: r.get("ID"),
+                    caller: info_value(r.get("INFO"), "SVCALLER"),
+                    kind: r.sv_kind(),
+                    start,
+                    end,
+                }
+            }),
+        )
+    });
+    for (index, r) in rows.iter().enumerate() {
         let mut o_row: HashMap<String, String> = KEEP
             .iter()
             .map(|k| ((*k).to_owned(), r.get(k).to_owned()))
@@ -1274,7 +1309,7 @@ fn run_with_benign(o: &Opts, benign_dir: Option<&str>) -> Result<String, Error> 
                 .map_or_else(String::new, |t| disrupted_genes(r, t, genes));
             set(&mut o_row, DISRUPTED_GENES, disrupted);
         }
-        set(&mut o_row, "Caller", caller);
+        set(&mut o_row, "Caller", caller.clone());
         set(&mut o_row, "Exon_edge", edge.to_owned());
         set(&mut o_row, "Exon_edge_detail", edge_detail);
         set(
@@ -1319,7 +1354,34 @@ fn run_with_benign(o: &Opts, benign_dir: Option<&str>) -> Result<String, Error> 
             .to_owned(),
         );
         set(&mut o_row, "AnnotSV_class", class.to_owned());
-        set(&mut o_row, "Depth_support", depth.to_owned());
+        let legacy_depth = if independent.is_some() && depth_detail.starts_with("Delly RDCN ") {
+            "unknown"
+        } else {
+            depth
+        };
+        set(&mut o_row, "Depth_support", legacy_depth.to_owned());
+        if let Some(e) = independent.as_ref().map(|values| &values[index]) {
+            set(&mut o_row, STATUS, e.status.to_owned());
+            set(&mut o_row, SOURCE, e.source.to_owned());
+            set(
+                &mut o_row,
+                RATIO,
+                e.ratio.map_or(String::new(), |v| format!("{v:.4}")),
+            );
+            let mut detail = e.detail.clone();
+            if e.status == "supported"
+                && caller == "delly"
+                && let (Some(ratio), Some(rdcn)) = (e.ratio, number(fmt.get("RDCN").copied()))
+                && let Rdcn::Copies(_) = Rdcn::from_number(rdcn)
+                && (2.0 * ratio - rdcn).abs() >= 0.75
+            {
+                detail.push_str(&format!(
+                    " Direction is supported, while Delly RDCN {rdcn} differs from the average diploid-normalized dosage {:.2}. Review the caller's copy estimate.",
+                    2.0 * ratio
+                ));
+            }
+            set(&mut o_row, DETAIL, detail);
+        }
         set(
             &mut o_row,
             "Rule",
@@ -1426,7 +1488,9 @@ fn write(path: &str, t: &Checked) -> Result<(), Error> {
     f.commit().map_err(err)
 }
 
-fn opts(argv: &[String]) -> Result<(Opts, Option<String>), u8> {
+type ParsedOpts = (Opts, Option<String>, Option<independent_depth::Options>);
+
+fn opts(argv: &[String]) -> Result<ParsedOpts, u8> {
     let p = args::parse(&SPEC, argv).map_err(|e| args::report(&SPEC, &e))?;
     let sex = p.get("--sex").unwrap_or("");
     let Some(sex) = Sex::parse(sex) else {
@@ -1437,7 +1501,8 @@ fn opts(argv: &[String]) -> Result<(Opts, Option<String>), u8> {
         return Err(args::report(&SPEC, &e));
     };
     // An empty path is "not given", as the Python's `if a.genes:` reads it.
-    let given = |name| p.get(name).filter(|v| !v.is_empty()).map(str::to_owned);
+    let path = |name| p.get(name).filter(|v| !v.is_empty());
+    let given = |name| path(name).map(str::to_owned);
     let opts = Opts {
         class45: p.get("--class45").unwrap_or("").to_owned(),
         genes: given("--genes"),
@@ -1447,17 +1512,40 @@ fn opts(argv: &[String]) -> Result<(Opts, Option<String>), u8> {
         par_bed: given("--par-bed"),
         out: p.get("--out").unwrap_or("").to_owned(),
     };
-    Ok((opts, given("--benign-dir")))
+    let min_bp = match path("--depth-min-bp") {
+        None => independent_depth::DEFAULT_MIN_BP,
+        Some(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| {
+                args::report(
+                    &SPEC,
+                    &ArgError::Usage("--depth-min-bp must be a positive integer".into()),
+                )
+            })?,
+    };
+    let depth = given("--depth-vcf").map(|vcf| independent_depth::Options {
+        vcf,
+        windows: given("--depth-regions"),
+        manifest: given("--depth-manifest"),
+        alignment: given("--depth-alignment"),
+        reference: given("--depth-reference"),
+        fai: given("--depth-fai"),
+        mask: given("--depth-mask"),
+        min_bp,
+    });
+    Ok((opts, given("--benign-dir"), depth))
 }
 
 /// `og sv postfilter ARGS`: exit 0, 1 for an input or output problem, 2
 /// for a usage error.
 pub fn cli(argv: &[String]) -> u8 {
-    let (o, benign_dir) = match opts(argv) {
+    let (o, benign_dir, depth) = match opts(argv) {
         Ok(o) => o,
         Err(code) => return code,
     };
-    match run_with_benign(&o, benign_dir.as_deref()) {
+    match run_with_benign(&o, benign_dir.as_deref(), depth) {
         Ok(summary) => {
             eprintln!("{summary}");
             0

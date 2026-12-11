@@ -96,6 +96,7 @@ workflow BAM_ANALYSIS {
     ch_y_str            = Channel.empty()   // [meta, <id>_y_str.tsv] (y_str, male samples)
     ch_y_str_csv        = Channel.empty()   // [meta, <id>_y_str.csv]
     ch_mosdepth_depth   = Channel.empty()   // [meta, summary, global_dist] when mosdepth runs
+    ch_sv_depth         = Channel.empty()
     ch_mosdepth_regions = Channel.empty()   // [meta, regions.bed.gz] when mosdepth runs
     ch_callability      = Channel.empty()   // [meta, <id>_callability.bed.gz and, when exons are measured, <id>_callability_exons.bed.gz] when mosdepth runs
 
@@ -200,11 +201,13 @@ workflow BAM_ANALYSIS {
     //
     if (params.tools && params.tools.split(',').collect{it.trim()}.contains('mosdepth')) {
         MOSDEPTH(ch_bam, Channel.value(["callability_genes.tsv", "callability_exons.tsv"].collect { n -> file("${projectDir}/assets/${n}", checkIfExists: true) }),
-                 Channel.value(params.capture_bed ? file(params.capture_bed, checkIfExists: true) : []))
+                 Channel.value(params.capture_bed ? file(params.capture_bed, checkIfExists: true) : []),
+                 ch_reference, Channel.value(file("${projectDir}/scripts/lib/alignment-provenance.sh", checkIfExists: true)))
         ch_callability    = MOSDEPTH.out.callability
         ch_coverage       = MOSDEPTH.out.summary
         ch_mosdepth_depth = MOSDEPTH.out.summary.join(MOSDEPTH.out.global_dist)
         ch_mosdepth_regions = MOSDEPTH.out.regions_bed
+        ch_sv_depth = MOSDEPTH.out.sv_depth
         ch_versions       = ch_versions.mix(MOSDEPTH.out.versions)
     }
 
@@ -467,6 +470,7 @@ workflow BAM_ANALYSIS {
     str_motifs       = ch_str_motifs      // [meta, <id>_str_motifs.tsv]
     eh_catalog       = ch_eh_catalog      // [meta, <id>_eh_catalog.json]
     telomere_results = ch_telomere_results
+    sv_depth         = ch_sv_depth
     coverage         = ch_coverage
     callability      = ch_callability     // [meta, <id>_callability.bed.gz and, when exons are measured, <id>_callability_exons.bed.gz]
     cn_intervals     = ch_cn_intervals    // [meta, <id>_cn_intervals.tsv]: bin/cn_loci.tsv's interval rows

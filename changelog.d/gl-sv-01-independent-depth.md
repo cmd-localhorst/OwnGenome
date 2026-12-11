@@ -1,0 +1,1 @@
+- Assess large autosomal structural variants with independently normalized Mosdepth windows tied to the same alignment. Keep caller evidence and AnnotSV classes visible, and qualify general SV warnings and ACMG secondary findings when the depth is unresolved or conflicting.

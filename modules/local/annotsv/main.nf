@@ -47,11 +47,16 @@ process ANNOTSV {
     publishDir { "${params.outdir}/${meta.id}/annotsv" }, mode: params.publish_dir_mode
 
     input:
-    tuple val(meta), path(sv_vcf), path(delly_vcf), path(cnvpytor_vcf), path(cnvpytor_calls)  // optional VCFs and step-18 table
+    tuple val(meta), path(sv_vcf), path(delly_vcf), path(cnvpytor_vcf), path(cnvpytor_calls),
+                    path(depth_bam), path(depth_regions), path(depth_provenance)
+    // Depth files are optional and matched to the same sample and alignment.
     path(annotations_dir)
     path(par_bed)        // assets/par_grch38.bed
     path(sv_rules)       // assets/sv_rule_regions.tsv
     path(annotsv_adapter) // bin/annotsv-deletions.tcl
+    path(reference)
+    path(reference_fai)
+    path(depth_mask)
 
     output:
     tuple val(meta), path("${meta.id}_sv_annotated.tsv"), emit: annotated_tsv
@@ -66,6 +71,11 @@ process ANNOTSV {
     script:
     def delly_arg    = delly_vcf    ? "--delly ${delly_vcf}" : ''
     def cnvpytor_arg = cnvpytor_vcf && cnvpytor_calls ? "--cnvpytor ${cnvpytor_vcf}" : ''
+    def depth_args = depth_regions && depth_provenance && depth_bam ?
+        "--depth-alignment '${depth_bam}' --depth-regions '${depth_regions}' --depth-manifest '${depth_provenance}'" : ''
+    def mask_arg = depth_mask ? "--depth-mask '${depth_mask}'" : ''
+    def depth_min = params.sv_depth_min_bp as Integer
+    if (depth_min < 1) error '--sv_depth_min_bp must be a positive integer'
     """
     for f in ${annotations_dir}/mane_select_refseq.txt \\
              ${annotations_dir}/Annotations_Human/SVincludedInFt/BenignSV/GRCh38/gnomad-sv.installed; do
@@ -103,7 +113,10 @@ process ANNOTSV {
     if [ -s "\$genes" ]; then genes_arg=(--genes "\$genes"); fi
     og sv postfilter --class45 ${meta.id}_sv_class4_5.tsv \${genes_arg[@]+"\${genes_arg[@]}"} \\
         --benign-dir "${annotations_dir}/Annotations_Human/SVincludedInFt/BenignSV/GRCh38" \\
-        --rules ${sv_rules} --sex '${meta.sex ?: ''}' --par-bed ${par_bed} --out ${meta.id}_sv_class4_5_checked.tsv
+        --rules ${sv_rules} --sex '${meta.sex ?: ''}' --par-bed ${par_bed} \\
+        --depth-vcf ${meta.id}_annotsv_input.vcf --depth-min-bp ${depth_min} \\
+        --depth-reference "${reference}" --depth-fai "${reference_fai}" ${depth_args} ${mask_arg} \\
+        --out ${meta.id}_sv_class4_5_checked.tsv
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
@@ -113,6 +126,7 @@ process ANNOTSV {
 
     stub:
     """
+    echo "Independent depth input: ${depth_regions ?: 'absent'}"
     touch ${meta.id}_sv_annotated.tsv ${meta.id}_sv_class4_5.tsv ${meta.id}_sv_class4_5_checked.tsv ${meta.id}_annotsv_input.vcf
 
     cat <<-END_VERSIONS > versions.yml

@@ -518,6 +518,9 @@ if [ "$SF" = false ]; then
 fi
 plan "18 CNVpytor" cnvpytor "$(need "${G}/reference/cnvpytor/gc_hg38.pytor")" && NF+=(--cnvpytor_resources "${G}/reference/cnvpytor")
 plan "05 AnnotSV" annotsv "$(need "${G}/annotsv_annotations/Annotations_Human/Genes/GRCh38")" && NF+=(--annotsv_annotations "${G}/annotsv_annotations")
+if [[ -n "${SV_DEPTH_MIN_BP:-}" ]]; then NF+=(--sv_depth_min_bp "$SV_DEPTH_MIN_BP"); fi
+SV_DEPTH_MASK=${SV_DEPTH_MASK:-"${G}/reference/sv_depth_difficult_grch38.bed.gz"}
+if [[ -f "$SV_DEPTH_MASK" ]]; then NF+=(--sv_depth_mask "$SV_DEPTH_MASK"); fi
 plan "32 pypgx" pypgx "$(need "${G}/reference/pypgx-bundle")" && NF+=(--pypgx_bundle "${G}/reference/pypgx-bundle")
 # Step 33 (sample identity, sex from the reads, nuclear contamination) with the two files setup.sh installs.
 SQ="${G}/reference/somalier/sites.hg38.vcf.gz" VB="${G}/reference/verifybamid2" VP=1000g.phase3.100k.b38.vcf.gz.dat

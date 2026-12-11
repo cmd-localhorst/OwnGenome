@@ -12,6 +12,8 @@ SEX=${2:-}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/alignment-provenance.sh
+. "$(dirname "$0")/lib/alignment-provenance.sh"
 validate_sample "$SAMPLE"
 case "$SEX" in
   ''|male|female) ;;
@@ -51,6 +53,9 @@ else
   echo "  Install it with: ./scripts/setup.sh ${GENOME_DIR}"
 fi
 
+BAM_STAMP=$(alignment_input_stamp "$BAM") || BAM_STAMP=
+REF_STAMP=$(alignment_input_stamp "$REF_FASTA") || REF_STAMP=
+
 echo "[1/3] Calling structural variants..."
 # Delly 2.3.0 renamed the short-read caller from `delly call` to `delly sr`.
 # --sex: the declared sex, or auto (Delly's own default) when none is given.
@@ -87,6 +92,8 @@ echo "[3/3] Indexing VCF..."
 run_in "$BCFTOOLS_IMAGE" \
   bcftools index -f -t \
     "/genome/${SAMPLE}/delly/${SAMPLE}_sv.vcf.gz"
+
+write_alignment_provenance sv-vcf "$BAM" "$REF_FASTA" "${OUTPUT_DIR}/${SAMPLE}_sv.vcf.gz" "$BAM_STAMP" "$REF_STAMP"
 
 echo "=== Delly complete ==="
 echo "Results: ${OUTPUT_DIR}/${SAMPLE}_sv.vcf.gz"

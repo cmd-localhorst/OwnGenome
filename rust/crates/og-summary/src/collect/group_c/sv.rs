@@ -5,6 +5,7 @@
 
 use super::util::{Obj, at, base, cells, count, int, lines, number, s, strs, table, vcf_lines};
 use super::{Ctx, Found, Out};
+use crate::collect::two_hits::IndependentDepth;
 use crate::secondary_findings::{hides, hides_annotsv_span, no_assigned_genes};
 use og_steps::sv::postfilter::{
     BENIGN_MATCH, CLINICAL_COMMON, CLINICAL_COMMON_EXACT, ConsensusSupport, Membership,
@@ -389,6 +390,14 @@ pub fn annotsv(c: &Ctx<'_>) -> Out {
             )
             .set("rule", s(&super::util::or(r, "Rule", "")))
             .set("rule_detail", s(&super::util::or(r, "Rule_detail", "")));
+        let mut row = row;
+        if let Some(depth) = IndependentDepth::from_cells(|key| {
+            let index = evidence_column(key)?;
+            r.cells().get(index).cloned()
+        }) {
+            row.0
+                .extend(depth.fields().map(|(key, value)| (key.to_owned(), value)));
+        }
         if matches!(acmg.as_str(), "4" | "5") {
             keep.push(row.val());
         } else {
@@ -785,11 +794,12 @@ mod tests {
         d.put(
             "S/annotsv/S_sv_class4_5_checked.tsv",
             concat!(
-                "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tCaller\tGene_name\tExon_edge\tPopulation_AF\tPopulation_source\tCommon\tBenign_match\tClinical_common\tClinical_common_exact\tSource_filter\tDisrupted_genes\tFORMAT\tS\n",
-                "MIXED\t20\t1000\t9000\tDEL\t4\tmanta\tLDLR\tno\t0.05\tfixture\tyes\tsame\tunknown\tunknown\tPASS\tLDLR\tGT\t0/1\n",
-                "SHIFTED\t20\t41000\t49000\tDEL\t4\tmanta\tLDLR\tno\t\tno frequency data\tno\tnone\tyes\tno\tPASS\tLDLR\tGT\t0/1\n",
-                "EXACT\t20\t51000\t59000\tDEL\t4\tmanta\tLDLR\tno\t\tfixture\tno\tsame\tyes\tyes\tPASS\tLDLR\tGT\t0/1\n",
-                "NO_MATCH\t20\t61000\t69000\tDEL\t4\tmanta\tLDLR\tno\t\tfixture\tno\tnone\tno\tno\tPASS\tLDLR\tGT\t0/1\n",
+                "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tCaller\tGene_name\tExon_edge\tPopulation_AF\tPopulation_source\tCommon\tBenign_match\tClinical_common\tClinical_common_exact\tSource_filter\tDisrupted_genes\tIndependent_depth_status\tIndependent_depth_detail\tFORMAT\tS\n",
+                "MIXED\t20\t1000\t9000\tDEL\t4\tmanta\tLDLR\tno\t0.05\tfixture\tyes\tsame\tunknown\tunknown\tPASS\tLDLR\t\t\tGT\t0/1\n",
+                "SHIFTED\t20\t41000\t49000\tDEL\t4\tmanta\tLDLR\tno\t\tno frequency data\tno\tnone\tyes\tno\tPASS\tLDLR\t\t\tGT\t0/1\n",
+                "EXACT\t20\t51000\t59000\tDEL\t4\tmanta\tLDLR\tno\t\tfixture\tno\tsame\tyes\tyes\tPASS\tLDLR\t\t\tGT\t0/1\n",
+                "NO_MATCH\t20\t61000\t69000\tDEL\t4\tmanta\tLDLR\tno\t\tfixture\tno\tnone\tno\tno\tPASS\tLDLR\t\t\tGT\t0/1\n",
+                "TECH_CONFLICT\t20\t161000\t1690000\tDUP\t5\tdelly\tLDLR\tno\t\tfixture\tno\tnone\tno\tno\tPASS\tLDLR\tconflicting\tNear-normal depth in the interval.\tGT:RDCN\t0/1:8\n",
             ),
         );
         d.put(
@@ -823,12 +833,24 @@ mod tests {
             .collect();
         assert_eq!(
             review_variants,
-            [&s("DEL chr20:1000-9000"), &s("DEL chr20:41000-49000")]
+            [
+                &s("DEL chr20:1000-9000"),
+                &s("DEL chr20:41000-49000"),
+                &s("DUP chr20:161000-1690000")
+            ]
         );
         assert!(format!("{:?}", report_field(&review[0], "reason")).contains("incomplete"));
         assert!(
             format!("{:?}", report_field(&review[1], "reason"))
                 .contains("similar common structural variant")
+        );
+        assert_eq!(
+            report_field(&review[2], "independent_depth_status"),
+            &s("conflicting")
+        );
+        assert!(
+            format!("{:?}", report_field(&review[2], "reason"))
+                .contains("Near-normal depth in the interval")
         );
         let annotsv = report_field(report_field(sections, "annotsv"), "data");
         let rows = report_rows(annotsv, "rows");

@@ -567,7 +567,11 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
                 .abs() as i128;
             let length = pycompat::fmt::int_grouped(length);
             let summary_genes = if genes.is_empty() { "no gene" } else { &genes };
-            Ok(Some(Finding::new(if text(class) == "5" && !depth_only { Level::Act } else { Level::Review },
+            let evidence = D::new(x, "AnnotSV row");
+            let large_cn = annotsv::large_copy_number(str_val(val(x, "type")), str_val(sv));
+            let review_depth = annotsv::depth_needs_review(&evidence, large_cn)?;
+            let depth = annotsv::depth_text(&evidence, large_cn)?;
+            Ok(Some(Finding::new(if text(class) == "5" && !depth_only && !review_depth { Level::Act } else { Level::Review },
                 "structural-variants", &["sv", &text_or_null(sv)], format!("Large {kind} over {summary_genes}"),
                 format!("A {kind} of {length} bases that AnnotSV ranks class {}. Short reads can misplace large changes: confirm it.", text(class)))
                 .gene(gene)
@@ -576,6 +580,7 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
                 .event(EventKey::from_parts(str_val(val(x, "type")), str_val(sv)))
                 .evidence("Class", class).evidence("Callers", &s(&annotsv_support(summary, &D::new(x, "AnnotSV row"))?))
                 .evidence("Genotype", &genotype)
+                .evidence("Independent depth", &depth.as_deref().map_or(Value::Null, s))
                 .evidence("Benign records", &benign_records(x)?)
                 .evidence_fields(x, &[("Same-size benign record at 1% or more", "clinical_common")])
                 .evidence("Benign-set AF", &frequency(x)?)
@@ -981,6 +986,46 @@ mod tests {
                 .any(|line| line
                     .contains("9 of 30 reads also fit an inherited heterozygous variant"))
         );
+    }
+
+    #[test]
+    fn large_sv_depth_changes_attention_without_changing_the_class() {
+        for (fields, level, wording) in [
+            ("", Level::Review, "Independent depth not assessed"),
+            (
+                r#", "independent_depth_status": "missing""#,
+                Level::Review,
+                "Independent depth missing",
+            ),
+            (
+                r#", "independent_depth_status": "inconclusive""#,
+                Level::Review,
+                "Independent depth inconclusive",
+            ),
+            (
+                r#", "independent_depth_status": "conflicting", "independent_depth_ratio": 1.01"#,
+                Level::Review,
+                "Independent depth conflicting",
+            ),
+            (
+                r#", "independent_depth_status": "supported", "independent_depth_ratio": 1.50"#,
+                Level::Act,
+                "Independent depth supported",
+            ),
+        ] {
+            let summary = parse(&format!(
+                r#""annotsv": {{"state": "ok", "data": {{"consensus": null, "rows": [
+                {{"type": "DUP", "sv": "chr1:1000-2500000", "gt": "0/1", "length": "2499000",
+                  "acmg_class": "5", "genes": ["TEST"], "caller": "delly", "support": 1,
+                  "population_af": null {fields}}}]}}}}"#
+            ));
+            let found = findings_of(&summary);
+            assert_eq!(found.len(), 1);
+            let row = &found[0];
+            assert_eq!(row.level, level, "{wording}");
+            assert!(row.text.contains("class 5"), "{}", row.text);
+            assert!(evidence_of(row).iter().any(|e| e.contains(wording)));
+        }
     }
 
     /// The live card and finding say "no frequency data", tell the
