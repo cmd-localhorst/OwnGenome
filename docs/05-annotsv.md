@@ -170,3 +170,103 @@ The test data cannot show a real class 4 or 5 call: the checks run on made-up An
 - Input: step 15's `duphold/<sample>_sv_filtered.vcf.gz`, Manta's calls after duphold's depth filter, the file the Nextflow `ANNOTSV` reads, with the Delly and CNVpytor calls Manta lacks. Without it (or when Manta's `diploidSV.vcf.gz` is newer), the script annotates Manta's calls and says so. `SV_VCF=<path>` picks another file, for example Sniffles2's. Do not point it at Manta's `candidateSV.vcf.gz`: those are unfiltered candidates, not calls
 - In Nextflow, `ANNOTSV` gets Delly's VCF and CNVpytor's VCF and calls table for the same sample when `delly` and `cnvpytor` are in `--tools`, and runs without them otherwise
 - The annotation databases are not in the Docker image: they live in `${GENOME_DIR}/annotsv_annotations/` (see Annotation Data above)
+
+## Independent depth for large copy-number calls
+
+Step 05 can check large autosomal DEL and DUP intervals using step 16b's existing
+500 bp WGS mosdepth windows. This measurement is independent of the caller's
+copy-number estimate and shares the same read alignment. It requires a matching
+GRCh38 difficult-region BED. Choose the supported WGS range with
+`--sv_depth_min_bp` in Nextflow or `SV_DEPTH_MIN_BP` for the step scripts and
+`run-all.sh`. The initial value, 1,000,000 bp, is a calibration setting.
+
+Prepare a reference mask with the Genome in a Bottle v3.6 GRCh38 low-mappability
+and segmental duplication union and the tandem-repeat and homopolymer union.
+Use a scratch directory for the downloads, then place the derived BED in the
+reference directory. The checksums below pin the source files.
+
+```bash
+giab_base=https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/genome-stratifications/v3.6/GRCh38@all
+curl -fsSL "$giab_base/Union/GRCh38_alllowmapandsegdupregions.bed.gz" -o lowmap.bed.gz
+curl -fsSL "$giab_base/LowComplexity/GRCh38_AllTandemRepeatsandHomopolymers_slop5.bed.gz" -o repeats.bed.gz
+sha256sum -c <<'CHECKSUMS'
+dfcfbbe52e10daa94522087f0e7c4d183da5595379c47845e2c38e594bcb9252  lowmap.bed.gz
+f548d0ca1568d66b434717703d126245ecd3c58c2ea49a773820b4fb6fe4569f  repeats.bed.gz
+CHECKSUMS
+gzip -dc lowmap.bed.gz repeats.bed.gz | gzip -n > sv_depth_difficult_grch38.bed.gz
+```
+
+The loader handles the union and coordinate sorting. The standalone Shell
+path and `run-all.sh` look for
+`$GENOME_DIR/reference/sv_depth_difficult_grch38.bed.gz` by default, with
+`SV_DEPTH_MASK` as an override. A direct Nextflow run uses
+`--sv_depth_mask /path/to/sv_depth_difficult_grch38.bed.gz`.
+Standalone step 05 can take `SV_DEPTH_REGIONS` under `GENOME_DIR`; without
+it, the script checks `mosdepth/` and then `coverage/`.
+
+**Provenance.** Step 16b writes a `*.regions.bed.gz.provenance.tsv` sidecar
+with the window mode, the alignment and reference filesystem identity and
+modification time, and the SHA-256 of the windows. The validator checks those
+inputs and the complete 500 bp autosome grid against the reference index.
+Nextflow connects the same sample and alignment to the SV caller and mosdepth.
+The standalone Shell path also verifies the source VCFs' provenance sidecars.
+Moving a file to a different filesystem or replacing a file invalidates its
+identity. Changing the coverage bytes invalidates their digest. An arbitrary
+`SV_VCF` or older coverage without provenance remains available for review
+with unverified depth. The sidecar fields belong in the sample's local files.
+
+**Method.** The validator uses fully contained 500 bp windows away from the
+breakpoint confidence intervals. It masks non-ACGT reference sequence,
+centromeric and heterochromatic bands, and the supplied difficult regions.
+It takes GC-matched median baselines from unaffected parts of other autosomes,
+excluding known large candidate spans on the control chromosomes. The call
+is compared in 100 kb blocks. Usable controls must come from at least five
+other autosomes. The call needs at least half of its windows, at least five
+usable blocks, and usable blocks in each third. Available local controls are
+checked for broad agreement with the genome-wide baseline. Very low coverage,
+sparse or nonuniform data, and disagreement among controls limit the assessment.
+The exact window count, block range, mask digest and method version are written
+with the measured ratio. Initial effect thresholds are 1.12 / 0.88 for
+directional support and 0.90–1.10 for an approximately flat profile. The
+10th and 90th percentiles of usable block medians define the central range
+used by these rules. These are calibration values. A weak, coherent change
+may reflect mosaicism. Flat depth conflicts with a constitutional one-copy
+change at this resolution and leaves lower-level mosaicism possible. X/Y
+remain inconclusive pending separately validated ploidy and PAR baselines.
+
+| Independent status | Meaning |
+| --- | --- |
+| `supported` | Measurable and spatially coherent change in the called direction. |
+| `conflicting` | Measurable depth near the diploid baseline or coherently in the opposite direction. |
+| `missing` | No independent windows available. |
+| `inconclusive` | Data are present but provenance, reference, resolution or the signal is insufficient. |
+| `not_applicable` | Below the configured size, outside the WGS assay, or outside the method's variant or contig scope. |
+
+The checked TSV adds `Independent_depth_status`, `Independent_depth_source`,
+`Independent_depth_ratio` and `Independent_depth_detail`. It retains the
+original `AnnotSV_class`, the existing rule class, and the source FORMAT
+evidence. With independent assessment requested, a Delly-only RDCN result
+reads `unknown` in the legacy `Depth_support` column. A corrected RDCN is
+still Delly evidence, and a depth gain can support the direction while
+disagreeing with the caller's estimated number of copies. Raw caller VCFs
+remain the source for caller-specific fields. The new status does not
+change caller admission or consensus voting. Calls with a conflict or
+unresolved in-scope evidence go to review in the general SV viewer and the
+ACMG secondary findings. Existing opt-in and reporting rules still apply.
+Older summaries display large calls without this evidence as unassessed.
+
+The public HG002 coverage examples from
+[issue #1829](https://github.com/GeiserX/OwnGenome/issues/1829) are modeled
+as synthetic block profiles in the regression suite. Retrieving the HG002
+alignment and replaying its windows on GRCh38 is a separate calibration
+check. Compare the calls reaching this step with and without the
+[Delly normalization patch](https://github.com/GeiserX/OwnGenome/pull/1865).
+The patch can change admission before step 05.
+
+For an isolated recheck use a separate results directory and the original
+source VCFs, reference and coverage with verifiable provenance. Preserve
+the old report generation for comparison or rollback. The low-level
+`og sv postfilter` interface accepts explicit `--depth-*` inputs. Use it
+with verified same-alignment inputs, and omit `--depth-vcf` for legacy
+output. Reverting the analysis version and selecting its previous report
+generation restores the prior behavior.

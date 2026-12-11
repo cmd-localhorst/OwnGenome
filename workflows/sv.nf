@@ -34,6 +34,7 @@ workflow SV {
     ch_annotsv_annotations // channel: val(path) -- AnnotSV annotations directory or []
     ch_manta_call_regions  // channel: val(path) -- bgzipped BED for Manta --callRegions or []
     ch_manta_call_regions_index // channel: val(path) -- its .tbi or []
+    ch_sv_depth       // channel: [meta, mosdepth windows, provenance] when present
 
     main:
     ch_versions = Channel.empty()
@@ -120,17 +121,25 @@ workflow SV {
             .join(ch_cnvpytor_calls, remainder: true)
             .filter { row -> row[1] != null && row[2] != null }
             .map { meta, vcf, calls -> [meta, [vcf: vcf, calls: calls]] }
+        ch_depth_pair = ch_sv_depth.map { meta, regions, provenance ->
+            [meta, [regions: regions, provenance: provenance]]
+        }
         ch_annotsv_input = ch_duphold_vcf
             .join(ch_delly_vcf, remainder: true)
             .join(ch_cnvpytor_pair, remainder: true)
+            .join(ch_bam, remainder: true)
+            .join(ch_depth_pair, remainder: true, failOnDuplicate: true)
             .filter { row -> row[1] != null }
-            .map { meta, sv_vcf, delly_vcf, cnvpytor ->
-                [meta, sv_vcf, delly_vcf ?: [], cnvpytor?.vcf ?: [], cnvpytor?.calls ?: []]
+            .map { meta, sv_vcf, delly_vcf, cnvpytor, bam, bai, depth ->
+                [meta, sv_vcf, delly_vcf ?: [], cnvpytor?.vcf ?: [], cnvpytor?.calls ?: [],
+                 depth ? bam : [], depth?.regions ?: [], depth?.provenance ?: []]
             }
         ANNOTSV(ch_annotsv_input, ch_annotsv_annotations,
                 Channel.value(file("${projectDir}/assets/par_grch38.bed", checkIfExists: true)),
                 Channel.value(file("${projectDir}/assets/sv_rule_regions.tsv", checkIfExists: true)),
-                Channel.value(file("${projectDir}/bin/annotsv-deletions.tcl", checkIfExists: true)))
+                Channel.value(file("${projectDir}/bin/annotsv-deletions.tcl", checkIfExists: true)),
+                ch_reference, ch_reference_fai,
+                Channel.value(params.sv_depth_mask ? file(params.sv_depth_mask, checkIfExists: true) : []))
         ch_annotsv_raw     = ANNOTSV.out.input_vcf
         ch_annotsv_tsv     = ANNOTSV.out.annotated_tsv
         ch_annotsv_checked = ANNOTSV.out.class4_5_checked

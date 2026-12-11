@@ -291,3 +291,7 @@ fn json(d: &Data) -> Option<&Value> {
 
 #[cfg(test)]
 mod tests;
+
+pub use og_steps::sv::independent_depth::{
+    legacy_large_copy_number, needs_review as sv_depth_needs_review,
+};

@@ -16,6 +16,7 @@
 
 pub mod add_callers;
 pub mod consensus_check;
+pub mod independent_depth;
 pub mod postfilter;
 pub mod survivor_prep;
 

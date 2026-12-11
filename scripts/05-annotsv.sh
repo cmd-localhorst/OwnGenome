@@ -24,6 +24,8 @@ SEX=${2:-}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/alignment-provenance.sh
+. "$(dirname "$0")/lib/alignment-provenance.sh"
 validate_sample "$SAMPLE"
 case "$SEX" in
   ''|male|female) ;;
@@ -106,12 +108,14 @@ mkdir -p "$OUTPUT_DIR"
 # that file alone is annotated.
 EXTRA_ARGS=()
 CALLER_NAME=sv_vcf
+SOURCE_VCFS=("$MANTA_VCF")
 if [ -z "${SV_VCF:-}" ]; then
   CALLER_NAME=manta
   DELLY_VCF="${SAMPLE_DIR}/delly/${SAMPLE}_sv.vcf.gz"
   CNVPYTOR_VCF="${SAMPLE_DIR}/cnvpytor/${SAMPLE}_cnvs.vcf.gz"
   if [ -f "$DELLY_VCF" ]; then
     EXTRA_ARGS+=(--delly "$(cpath "$DELLY_VCF")")
+    SOURCE_VCFS+=("$DELLY_VCF")
     echo "Delly: long calls need read depth (RDCN) to agree; sex ${SEX:-not given (1 or 2 copies of chrX and chrY outside the PARs both count as normal)}."
   else
     echo "Delly: no ${DELLY_VCF#"$GENOME_DIR"/} (scripts/19-delly.sh), so no Delly calls are added."
@@ -119,6 +123,7 @@ if [ -z "${SV_VCF:-}" ]; then
   if [ -f "$CNVPYTOR_VCF" ]; then
     if [ -f "${SAMPLE_DIR}/cnvpytor/${SAMPLE}_cnvs.txt" ]; then
       EXTRA_ARGS+=(--cnvpytor "$(cpath "$CNVPYTOR_VCF")")
+      SOURCE_VCFS+=("$CNVPYTOR_VCF")
     else
       echo "CNVpytor: no native calls table from step 18, so reference-gap quality is unknown and no calls are added."
     fi
@@ -192,12 +197,43 @@ if [ -s "$GENES_BED" ]; then
 else
   echo "Exon edges: no ${GENES_BED#"$GENOME_DIR"/} in the annotation data, so no deletion is checked against them."
 fi
+# Bind the windows to this step's BAM and reference. An explicit source VCF
+# has no guaranteed alignment association. Leave that association unset.
+DEPTH_ARGS=(--depth-vcf "$(cpath "$INPUT_VCF")" --depth-min-bp "${SV_DEPTH_MIN_BP:-1000000}")
+DEPTH_REGIONS=${SV_DEPTH_REGIONS:-"${SAMPLE_DIR}/mosdepth/${SAMPLE}.regions.bed.gz"}
+if [[ -z "${SV_DEPTH_REGIONS:-}" && ! -f "$DEPTH_REGIONS" ]]; then
+  DEPTH_REGIONS="${SAMPLE_DIR}/coverage/${SAMPLE}.regions.bed.gz"
+fi
+if [[ -f "$DEPTH_REGIONS" ]]; then
+  DEPTH_ARGS+=(--depth-regions "$(cpath "$DEPTH_REGIONS")"
+    --depth-manifest "$(cpath "${DEPTH_REGIONS}.provenance.tsv")")
+fi
+DEPTH_BAM="${SAMPLE_DIR}/aligned/${SAMPLE}_sorted.bam"
+if [[ -z "${SV_VCF:-}" && -f "$DEPTH_REGIONS" && -f "$DEPTH_BAM" && -f "$REF_FASTA" ]]; then
+  BAM_STAMP=$(alignment_input_stamp "$DEPTH_BAM") || BAM_STAMP=
+  REF_STAMP=$(alignment_input_stamp "$REF_FASTA") || REF_STAMP=
+  SOURCE_BOUND=true
+  for source in "${SOURCE_VCFS[@]}"; do
+    if ! matching_alignment_provenance sv-vcf "$source" "$BAM_STAMP" "$REF_STAMP"; then
+      SOURCE_BOUND=false
+      break
+    fi
+  done
+  if "$SOURCE_BOUND"; then DEPTH_ARGS+=(--depth-alignment "$(cpath "$DEPTH_BAM")"); fi
+fi
+if [[ -n "${REF_FASTA:-}" ]]; then
+  DEPTH_ARGS+=(--depth-reference "$REF_FASTA_C" --depth-fai "$(cpath "${REF_FASTA}.fai")")
+fi
+DEPTH_MASK=${SV_DEPTH_MASK:-"${GENOME_DIR}/reference/sv_depth_difficult_grch38.bed.gz"}
+if [[ -f "$DEPTH_MASK" ]]; then
+  DEPTH_ARGS+=(--depth-mask "$(cpath "$DEPTH_MASK")")
+fi
 run_in --cpus 1 --memory 2g -v "${PGP_ROOT}/bin:/pgp-bin:ro" \
   -v "${RULES_TSV}:/pgp/sv_rule_regions.tsv:ro" \
   -v "${PGP_ROOT}/assets/par_grch38.bed:/pgp/par_grch38.bed:ro" "${ANNOTSV_IMAGE}" \
   /pgp-bin/og sv postfilter --class45 "$(cpath "$CLASS45")" ${GENES_ARGS[@]+"${GENES_ARGS[@]}"} \
     --benign-dir "$(cpath "$BENIGN_DIR")" --rules /pgp/sv_rule_regions.tsv \
-    --sex "$SEX" --par-bed /pgp/par_grch38.bed --out "$(cpath "$CHECKED")"
+    --sex "$SEX" --par-bed /pgp/par_grch38.bed "${DEPTH_ARGS[@]}" --out "$(cpath "$CHECKED")"
 
 echo "=== AnnotSV complete ==="
 echo "Input: ${INPUT_VCF}"

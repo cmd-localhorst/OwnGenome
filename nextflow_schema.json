@@ -526,6 +526,17 @@
                     "description": "AnnotSV annotation directory (contains Annotations_Human/), built once with AnnotSV's INSTALL_annotations.sh. Required by annotsv: the AnnotSV image ships no annotation data.",
                     "fa_icon": "fas fa-database"
                 },
+                "sv_depth_min_bp": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 1000000,
+                    "description": "Starting size for independent WGS depth validation of deletions and duplications."
+                },
+                "sv_depth_mask": {
+                    "type": "string",
+                    "format": "file-path",
+                    "description": "GRCh38 difficult-region BED (plain or gzip) covering low mappability, repeats and segmental duplications for independent SV depth validation."
+                },
                 "delly_exclude": {
                     "type": "string",
                     "format": "file-path",

@@ -9,6 +9,8 @@ SAMPLE=${1:?Usage: $0 <sample_name>}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/alignment-provenance.sh
+. "$(dirname "$0")/lib/alignment-provenance.sh"
 validate_sample "$SAMPLE"
 SAMPLE_DIR="${GENOME_DIR}/${SAMPLE}"
 BAM="${SAMPLE_DIR}/aligned/${SAMPLE}_sorted.bam"
@@ -84,6 +86,9 @@ cnvpytor_run() {
     "${CNVPYTOR_IMAGE}" "$@"
 }
 
+BAM_STAMP=$(alignment_input_stamp "$BAM") || BAM_STAMP=
+REF_STAMP=$(alignment_input_stamp "$REF_FASTA") || REF_STAMP=
+
 echo "[1/6] Importing read depth from BAM..."
 cnvpytor_run cnvpytor -root "$PYTOR" -rd "/genome/${SAMPLE}/aligned/${SAMPLE}_sorted.bam" -chrom "${CANONICAL_CHROMS[@]}" -j 4
 
@@ -129,6 +134,8 @@ run_in --cpus 2 --memory 4g \
 rm -f "${OUTPUT_DIR}/${SAMPLE}_cnvs.raw.vcf"
 
 CNV_COUNT=$(wc -l < "${OUTPUT_DIR}/${SAMPLE}_cnvs.txt")
+write_alignment_provenance sv-vcf "$BAM" "$REF_FASTA" "${OUTPUT_DIR}/${SAMPLE}_cnvs.vcf.gz" "$BAM_STAMP" "$REF_STAMP"
+
 echo "=== CNVpytor complete ==="
 echo "Total CNVs called: ${CNV_COUNT}"
 echo "Calls (TSV): ${OUTPUT_DIR}/${SAMPLE}_cnvs.txt"

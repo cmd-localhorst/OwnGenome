@@ -111,6 +111,39 @@ pub fn no_frequency(x: &D<'_>) -> Result<bool, Malformed> {
             .is_some_and(|v| v.is(NO_FREQUENCY)))
 }
 
+/// A stored depth assessment, or an explicit indication that an older
+/// large copy-number call has no independent assessment.
+pub fn depth_text(x: &D<'_>, large_copy_number: bool) -> Result<Option<String>, Malformed> {
+    let Some(status) = x.opt("independent_depth_status")? else {
+        return Ok(
+            large_copy_number.then(|| "Independent depth not assessed in this result.".into())
+        );
+    };
+    let mut text = format!("Independent depth {}", status.string()?.replace('_', " "));
+    if let Some(ratio) = x.opt("independent_depth_ratio")? {
+        text += &format!(" (ratio {:.3})", ratio.num()?);
+    }
+    text.push('.');
+    if let Some(source) = x.opt("independent_depth_source")?.filter(|d| d.truthy()) {
+        text += &format!(" Measured with {}.", source.text()?);
+    }
+    if let Some(detail) = x.opt("independent_depth_detail")?.filter(|d| d.truthy()) {
+        text += &format!(" {}", detail.text()?);
+    }
+    Ok(Some(text))
+}
+
+pub use og_summary::collect::group_c::legacy_large_copy_number as large_copy_number;
+
+pub fn depth_needs_review(x: &D<'_>, large_copy_number: bool) -> Result<bool, Malformed> {
+    x.opt("independent_depth_status")?
+        .map_or(Ok(large_copy_number), |status| {
+            Ok(og_summary::collect::group_c::sv_depth_needs_review(
+                status.string()?,
+            ))
+        })
+}
+
 /// The exon-edge, benign-set and rule flags of one class 4-5 SV.
 pub fn flags(x: &D<'_>) -> Result<Vec<String>, Malformed> {
     let mut out = Vec::new();
@@ -165,6 +198,9 @@ pub fn flags(x: &D<'_>) -> Result<Vec<String>, Malformed> {
         if class == "4" || class == "5" {
             out.push(format!("rule {}: {}", x.s("rule")?, detail.text()?));
         }
+    }
+    if let Some(depth) = depth_text(x, large_copy_number(&x.s("type")?, &x.s("sv")?))? {
+        out.push(depth);
     }
     Ok(out)
 }

@@ -4,11 +4,15 @@ use super::phase::{Evidence, Scope};
 use super::text::{self, EvidenceRows, cell, rows};
 use indexmap::IndexMap;
 use og_cn::catalog::{Catalog, Locus};
+use og_steps::sv::independent_depth::{
+    DETAIL, RATIO, SOURCE, STATUS, legacy_large_copy_number, needs_review,
+};
 use og_steps::sv::postfilter::{
     CLINICAL_COMMON, CLINICAL_COMMON_EXACT, ConsensusSupport, DISRUPTED_GENES, Membership,
     SOURCE_FILTER,
 };
 use pycompat::csv::DictRow;
+use pycompat::json::Value;
 use pycompat::text::isdigit;
 use std::collections::HashMap;
 
@@ -47,9 +51,72 @@ pub struct SvRow {
     /// BED record at identical boundaries.
     pub common: bool,
     pub clinical_common: Option<String>,
+    pub independent_depth: Option<IndependentDepth>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndependentDepth {
+    pub status: String,
+    pub detail: String,
+    pub source: String,
+    pub ratio: Option<f64>,
+}
+
+impl IndependentDepth {
+    pub(super) fn from_cells(read: impl Fn(&'static str) -> Option<String>) -> Option<Self> {
+        let status = read(STATUS)?;
+        if status.is_empty() {
+            return None;
+        }
+        Some(Self {
+            status,
+            detail: read(DETAIL).unwrap_or_default(),
+            source: read(SOURCE).unwrap_or_default(),
+            ratio: read(RATIO)
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0),
+        })
+    }
+
+    pub(super) fn fields(&self) -> [(&'static str, Value); 4] {
+        [
+            ("independent_depth_status", Value::Str(self.status.clone())),
+            ("independent_depth_detail", Value::Str(self.detail.clone())),
+            ("independent_depth_source", Value::Str(self.source.clone())),
+            (
+                "independent_depth_ratio",
+                self.ratio.map_or(Value::Null, Value::Float),
+            ),
+        ]
+    }
+
+    fn needs_review(&self) -> bool {
+        needs_review(&self.status)
+    }
 }
 
 impl SvRow {
+    fn depth_unresolved(&self) -> bool {
+        self.independent_depth.as_ref().map_or_else(
+            || legacy_large_copy_number(self.sv_type.as_deref().unwrap_or_default(), &self.sv),
+            IndependentDepth::needs_review,
+        )
+    }
+
+    pub(super) fn depth_review(&self) -> Option<String> {
+        if !self.depth_unresolved() {
+            return None;
+        }
+        let Some(evidence) = &self.independent_depth else {
+            return Some("Independent depth not assessed in this result.".into());
+        };
+        Some(
+            format!("Independent depth {}. {}", evidence.status, evidence.detail)
+                .trim()
+                .to_owned(),
+        )
+    }
+
     /// `str(acmg_class)`.
     pub fn class(&self) -> &str {
         self.acmg_class.as_deref().unwrap_or("None")
@@ -173,6 +240,9 @@ pub(super) fn read_annotsv_with_rows(
                 support,
                 common: evidence(CLINICAL_COMMON_EXACT).flatten() == Some("yes"),
                 clinical_common: evidence(CLINICAL_COMMON).flatten().map(str::to_owned),
+                independent_depth: IndependentDepth::from_cells(|key| {
+                    evidence(key).flatten().map(str::to_owned)
+                }),
             }
         })
         .filter(|x| matches!(x.class(), "4" | "5"))
@@ -770,7 +840,10 @@ pub(super) fn locus_records(inp: &DeletionInputs) -> (Vec<Deletion>, Vec<String>
         Ok(None) => unread.push("AnnotSV (step 05): no table".into()),
         Ok(Some(rows)) => {
             read.push("AnnotSV class 4 and 5 deletions (step 05)".into());
-            for x in rows {
+            if rows.iter().any(SvRow::depth_unresolved) {
+                unread.push("AnnotSV has calls with unresolved independent depth".into());
+            }
+            for x in rows.iter().filter(|x| !x.depth_unresolved()) {
                 let Some((chrom, span)) = x.sv.rsplit_once(':') else {
                     continue;
                 };

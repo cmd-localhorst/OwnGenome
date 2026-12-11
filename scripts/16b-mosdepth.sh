@@ -21,6 +21,8 @@ GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 THREADS=${THREADS:-4}   # common.sh defaults to 8
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/alignment-provenance.sh
+. "$(dirname "$0")/lib/alignment-provenance.sh"
 validate_sample "$SAMPLE"
 ALIGN_DIR=${ALIGN_DIR:-aligned}
 SAMPLE_DIR="${GENOME_DIR}/${SAMPLE}"
@@ -151,6 +153,10 @@ else
 fi
 
 echo "Computing coverage statistics..."
+PROVENANCE_MODE=wgs-500-fast-mapq0
+if [[ -n "${CAPTURE_BED:-}" ]]; then PROVENANCE_MODE=capture; fi
+BAM_STAMP=$(alignment_input_stamp "$BAM") || BAM_STAMP=
+REF_STAMP=$(alignment_input_stamp "$REF_FASTA") || REF_STAMP=
 run_in --cpus "${THREADS}" --memory 4g \
   "${MOSDEPTH_IMAGE}" \
   mosdepth \
@@ -161,6 +167,9 @@ run_in --cpus "${THREADS}" --memory 4g \
     --thresholds 1,5,10,15,20,30,50 \
     "/genome/${SAMPLE}/mosdepth/${SAMPLE}" \
     "/genome/${SAMPLE}/${ALIGN_DIR}/${SAMPLE}_sorted.bam"
+
+write_alignment_provenance "$PROVENANCE_MODE" "$BAM" "$REF_FASTA" \
+  "${OUTPUT_DIR}/${SAMPLE}.regions.bed.gz" "$BAM_STAMP" "$REF_STAMP"
 
 rm -f "$CALLABLE" "$CALLABLE_EXONS"
 callability_pass

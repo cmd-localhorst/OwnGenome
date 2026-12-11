@@ -17,6 +17,8 @@ SAMPLE=${1:?Usage: $0 <sample_name>}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/alignment-provenance.sh
+. "$(dirname "$0")/lib/alignment-provenance.sh"
 validate_sample "$SAMPLE"
 ALIGN_DIR=${ALIGN_DIR:-aligned}
 SAMPLE_DIR="${GENOME_DIR}/${SAMPLE}"
@@ -56,6 +58,7 @@ if [ -f "$DIPLOID" ] && [ -f "${DIPLOID}.tbi" ] && [ -f "$RAW" ] && [ -f "${RAW}
   exit 0
 fi
 
+BAM_STAMP='' REF_STAMP=''
 if [ -f "$RAW" ] || { [ -f "$DIPLOID" ] && [ -f "${DIPLOID}.tbi" ]; }; then
   # Manta finished earlier (a run from before the inversion conversion, or one
   # stopped during it): only the conversion below is left.
@@ -73,6 +76,8 @@ else
         "${MANTA_IMAGE}" \
         rm -rf "/genome/${SAMPLE}/manta"
     fi
+    BAM_STAMP=$(alignment_input_stamp "$BAM") || BAM_STAMP=
+    REF_STAMP=$(alignment_input_stamp "$REF") || REF_STAMP=
     echo "Configuring Manta..."
     run_in \
       --cpus "$THREADS" --memory 16g \
@@ -156,6 +161,9 @@ else
   echo "Inversion conversion: ${N_BND} inversion breakend records in, ${N_INV} SVTYPE=INV records out"
 fi
 
+if [[ -n "$BAM_STAMP" && -n "$REF_STAMP" ]]; then
+  write_alignment_provenance sv-vcf "$BAM" "$REF" "$DIPLOID" "$BAM_STAMP" "$REF_STAMP"
+fi
 echo "=== Manta complete ==="
 echo "Diploid SVs: ${DIPLOID} (Manta's own file: ${RAW})"
 echo "Candidates: ${VARIANTS}/candidateSV.vcf.gz"

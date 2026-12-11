@@ -697,6 +697,9 @@ fn sf_structural(
             f.insert("caller".into(), opt_s(x.caller.as_deref()));
             f.insert("support".into(), opt_int(x.support));
             f.insert("via".into(), opt_s(via.as_deref()));
+            if let Some(depth) = &x.independent_depth {
+                f.extend(depth.fields().map(|(key, value)| (key.to_owned(), value)));
+            }
             let partial =
                 x.gt.as_deref()
                     .and_then(|gt| Gt::parse(gt.as_bytes()))
@@ -709,6 +712,10 @@ fn sf_structural(
                     Some("no") => None,
                     _ => Some("Population evidence for a comparable structural variant is incomplete. Review the breakpoints and coding effect.".into()),
                 }
+            };
+            let apart = match (x.depth_review(), apart) {
+                (Some(depth), Some(other)) => Some(format!("{depth} {other}")),
+                (depth, other) => depth.or(other),
             };
             out.push(Cand {
                 kind: Kind::Sv,

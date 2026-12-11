@@ -37,11 +37,14 @@ process MOSDEPTH {
     tuple val(meta), path(bam), path(bai)
     path(callability_tables)  // assets/callability_genes.tsv, and assets/callability_exons.tsv when exons are measured
     path(capture_bed)         // --capture_bed with --model_type WES, or []
+    path(reference)           // binds WGS windows to the run's reference
+    path(provenance_script)
 
     output:
     tuple val(meta), path("*.mosdepth.summary.txt"),     emit: summary
     tuple val(meta), path("*.mosdepth.global.dist.txt"), emit: global_dist
     tuple val(meta), path("*.regions.bed.gz"),           emit: regions_bed, optional: true
+    tuple val(meta), path("*.regions.bed.gz"), path("*.regions.bed.gz.provenance.tsv"), emit: sv_depth, optional: true
     tuple val(meta), path("*.thresholds.bed.gz"),        emit: thresholds_bed, optional: true
     tuple val(meta), path("*_callability*.bed.gz"),      emit: callability   // the gene table, and the exon table when exons were measured
     path "versions.yml",                                 emit: versions
@@ -51,7 +54,11 @@ process MOSDEPTH {
 
     script:
     def prefix = task.ext.prefix ?: "${meta.id}"
+    def mode = capture_bed ? 'capture' : 'wgs-500-fast-mapq0'
     """
+    source "${provenance_script}"
+    bam_stamp=\$(alignment_input_stamp "${bam}") || bam_stamp=
+    ref_stamp=\$(alignment_input_stamp "${reference}") || ref_stamp=
     mosdepth \\
         ${mosdepth_by(capture_bed)} \\
         --fast-mode \\
@@ -60,6 +67,7 @@ process MOSDEPTH {
         --thresholds 1,5,10,15,20,30,50 \\
         ${prefix} \\
         ${bam}
+    write_alignment_provenance ${mode} "${bam}" "${reference}" "${prefix}.regions.bed.gz" "\$bam_stamp" "\$ref_stamp"
 
     # Gene callability, as scripts/16b-mosdepth.sh: the genes with a position
     # (not the ALT-only ones) and the coding exons of those genes in the exon
@@ -114,11 +122,15 @@ process MOSDEPTH {
     stub:
     // The stub prints the windows the script passes (tests/e2e/nf-exome-1-stub.sh reads them).
     def prefix = task.ext.prefix ?: "${meta.id}"
+    def mode = capture_bed ? 'capture' : 'wgs-500-fast-mapq0'
     """
     echo "mosdepth options: ${mosdepth_by(capture_bed)}"
     touch ${prefix}.mosdepth.summary.txt
     touch ${prefix}.mosdepth.global.dist.txt
     echo | gzip > ${prefix}.regions.bed.gz
+    source "${provenance_script}"
+    write_alignment_provenance ${mode} "${bam}" "${reference}" "${prefix}.regions.bed.gz" \\
+        "\$(alignment_input_stamp "${bam}")" "\$(alignment_input_stamp "${reference}")"
     echo | gzip > ${prefix}_callability.bed.gz
 
     cat <<-END_VERSIONS > versions.yml

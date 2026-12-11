@@ -204,7 +204,12 @@ pub fn counted(sf: &D<'_>) -> Result<Vec<bool>, Malformed> {
     }
     out.extend(std::iter::repeat_n(false, sf.at("high_impact")?.len()?));
     if let Some(sv) = sf.get("structural")? {
-        out.extend(std::iter::repeat_n(true, sv.len()?));
+        for x in sv.items()? {
+            out.push(!super::annotsv::depth_needs_review(
+                &x,
+                large_sv(&x.s("variant")?),
+            )?);
+        }
     }
     Ok(out)
 }
@@ -230,6 +235,12 @@ pub fn consensus_ran(s: &Summary) -> Result<bool, Malformed> {
         return Ok(false);
     }
     d.flag("consensus")
+}
+
+fn large_sv(variant: &str) -> bool {
+    variant
+        .split_once(' ')
+        .is_some_and(|(kind, locus)| super::annotsv::large_copy_number(kind, locus))
 }
 
 /// The secondary findings as rows, the same in both reports: ClinVar hits,
@@ -282,12 +293,15 @@ pub fn rows(sf: &D<'_>, consensus: bool) -> Result<Vec<Row>, Malformed> {
                 Some(v) => format!("; through {}", v.text()?),
                 None => String::new(),
             };
+            let variant = x.s("variant")?;
+            let depth = super::annotsv::depth_text(&x, large_sv(&variant))?
+                .map_or_else(String::new, |text| format!(" {text}"));
             out.push((
                 x.s("gene")?,
-                x.s("variant")?,
+                variant,
                 ".".to_owned(),
                 format!(
-                    "AnnotSV class {}, {support}{via}{}",
+                    "AnnotSV class {}, {support}{via}{}{depth}",
                     x.s("acmg_class")?,
                     extra(&x, true)?
                 ),

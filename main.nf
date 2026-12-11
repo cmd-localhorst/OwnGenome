@@ -1149,7 +1149,8 @@ workflow {
         ch_delly_exclude,
         ch_annotsv_annotations,
         ch_manta_call_regions,
-        ch_manta_call_regions_index
+        ch_manta_call_regions_index,
+        BAM_ANALYSIS.out.sv_depth
     )
 
     // ═══════════════════════════════════════════════════════════════════
