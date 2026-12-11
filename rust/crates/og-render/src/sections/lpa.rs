@@ -1,7 +1,8 @@
 //! Step 46's LPA KIV-2 repeat count with its 95% interval, the KIV-2
-//! 4925G>A null allele, step 42's two LPA risk variants, the flag and the
+//! 4925G>A null allele, step 42's two LPA markers, the flag and the
 //! advice: the same lines in both reports.
 
+use og_summary::lpa::{C_MARKER, C_MARKER_CAVEAT, evidence};
 use pycompat::json::Value;
 
 use crate::html;
@@ -85,6 +86,16 @@ pub fn lines(d: &Section<'_>) -> Result<Vec<String>, Malformed> {
     };
     for v in variants {
         let path = "sections.lpa.data.variants[]";
+        let rsid = py(need_v(v, "rsid", path)?)?;
+        let genotype = py(need_v(v, "genotype", path)?)?;
+        if rsid == C_MARKER {
+            if is_str(get(v, "status", path)?, "called") {
+                out.push(format!("{rsid}: {genotype}. {C_MARKER_CAVEAT}"));
+            } else {
+                out.push(format!("{rsid}: not read."));
+            }
+            continue;
+        }
         let n = need_v(v, "risk_alleles", path)?;
         let count = if matches!(n, Value::Null) {
             "not read".to_owned()
@@ -92,11 +103,7 @@ pub fn lines(d: &Section<'_>) -> Result<Vec<String>, Malformed> {
             let s = if py_eq(n, &Value::Int(1)) { "" } else { "s" };
             format!("{} risk allele{s}", py(n)?)
         };
-        out.push(format!(
-            "{}: {} ({count})",
-            py(need_v(v, "rsid", path)?)?,
-            py(need_v(v, "genotype", path)?)?
-        ));
+        out.push(format!("{rsid}: {genotype} ({count})"));
     }
     if !d.get("variants")?.is_some_and(truthy) {
         out.push(
@@ -104,7 +111,7 @@ pub fn lines(d: &Section<'_>) -> Result<Vec<String>, Malformed> {
                 .to_owned(),
         );
     }
-    out.push(dot("flag_text")?);
+    out.push(evidence(d.data).message());
     out.push(dot("advice")?);
     Ok(out)
 }
@@ -118,7 +125,7 @@ pub fn text(s: &Summary) -> Result<Vec<String>, Malformed> {
     let Some(head) = text::head(
         s,
         "lpa",
-        Some("Lp(a): LPA KIV-2 Repeat Count and Risk Variants"),
+        Some("Lp(a): LPA KIV-2 Repeat Count and LPA Markers"),
     )?
     else {
         return Ok(Vec::new());
@@ -141,9 +148,9 @@ pub fn html(s: &Summary) -> Result<HtmlPart, Malformed> {
     let mut body = Vec::new();
     let mut caveats = Vec::new();
     if shows_body(&d) {
-        if is_str(d.get("flag")?, "high") {
+        if evidence(d.data).has_signal() {
             body.push(Line::Stat(
-                "Genetic sign of high Lp(a)".to_owned(),
+                "Genetic findings associated with higher Lp(a)".to_owned(),
                 Inline::Badge("Yes".to_owned(), Colour::Yellow),
             ));
         }

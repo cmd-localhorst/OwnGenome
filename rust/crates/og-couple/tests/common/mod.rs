@@ -45,7 +45,27 @@ impl Drop for Dir {
 /// Runs `og couple TOOL ARGS` in the process: the exit code, and stdout
 /// followed by stderr.
 pub fn og(tool: &str, args: &[&str]) -> (u8, String) {
-    let argv: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    let mut argv: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    // The older synthetic VCF fixtures use S as a sample-name placeholder.
+    for (i, arg) in args.iter().enumerate().skip(1) {
+        if !matches!(args[i - 1], "--clinvar" | "--delly" | "--eh") {
+            continue;
+        }
+        let Some((sample, path)) = arg.split_once('=') else {
+            continue;
+        };
+        let Ok(vcf) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let mut lines = vcf.split_inclusive('\n');
+        if !lines.any(|l| l.starts_with("#CHROM\t") && l.ends_with("\tS\n")) {
+            continue;
+        }
+        let vcf = vcf.replacen("\tFORMAT\tS\n", &format!("\tFORMAT\t{sample}\n"), 1);
+        let bound = format!("{path}.{sample}.vcf");
+        std::fs::write(&bound, vcf).unwrap();
+        argv[i] = format!("{sample}={bound}");
+    }
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let rc = match tool {
         "screen" => og_couple::screen::cli(&argv, &mut out, &mut err),

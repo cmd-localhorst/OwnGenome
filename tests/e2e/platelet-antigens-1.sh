@@ -2,13 +2,11 @@
 # Step 41's platelet (HPA) and neutrophil (HNA) antigens, through the real
 # step and its pinned images. The fixture's slices hold none of these genes,
 # so the case writes a synthetic VCF with planted genotypes at the sites of
-# assets/bloodtype_markers.tsv (no BAM: a site with no record is read as the
-# reference allele, confidence medium, when its system has a record at one
-# of its sites; a system with none is not assessed) and checks the rows:
+# assets/bloodtype_markers.tsv and checks the rows without a BAM:
 #   - HPA-1 1/1 is HPA-1(a-b+), and the note says the person lacks HPA-1a,
 #     with FNAIT and anti-HPA-1a;
 #   - HPA-6 0/1, HNA-3 0/1 and HNA-4 1/1 flip those systems;
-#   - four FCGR3B markers 0/1 (with c.194 0/1) give HNA-1a/1b at confidence low;
+#   - four FCGR3B markers 0/1, with c.194 0/1 and c.233 0/0, give HNA-1a/1b at confidence low;
 #   - control: the same step on a VCF with 0/0 at those sites gives the
 #     reference phenotypes, so the checks above see the planted genotypes.
 . "$(dirname "$0")/lib.sh"
@@ -38,9 +36,9 @@ cell() {
 
 # --- planted -----------------------------------------------------------------------
 vcf "${T}/planted.vcf.gz" HPA1_176:1/1 HPA6_1544:0/1 HNA3_461:0/1 HNA4_230:1/1 \
-  FCGR3B_108:0/1 FCGR3B_114:0/1 FCGR3B_194:0/1 FCGR3B_244:0/1 FCGR3B_316:0/1
+  FCGR3B_108:0/1 FCGR3B_114:0/1 FCGR3B_194:0/1 FCGR3B_233:0/0 FCGR3B_244:0/1 FCGR3B_316:0/1
 check_eq "planted records in the VCF" \
-  "$(docker run --rm -v "${E2E_WORK}:${E2E_WORK}" "$BCFTOOLS_IMAGE" bcftools view -H "${T}/planted.vcf.gz" | wc -l | tr -d ' ')" 9
+  "$(docker run --rm -v "${E2E_WORK}:${E2E_WORK}" "$BCFTOOLS_IMAGE" bcftools view -H "${T}/planted.vcf.gz" | wc -l | tr -d ' ')" 10
 P="${SAMPLE}plt"
 sample "$P" "${T}/planted.vcf.gz"
 run_step 41-bloodtype.sh "$P"; check_step_exit 41-bloodtype.sh
@@ -59,7 +57,7 @@ check_eq "HNA-1 from FCGR3B: a+b+, FCGR3B*01/FCGR3B*02, low" \
   "$(cell "$P" HNA-1 phenotype) $(cell "$P" HNA-1 genotype) $(cell "$P" HNA-1 confidence)" \
   "HNA-1(a+b+c-) FCGR3B*01/FCGR3B*02 low"
 check "the evidence file has the HNA-1 sites as called" \
-  test "$(awk -F'\t' '$2 ~ /^FCGR3B_/ && $9 == "called"' "${G}/${P}/bloodtype/${P}_bloodtype_evidence.tsv" | wc -l)" -eq 5
+  test "$(awk -F'\t' '$2 ~ /^FCGR3B_/ && $9 == "called"' "${G}/${P}/bloodtype/${P}_bloodtype_evidence.tsv" | wc -l)" -eq 6
 
 # --- control: the reference allele at these sites --------------------------------------
 vcf "${T}/none.vcf.gz" KEL_578:0/1 HPA1_176:0/0 HNA4_230:0/0 HNA3_461:0/0

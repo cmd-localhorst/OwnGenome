@@ -15,8 +15,8 @@
 # og dev steps-check checks this table against run-all.sh, main.nf, modules/local and the summary's sections.
 step	label	tool	recorded	processes	sections	upstream	hours	hours_from	hours_low	reads
 01b	fastp (read trimming)		no	FASTP			0.33	measured	0.25	
-02	Alignment (minimap2)		no	MINIMAP2_INDEX,ALIGN_MINIMAP2,CRAM_TO_BAM	read_count	01b	5.4	measured	3.85	
-03	Variant calling (DeepVariant)		no	DEEPVARIANT,VCF_PRECHECK	variants	02	13.5	measured	8.8333	
+02	Alignment (minimap2)		no	MINIMAP2_INDEX,ALIGN_MINIMAP2,CRAM_TO_BAM,ALIGNMENT_PRECHECK	read_count	01b	5.4	measured	3.85	
+03	Variant calling (DeepVariant)		no	DEEPVARIANT,VCF_PRECHECK,GVCF_PRECHECK	variants	02	13.5	measured	8.8333	
 03a	GATK HaplotypeCaller		yes			02				
 03b	freebayes		yes			02				
 03c	Strelka2		yes			02				

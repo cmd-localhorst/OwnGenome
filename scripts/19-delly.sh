@@ -64,10 +64,24 @@ run_in --cpus 4 --memory 8g \
     "/genome/${SAMPLE}/aligned/${SAMPLE}_sorted.bam"
 
 echo "[2/3] Converting BCF to VCF..."
-run_in "$BCFTOOLS_IMAGE" \
-  bcftools view \
-    "/genome/${SAMPLE}/delly/${SAMPLE}_sv.bcf" \
-    -Oz -o "/genome/${SAMPLE}/delly/${SAMPLE}_sv.vcf.gz"
+# Delly uses the BAM read-group sample name. This BCF came from the one
+# BAM selected for this run, so bind its single sample to the run's name.
+bcf="/genome/${SAMPLE}/delly/${SAMPLE}_sv.bcf"
+native_sample=$(run_in "$BCFTOOLS_IMAGE" bcftools query -l "$bcf")
+if [[ -z "$native_sample" || "$native_sample" == *$'\n'* ]]; then
+  echo "ERROR: Delly output must contain exactly one sample for $SAMPLE." >&2
+  exit 2
+fi
+if [[ "$native_sample" != "$SAMPLE" ]]; then
+  name_dir=$(mktemp -d "${OUTPUT_DIR}/.delly-sample.XXXXXXXX")
+  trap 'rm -rf -- "$name_dir"' EXIT
+  printf '%s\n' "$SAMPLE" > "$name_dir/sample.txt"
+  rebound=$(cpath "$name_dir/rebound.bcf")
+  run_in "$BCFTOOLS_IMAGE" bcftools reheader -s "$(cpath "$name_dir/sample.txt")" -o "$rebound" "$bcf"
+  bcf=$rebound
+fi
+run_in "$BCFTOOLS_IMAGE" bcftools view "$bcf" \
+  -Oz -o "/genome/${SAMPLE}/delly/${SAMPLE}_sv.vcf.gz"
 
 echo "[3/3] Indexing VCF..."
 run_in "$BCFTOOLS_IMAGE" \

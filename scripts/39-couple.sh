@@ -5,8 +5,7 @@
 #        father, mother, partner, tab separated; default
 #        $GENOME_DIR/<family_name>/pedigree.tsv), or a families file
 #        (assets/families.example.tsv) holding the family <family_name>,
-#        with two samples marked as each
-#        other's partner, and for each of them step 06's ClinVar hits
+#        with partner pairs, one per sample, and for each partner step 06's ClinVar hits
 #        ($GENOME_DIR/<sample>/clinvar/<sample>_clinvar_hits.vcf). Read when
 #        they are there: Delly's calls (step 19, <sample>/delly/<sample>_sv.vcf.gz),
 #        ExpansionHunter's (step 09, <sample>/expansion_hunter/<sample>_eh.vcf),
@@ -45,7 +44,7 @@ set -euo pipefail
 FAMILY=${1:?Usage: $0 <family_name> [pedigree.tsv | families.tsv]}
 PEDIGREE=${2:-}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
-# No one sample's folder is writable here: run_in mounts only the family folder.
+# The planner and screen get writable mounts for their own folders only.
 unset SAMPLE
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
@@ -77,40 +76,38 @@ if [ -d "${OUT}/vcf" ] || [ -d "${OUT}/aligned" ]; then
   exit 2
 fi
 
-# A families file (a family column: assets/families.example.tsv) holds several
-# families: this family's rows become its own ${OUT}/pedigree.tsv, written by
-# og family plan (which checks the whole file first), and the step
-# reads that. A pedigree without the column is read as it is.
+# Validate a snapshot of either input format before replacing results. For a
+# families file, the planner also extracts the selected family's pedigree.
+PED_STAGE=$(mktemp -d "${GENOME_DIR}/.og-couple.XXXXXX")
+trap 'rm -rf "$PED_STAGE"' EXIT
+PED_STAGE_C=$(cpath "$PED_STAGE") || exit 2
+PED_INPUT="${PED_STAGE}/input.tsv"
+cp -f "$PEDIGREE" "$PED_INPUT"
+PLAN_ARGS=(--which)
+SCREEN_PEDIGREE=$PED_INPUT
+FAMILIES_COPY=""
 if awk -F'\t' '{ sub(/\r+$/, "") } /^[ \t]*$/ { next }
      { sub(/^#+/, ""); for (i = 1; i <= NF; i++) { f = tolower($i); gsub(/^[ \t]+|[ \t]+$/, "", f); if (f == "family") found = 1 }; exit }
-     END { exit !found }' "$PEDIGREE"; then
-  if [ -d "${OUT}/vcf" ] || [ -d "${OUT}/aligned" ]; then
-    echo "ERROR: ${OUT} holds a sample's vcf/ or aligned/ folder; give the family a name of its own." >&2
-    exit 2
-  fi
-  NEW_OUT=$([ -d "$OUT" ] || echo yes)
-  mkdir -p "$OUT"
-  [ "$PEDIGREE" -ef "${OUT}/families.tsv" ] || cp -f "$PEDIGREE" "${OUT}/families.tsv"
-  if ! run_in --rw "$OUT" --cpus 1 --memory 1g -v "${PGP_ROOT}/bin:/pgp-bin:ro" "$OG_IMAGE" \
-      /pgp-bin/og family plan --families "${OUT_C}/families.tsv" --family "$FAMILY" --write-pedigree /genome \
-      > /dev/null; then
-    echo "  (families.tsv is the step's copy of ${PEDIGREE})" >&2
-    [ -z "$NEW_OUT" ] || rm -rf "$OUT"
-    exit 2
-  fi
-  echo "Family ${FAMILY} of ${PEDIGREE}: its rows are ${OUT}/pedigree.tsv"
-  PEDIGREE="${OUT}/pedigree.tsv"
+     END { exit !found }' "$PED_INPUT"; then
+  PLAN_ARGS=(--write-pedigree "${PED_STAGE_C}/selected")
+  SCREEN_PEDIGREE="${PED_STAGE}/selected/${FAMILY}/pedigree.tsv"
+  FAMILIES_COPY=$PED_INPUT
 fi
+run_in --rw "$PED_STAGE" --cpus 1 --memory 1g -v "${PGP_ROOT}/bin:/pgp-bin:ro" "$OG_IMAGE" \
+    /pgp-bin/og family plan --families "${PED_STAGE_C}/input.tsv" --family "$FAMILY" "${PLAN_ARGS[@]}" > /dev/null || {
+  rc=$?
+  printf 'ERROR: Step 39 could not validate %s (exit %s). See the error above.\n' "$PEDIGREE" "$rc" >&2
+  exit 2
+}
 
 # The samples the pedigree names, read as step 38 reads them (CRLF line ends,
-# whitespace-only lines and spaces around a column name are allowed);
-# og couple screen reads the partners and checks everything else.
+# whitespace-only lines and spaces around a column name are allowed).
 mapfile -t NAMED < <(awk -F'\t' '
   { sub(/\r+$/, "") }
   /^[ \t]*$/ { next }
   !h { sub(/^#+/, ""); for (i = 1; i <= NF; i++) { f = tolower($i); gsub(/^[ \t]+|[ \t]+$/, "", f); if (f == "sample") c = i }; h = 1; next }
   /^#/ || !c { next }
-  { s = $c; gsub(/^[ \t]+|[ \t]+$/, "", s); if (s != "") print s }' "$PEDIGREE")
+  { s = $c; gsub(/^[ \t]+|[ \t]+$/, "", s); if (s != "") print s }' "$SCREEN_PEDIGREE")
 ARGS=()
 for s in ${NAMED[@]+"${NAMED[@]}"}; do
   validate_sample "$s"
@@ -146,11 +143,15 @@ else
 fi
 
 mkdir -p "$OUT"
+if [ -n "$FAMILIES_COPY" ]; then
+  cp -f "$FAMILIES_COPY" "${OUT}/families.tsv"
+  echo "Family ${FAMILY} of ${PEDIGREE}: its rows are ${OUT}/pedigree.tsv"
+fi
+cp -f "$SCREEN_PEDIGREE" "${OUT}/pedigree.tsv"
 rm -f "${OUT}"/couple_*.tsv "${OUT}"/couple_*.md "${OUT}"/*_couple_carrier.tsv
 # and each named sample's copy, so a failed screen or a sample no longer
 # paired leaves no stale table for its own reports to read.
 for s in ${NAMED[@]+"${NAMED[@]}"}; do rm -f "${GENOME_DIR}/${s}/couple/${s}_couple_carrier.tsv"; done
-[ "$PEDIGREE" -ef "${OUT}/pedigree.tsv" ] || cp -f "$PEDIGREE" "${OUT}/pedigree.tsv"
 run_in --rw "$OUT" --cpus 1 --memory 2g -v "${PGP_ROOT}/bin:/pgp-bin:ro" \
   -v "${PGP_ROOT}/assets/par_grch38.bed:/pgp/par_grch38.bed:ro" -v "${GENES}:/pgp/carrier_genes.tsv:ro" \
   "$OG_IMAGE" /pgp-bin/og couple screen --pedigree "${OUT_C}/pedigree.tsv" \

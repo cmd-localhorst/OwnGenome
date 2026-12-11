@@ -113,7 +113,7 @@ type Gene = (
     &'static [(u64, u64, u32)],
 );
 
-const GENES: [Gene; 5] = [
+const GENES: [Gene; 6] = [
     (
         "DNMT3A",
         "ENST00000321117",
@@ -149,6 +149,13 @@ const GENES: [Gene; 5] = [
         "-",
         &[(7_673_700, 7_674_000, 7)],
     ),
+    (
+        "CBL",
+        "ENST00000264033",
+        "chr11",
+        "+",
+        &[(119_278_510, 119_278_713, 9)],
+    ),
 ];
 
 fn gff() -> String {
@@ -177,6 +184,7 @@ struct Call<'a> {
     gene: &'a str,
     tx: &'a str,
     aa: &'a str,
+    alt: &'a str,
     flt: &'a str,
     ad: &'a str,
     af: &'a str,
@@ -198,6 +206,7 @@ fn call<'a>(
         gene,
         tx,
         aa,
+        alt: "T",
         flt: "PASS",
         ad: "40,6",
         af: "0.13",
@@ -208,15 +217,17 @@ fn call<'a>(
 impl Call<'_> {
     fn line(&self) -> String {
         format!(
-            "{}\t{}\tC\tT\t{}\t{}|{}|{}|protein_coding|-|{}|{}C>T\t{}\t{}\t{}\n",
+            "{}\t{}\tC\t{}\t{}\t{}|{}|{}|protein_coding|-|{}|{}C>{}\t{}\t{}\t{}\n",
             self.chrom,
             self.pos,
+            self.alt,
             self.flt,
             self.csq,
             self.gene,
             self.tx,
             self.aa,
             self.pos,
+            self.alt,
             self.ad,
             self.af,
             self.dp
@@ -392,6 +403,19 @@ fn the_chip_classes() {
     let tp53 = |aa| call("chr17", 7_673_800, D, "TP53", "ENST00000269305", aa);
     assert_eq!(status(&tp53("248R>248Q")), "chip", "DNA-binding domain");
     assert_eq!(status(&tp53("340E>340K")), "other_change");
+}
+
+#[test]
+fn cbl_exon_nine_extends_beyond_the_linker_and_ring_finger_rule() {
+    let cbl = |pos, aa| Call {
+        alt: "G",
+        ad: "24,6",
+        af: "0.20",
+        dp: "30",
+        ..call("chr11", pos, D, "CBL", "ENST00000264033", aa)
+    };
+    assert_eq!(status(&cbl(119_278_540, "420R>420G")), "chip");
+    assert_eq!(status(&cbl(119_278_679, "466T>466S")), "other_change");
 }
 
 #[test]

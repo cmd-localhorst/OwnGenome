@@ -109,6 +109,13 @@
   .sec, .card { min-width: 0; }
   .tscroll { overflow-x: auto; max-width: 100%; }
   .tscroll:focus-visible { outline: 2px solid var(--accent); }
+  @media screen and (max-width: 900px) {
+    /* Keep words and numbers whole when sizing columns; a token longer
+       than about 24rem still wraps. A wider screen keeps the desktop
+       tables, which fit their card. */
+    .tscroll th, .tscroll td { max-width: 24rem; overflow-wrap: break-word; }
+  }
+  @media screen and (max-width: 700px) { .layout { padding: 12px; } .card { padding: 16px; } }
   .toc-fold > summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 8px 0; }
   @media (max-width: 900px) { .toc-fold .toc-title { display: none; } }
   @media (min-width: 901px) { .toc-fold { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; } }
@@ -378,7 +385,7 @@
     <h3>Genotype rules (several sites read together)</h3>
     <div class="tscroll" role="region" aria-label="Traits: Genotype rules (several sites read together)" tabindex="0"><table>
       <tr><th>Trait</th><th>Gene and sites</th><th>Genotypes</th><th>Result</th><th>Reading</th><th>Source</th></tr>
-      <tr><td>kidney</td><td>APOL1<br><span style="font-size:12px;color:#666">rs1</span></td><td>A/G</td><td>G1/G1<br>With G2: not read</td><td>r<br>With G2: The G1 result above stands on its own.<br><span style="font-size:12px;color:#666">G2 (rs71785313) not read: REF ATTATA at chr22:36265998 is not the GRCh38 base (is the VCF on GRCh38?).</span><br><span style="font-size:12px;color:#666">.</span></td><td>PMID 1</td></tr>
+      <tr><td>kidney</td><td>APOL1<br><span style="font-size:12px;color:#666">rs1</span></td><td>A/G</td><td>2 G1 copies<br>With G2: not read</td><td>r<br>With G2: 2 G1 copies detected. The combined APOL1 genotype is unresolved.<br><span style="font-size:12px;color:#666">G2 (rs71785313) not read: REF ATTATA at chr22:36265998 is not the GRCh38 base (is the VCF on GRCh38?).</span><br><span style="font-size:12px;color:#666">.</span></td><td>PMID 1</td></tr>
     </table></div>
     <p class="note">Every rule line: traits/S_genotype_rules.tsv</p>
     <p class="note">Every row with its note: traits/S_traits.tsv</p>

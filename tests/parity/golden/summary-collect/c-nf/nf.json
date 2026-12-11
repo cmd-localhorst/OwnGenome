@@ -166,7 +166,7 @@
       "dq2_5_phase": null,
       "dq2_2": null,
       "dq8": null,
-      "dqb1_02_dose": 2
+      "dqb1_02_dose": null
      },
      "alleles": [
       {
@@ -229,7 +229,7 @@
        "association": "narcolepsy with cataplexy",
        "pmids": "11179016",
        "citation": "Mignot 2001, Am J Hum Genet",
-       "state": "absent",
+       "state": "uncertain",
        "reason": ""
       },
       {
@@ -551,7 +551,8 @@
       "reading": "not tested by any step. CPIC's 2023 SSRI guideline (Bousman et al. 2023, PMID 37032427) found that the data on SLC6A4 do not support its use in antidepressant prescribing, so a result would carry no recommendation.",
       "source": "Bousman et al. 2023, PMID 37032427"
      }
-    ]
+    ],
+    "withheld_by_source": true
    }
   },
   "telomere": {
@@ -736,7 +737,7 @@
     ],
     "risk_alleles": 0,
     "flag": ".",
-    "flag_text": "Not determined: neither the KIV-2 count nor the two risk variants could be read. Measure Lp(a) in blood."
+    "flag_text": "A blood test measures your Lp(a) level."
    }
   },
   "vntyper": {
@@ -839,11 +840,13 @@
       "note": "Usually heteroplasmic; the level differs between tissues and is often lower in blood than in muscle or urine.",
       "pos": 3243,
       "filter": "PASS",
-      "af": "0.40"
+      "af": "0.40",
+      "origin_unresolved": true
      }
     ],
     "deletions_note": "no deletion table (mito/<id>_chrM_deletions.tsv): step 20 ran before it looked for large deletions, eKLIPse wrote no table (see the step's log), or the Nextflow MITO_DELETIONS task failed (see the Nextflow log)",
     "copies_note": "no copy-number table (mito/<id>_mtdna_copies.tsv): step 20 ran before it counted mtDNA copies, or the Nextflow MITO_DELETIONS task failed (see the Nextflow log)",
+    "contamination_note": "Haplocheck has not checked these chrM calls (no mito/<id>_haplocheck.txt; run step 12 after step 20). The origin of disease-associated variants is unresolved.",
     "pass": 1,
     "heteroplasmic": 1,
     "heteroplasmic_sites": [

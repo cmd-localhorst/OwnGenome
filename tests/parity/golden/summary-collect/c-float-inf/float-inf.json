@@ -839,6 +839,10 @@
       "zone": "",
       "zone_label": "",
       "zone_citation": "",
+      "clinical_status": "uncertain",
+      "clinical_allele_status": "uncertain",
+      "clinical_note": "The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test.",
+      "clinical_citation": "https://doi.org/10.1038/s41436-021-01115-y",
       "motif": {
        "verdict": "interrupted",
        "note": "AGG",
@@ -877,7 +881,11 @@
       "allele_sizing": "sized/flanking_only",
       "zone": "",
       "zone_label": "",
-      "zone_citation": ""
+      "zone_citation": "",
+      "clinical_status": "uncertain",
+      "clinical_allele_status": "unclassified/uncertain",
+      "clinical_note": "The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test.",
+      "clinical_citation": "https://www.ncbi.nlm.nih.gov/books/NBK1184/"
      },
      {
       "locus": "CFTR_T",
@@ -1028,6 +1036,10 @@
       "repeat_count": "58",
       "status": "premutation",
       "sizing": "low_confidence",
+      "clinical_status": "uncertain",
+      "clinical_allele_status": "uncertain",
+      "clinical_note": "The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test.",
+      "clinical_citation": "https://doi.org/10.1038/s41436-021-01115-y",
       "motif": {
        "verdict": "interrupted",
        "note": "AGG",
@@ -1052,12 +1064,23 @@
        "motif_shares": "AAGGG:0.9",
        "repeat_reads": "40"
       }
+     },
+     {
+      "locus": "ATXN1",
+      "repeat_count": "30/37",
+      "status": "normal",
+      "sizing": "flanking_only",
+      "clinical_status": "uncertain",
+      "clinical_allele_status": "unclassified/uncertain",
+      "clinical_note": "The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test.",
+      "clinical_citation": "https://www.ncbi.nlm.nih.gov/books/NBK1184/"
      }
     ],
     "no_status": 3,
     "not_graded": {
      "EXTRA1": "no published range"
-    }
+    },
+    "withheld_by_source": true
    }
   },
   "telomere": {
@@ -1328,12 +1351,12 @@
       "rsid": "rs3798220",
       "genotype": "T|C",
       "status": "called",
-      "risk_alleles": 1
+      "risk_alleles": null
      }
     ],
-    "risk_alleles": 2,
+    "risk_alleles": 1,
     "flag": "high",
-    "flag_text": "Genetic signs of a high Lp(a): 2 risk alleles at rs10455872 and rs3798220 and a low KIV-2 repeat count. Measure Lp(a) in blood."
+    "flag_text": "Associated with higher Lp(a) in studies: 1 G copy at rs10455872 and a low total KIV-2 repeat count. A blood test measures your Lp(a) level."
    }
   },
   "vntyper": {

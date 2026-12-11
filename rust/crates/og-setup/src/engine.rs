@@ -17,6 +17,7 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The container path of HOST inside the install folder GENOME (or the
 /// downloads folder DOWNLOADS), or common.sh's message.
@@ -92,6 +93,26 @@ impl Place {
 }
 
 impl RunIn {
+    /// Give the actual installer run a name so the child registry can
+    /// remove it from the daemon during setup shutdown.
+    pub(crate) fn managed_argv(
+        &self,
+        p: &Place,
+        rest: &[String],
+    ) -> Result<(Vec<String>, String), String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("og-setup-{}-{time}-{sequence}", std::process::id());
+        let mut argv = self.argv(p, rest)?;
+        let options_end = argv.len() - rest.len();
+        argv.splice(options_end..options_end, ["--name".into(), name.clone()]);
+        Ok((argv, name))
+    }
+
     /// The engine's arguments, before the caller's own (REST: engine
     /// options, the image, its command), as run_in builds them; the folders
     /// it makes writable are created.
@@ -147,12 +168,13 @@ impl RunIn {
     /// group of its own ([`crate::child`]), must not read the terminal.
     pub fn run(&self, engine: &str, p: &Place, rest: &[String]) -> Result<i32, String> {
         use std::io::Write;
-        let a = self.argv(p, rest)?;
+        let (a, name) = self.managed_argv(p, rest)?;
         let _ = std::io::stdout().flush();
-        Ok(crate::child::status(
+        Ok(crate::child::container_status(
             Command::new(engine)
                 .args(&a)
                 .stdin(std::process::Stdio::null()),
+            name,
         )
         .map_or(1, exit_code))
     }
@@ -174,6 +196,26 @@ fn exit_code(s: std::process::ExitStatus) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_runs_get_distinct_names_before_the_image() {
+        let place = Place {
+            genome: "/data/genome".into(),
+            downloads: None,
+            sample: None,
+            uid: 1000,
+            gid: 1000,
+        };
+        let run = RunIn::default();
+        let args = ["example/tool:1.0".into(), "work".into()];
+        let (first, name) = run.managed_argv(&place, &args).unwrap();
+        let (_, next_name) = run.managed_argv(&place, &args).unwrap();
+        assert_ne!(name, next_name);
+        assert_eq!(
+            &first[first.len() - 4..],
+            ["--name", &name, "example/tool:1.0", "work"]
+        );
+    }
 
     #[test]
     fn cpath_matches_bash_trailing_slashes_and_rejects_downloads_root() {
@@ -217,7 +259,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let script = d.join("kill.sh");
-        std::fs::write(&script, "#!/bin/sh\nkill -9 $$\n").unwrap();
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+case "$1" in
+    run) kill -9 "$$" ;;
+    ps) exit 0 ;;
+    *) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let place = Place {
             genome: d.to_string_lossy().into_owned(),

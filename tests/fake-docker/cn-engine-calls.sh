@@ -6,8 +6,8 @@
 #   - each step calls og cn bed once, step 35 and 46 call og cn call once
 #     and step 41 og bloodtype report once, step 46 with the 4925G>A marker
 #     in the same call, and no step calls the old Python any more;
-#   - the tables say what the depths give: four alpha-globin genes, RhD D+
-#     with two copies, 20.0 KIV-2 repeats;
+#   - the tables say what the depths give: four alpha-globin genes, two RHD gene copies
+#     with pseudogene status undetermined, 20.0 KIV-2 repeats;
 #   - a control segment with no read (FAKE_ZERO=flank_e19, the others at 30x)
 #     fails step 46 with BROKEN_CONTROL, never a count.
 # The case needs bin/og (scripts/setup.sh --og). Guard's og-musl job runs it
@@ -125,7 +125,10 @@ run_expect 0 bloodtype "${SCRIPTS}/41-bloodtype.sh" sample1
 [ "$(awk -F'\t' '$4 == "RHD_GENE" {n++} END {print n + 0}' "${S}/bloodtype/sample1_bloodtype_depth.tsv")" = 1 ] \
   || fail "step 41: the depth table has no RHD_GENE row"
 R=$(awk -F'\t' '$1 == "RhD"' "${S}/bloodtype/sample1_bloodtype.tsv")
-case "$R" in *"D+"*"RHD/RHD (RHD copies by read depth 2.00)"*) ;; *) fail "step 41: RhD with two copies expected: ${R}" ;; esac
+case "$R" in
+  $'RhD\tnot determined\tRHD copies by read depth 2.00\tnot determined\tRHD pseudogene (RHD*08N.01) not checked:'*) ;;
+  *) fail "step 41: read depth should report two RHD copies and leave RhD undetermined: ${R}" ;;
+esac
 
 # --- step 46 ---------------------------------------------------------------------------
 : > "$FAKE_DOCKER_LOG"

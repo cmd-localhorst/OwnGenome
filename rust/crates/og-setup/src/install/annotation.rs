@@ -214,13 +214,13 @@ fn c(r: &Run, host: &Path, err: &mut dyn Write) -> Option<String> {
 }
 
 /// A staging directory with a kernel-held ownership lock.
-struct Stage {
-    dir: PathBuf,
+pub(super) struct Stage {
+    pub(super) dir: PathBuf,
     _owner: fs::File,
 }
 
 impl Stage {
-    fn new(dir: &Path, name: &str, err: &mut dyn Write) -> Option<Stage> {
+    pub(super) fn new(dir: &Path, name: &str, err: &mut dyn Write) -> Option<Stage> {
         const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         let mut seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -869,7 +869,14 @@ pub fn annotsv_merge_benign(
         keep::rm_rf(&[&show(&probe)], err);
         return false;
     };
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = format!("og-annotsv-merge-{}-{nonce}", std::process::id());
     let rest: Vec<String> = [
+        "--name",
+        &name,
         "--cpus",
         "2",
         "--memory",
@@ -907,7 +914,7 @@ pub fn annotsv_merge_benign(
             if let Ok(f2) = f2 {
                 cmd.stderr(f2);
             }
-            match crate::child::status(&mut cmd) {
+            match crate::child::container_status(&mut cmd, name) {
                 Ok(s) => exit_code(s),
                 Err(_) => 127,
             }
@@ -1423,14 +1430,14 @@ pub fn alphamissense(r: &Run, dir: &Path, out: &mut dyn Write, err: &mut dyn Wri
         return false;
     };
     let linked = stage.dir.join(name);
-    if let Err(e) = fs::hard_link(&dest, &linked) {
+    if let Err(e) = lock::with_stage_write(|| fs::hard_link(&dest, &linked)) {
         let _ = writeln!(
             err,
             "ln: failed to create hard link '{}' => '{}': {e}",
             show(&linked),
             show(&dest)
         );
-        if fs::copy(&dest, &linked).is_err() {
+        if lock::with_stage_write(|| fs::copy(&dest, &linked)).is_err() {
             return false;
         }
     }

@@ -358,7 +358,7 @@ if [ -n "$TRUTH_VCF" ]; then
     # The columns are read by their header names: hap.py 0.3.12 writes FP.al
     # after FP.gt, so fixed positions (an older layout) read FP.al as the
     # recall and the recall as the precision.
-    # happy_metric TYPE COLUMN: COLUMN of the PASS row of TYPE (SNP or INDEL).
+    # Use the PASS row for every caller. The CSV also holds the ALL row.
     happy_metric() {
       awk -F',' -v t="$1" -v c="$2" 'NR == 1 {for (i = 1; i <= NF; i++) if ($i == c) k = i; next}
         k && $1 == t && $2 == "PASS" {print $k; exit}' "$HAPPY_CSV"

@@ -1,1 +1,0 @@
-- Run reference installation and setup checks in `og`. The setup scripts remain available throughout 1.x as compatibility wrappers.

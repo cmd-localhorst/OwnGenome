@@ -23,7 +23,9 @@ process ROH {
 
     input:
     tuple val(meta), path(vcf), path(vcf_index), path(ancestry)   // ancestry: step 26's table, or []
-    tuple path(af_panel), path(af_panel_index)                     // --roh_af_panel and its .tbi, or [] and []
+    // Keep the panel and index together in their own staging directory.
+    // A checked sample VCF can have the same basename as the AF panel.
+    tuple path(af_panel, stageAs: 'af-panel/*'), path(af_panel_index, stageAs: 'af-panel/*')
 
     output:
     tuple val(meta), path("*_roh.txt"),         emit: roh_regions
@@ -34,7 +36,8 @@ process ROH {
     task.ext.when == null || task.ext.when
 
     script:
-    def panel   = af_panel ? af_panel.name : ''
+    def panel = af_panel ? af_panel.toString() : ''
+    def panel_name = panel ? panel.tokenize('/').last() : ''
     def anc     = ancestry ? ancestry.name : ''
     """
     # Auto-detect chip data: if FORMAT/PL is absent, use -G30 (genotype-only mode)
@@ -55,16 +58,16 @@ process ROH {
             # No table: no ancestry asked for, or PRS failed (it is
             # report-only, so ROH goes on without its table).
             if [ -s "${anc}" ]; then
-                AF_DESC="global (panel ${panel}); no step 26 group at 0.8 or more"
+                AF_DESC="global (panel ${panel_name}); no step 26 group at 0.8 or more"
             else
-                AF_DESC="global (panel ${panel}); no step 26 ancestry table"
+                AF_DESC="global (panel ${panel_name}); no step 26 ancestry table"
             fi
         else
             read -r POP PROB <<< "\${GROUP}"
             case "\${POP}" in AFR) GNOMAD_GROUP=afr ;; AMR) GNOMAD_GROUP=amr ;; EAS) GNOMAD_GROUP=eas ;; EUR) GNOMAD_GROUP=nfe ;; SAS) GNOMAD_GROUP=sas ;; esac
             og roh af-file --panel "${panel}" --group "\${GNOMAD_GROUP}" --out ${meta.id}_roh_af.tsv.gz
             ROH_FLAGS=(--AF-file "${meta.id}_roh_af.tsv.gz")
-            AF_DESC="\${GNOMAD_GROUP} (panel ${panel}); step 26 gives \${POP} \${PROB}"
+            AF_DESC="\${GNOMAD_GROUP} (panel ${panel_name}); step 26 gives \${POP} \${PROB}"
         fi
         AF_LINE="# AF used: \${AF_DESC}"
     else

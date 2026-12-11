@@ -293,6 +293,9 @@ pub fn af_text(h: &D<'_>) -> Result<String, Malformed> {
 /// The low-confidence mark of a ClinVar or CPSR row, `""` for a confident
 /// one.
 pub fn call_text(h: &D<'_>) -> Result<String, Malformed> {
+    if let Some(reason) = h.opt("call_evidence")? {
+        return reason.text();
+    }
     if !h.flag("low_confidence")? {
         return Ok(String::new());
     }
@@ -308,17 +311,48 @@ pub fn call_text(h: &D<'_>) -> Result<String, Malformed> {
     ))
 }
 
-/// How many hits fall below step 06's call floor, or `None` for a summary
-/// written before the floor.
-pub fn floor_line(d: &D<'_>) -> Result<Option<String>, Malformed> {
-    if !d.has("low_confidence") {
-        return Ok(None);
+pub const CONFIRMATION_COUNT_LABEL: &str =
+    "Calls needing confirmation, omitted from the confident count";
+
+/// Counts the calls held for confirmation and the calls below the numeric floor.
+/// Retains the saved count when there are no held calls, including older summaries.
+pub fn call_quality_counts(d: &D<'_>) -> Result<(usize, Option<Value>), Malformed> {
+    let Some(total) = d.get("low_confidence")? else {
+        return Ok((0, None));
+    };
+    let mut held = 0;
+    let mut below = 0;
+    for hit in list_or_empty(d, "hits")? {
+        if hit.flag("call_evidence")? {
+            held += 1;
+        } else if hit.flag("low_confidence")? {
+            below += 1;
+        }
     }
-    let (gq, dp) = floor(d)?;
-    Ok(Some(format!(
-        "Low-confidence calls (GQ below {gq} or DP below {dp}), listed but not counted above: {}",
-        d.s("low_confidence")?
-    )))
+    let below = if held == 0 {
+        Some(total.v.clone())
+    } else {
+        (below > 0).then_some(Value::Int(below))
+    };
+    Ok((held, below))
+}
+
+fn floor_lines(d: &D<'_>) -> Result<Vec<String>, Malformed> {
+    let (held, below) = call_quality_counts(d)?;
+    let mut out = Vec::new();
+    if held > 0 {
+        out.push(format!(
+            "Calls needing confirmation, listed separately: {held}"
+        ));
+    }
+    if let Some(below) = below {
+        let (gq, dp) = floor(d)?;
+        let count = D::new(&below, "low_confidence").text()?;
+        out.push(format!(
+            "Low-confidence calls (GQ below {gq} or DP below {dp}), listed but not counted above: {count}"
+        ));
+    }
+    Ok(out)
 }
 
 /// The call floor's GQ and DP, `None` when the summary has none.
@@ -530,9 +564,7 @@ pub fn text(s: &Summary) -> Result<Vec<String>, Malformed> {
         "  Pathogenic/Likely Pathogenic hits: {}",
         d.s("count")?
     ));
-    if let Some(low) = floor_line(&d)? {
-        w.push(format!("  {low}"));
-    }
+    w.extend(floor_lines(&d)?.into_iter().map(|line| format!("  {line}")));
     w.push(format!("  ClinVar file date: {}", clinvar_release(s)?));
     let hits = d.at("hits")?;
     if hits.truthy() {
@@ -689,13 +721,23 @@ fn screen_card(s: &Summary, d: &D<'_>) -> Result<Card, Malformed> {
     if let Some(stat) = cdna_scan::stat(&s.section("clinvar"))? {
         body.insert(2, stat);
     }
-    if d.has("low_confidence") {
+    let (held, below) = call_quality_counts(d)?;
+    if let Some(below) = below {
         let (gq, dp) = floor(d)?;
         body.insert(
             1,
             Line::Stat(
                 format!("Low-confidence calls (GQ below {gq} or DP below {dp}), not counted"),
-                badge(&d.at("low_confidence")?, Colour::Yellow)?,
+                badge(&D::new(&below, "low_confidence"), Colour::Yellow)?,
+            ),
+        );
+    }
+    if held > 0 {
+        body.insert(
+            1,
+            Line::Stat(
+                CONFIRMATION_COUNT_LABEL.to_owned(),
+                Inline::Badge(held.to_string(), Colour::Yellow),
             ),
         );
     }

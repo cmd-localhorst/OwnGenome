@@ -68,6 +68,35 @@ const SYMBOLIC: [&[u8]; 3] = [b"<*>", b"<NON_REF>", b"."];
 const MIN_GQ: i64 = 20;
 /// The column of the first sample.
 const FIRST_SAMPLE: usize = 9;
+/// GRCh38 primary chromosome lengths in [`CHROMS`] order.
+/// https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.chrom.sizes
+const GRCH38_LENGTHS: [i64; CHROMS.len()] = [
+    248_956_422,
+    242_193_529,
+    198_295_559,
+    190_214_555,
+    181_538_259,
+    170_805_979,
+    159_345_973,
+    145_138_636,
+    138_394_717,
+    133_797_422,
+    135_086_622,
+    133_275_309,
+    114_364_328,
+    107_043_718,
+    101_991_189,
+    90_338_345,
+    83_257_441,
+    80_373_285,
+    58_617_616,
+    64_444_167,
+    46_709_983,
+    50_818_468,
+    156_040_895,
+    57_227_415,
+    16_569,
+];
 
 /// An rsID as the table spells it: `rs<n>` and `i<n>` without leading
 /// zeros are kept as numbers; anything else as text in [`Table::names`].
@@ -392,6 +421,17 @@ fn int(s: &[u8]) -> Option<i64> {
     i64::try_from(v).ok()
 }
 
+fn is_reference_placeholder(alt: &[u8]) -> bool {
+    SYMBOLIC.iter().any(|s| alt.eq_ignore_ascii_case(s))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhaseSet {
+    Implicit,
+    Explicit(i32),
+    Unknown,
+}
+
 /// One parsed gVCF record.
 struct Rec<'a> {
     pos: i64,
@@ -406,8 +446,7 @@ struct Rec<'a> {
 
 impl Rec<'_> {
     fn is_block(&self) -> bool {
-        self.alts()
-            .all(|a| SYMBOLIC.iter().any(|s| a.eq_ignore_ascii_case(s)))
+        self.alts().all(is_reference_placeholder)
     }
 
     fn alts(&self) -> impl Iterator<Item = &[u8]> {
@@ -424,6 +463,21 @@ impl Rec<'_> {
     /// The GT value: `.` when the record has none.
     fn gt(&self) -> Option<&[u8]> {
         self.format(b"GT")
+    }
+
+    fn phase_set(&self) -> PhaseSet {
+        // A phased GT without the PS subfield belongs to the implicit set.
+        // A declared PS with no valid value does not identify a set.
+        let declared = self
+            .sample
+            .is_some_and(|(fmt, _)| fmt.split(|&c| c == b':').any(|key| key == b"PS"));
+        if !declared {
+            return PhaseSet::Implicit;
+        }
+        self.format(b"PS")
+            .and_then(|ps| std::str::from_utf8(ps).ok()?.parse::<i32>().ok())
+            .filter(|&ps| ps >= 0)
+            .map_or(PhaseSet::Unknown, PhaseSet::Explicit)
     }
 
     /// Why a reference answer from this record is not confident: a FILTER
@@ -592,6 +646,98 @@ fn call_from_record(r: &Rec, pos: i64, ref38: u8, tally: &mut Tally) -> Result<C
     Ok(bases(out, n))
 }
 
+/// Recombine the ALT dosages of split biallelic SNV records. Each row can
+/// establish copies of its own ALT only: 0 may stand for another row's ALT.
+fn call_from_split_records<'a>(
+    records: impl Iterator<Item = Result<Rec<'a>, String>> + Clone,
+    ref38: u8,
+    tally: &mut Tally,
+) -> Result<Call, String> {
+    // Count the site once after comparing all its REF alleles, even if
+    // another field makes the genotype unreadable.
+    for r in records.clone() {
+        let r = r?;
+        let Some(&reference) = r.ref_.first() else {
+            return Err("a record with an empty REF".into());
+        };
+        if reference.to_ascii_uppercase() != ref38 {
+            tally.reference_mismatch += 1;
+            return Ok(Call::No(Why::RefMismatch));
+        }
+    }
+    tally.reference_checked += 1;
+
+    let mut seen = FxHashSet::default();
+    let mut ploidy = 0;
+    let mut phased_alt = [None; 2];
+    let mut out = [ref38; 2];
+    let mut n_alt = 0;
+    for r in records {
+        let r = r?;
+        let mut concrete = r
+            .alts()
+            .enumerate()
+            .filter(|(_, alt)| !is_reference_placeholder(alt));
+        let (Some((index, [alt])), None) = (concrete.next(), concrete.next()) else {
+            return Ok(Call::No(Why::Unreadable));
+        };
+        // GT still numbers every ALT column entry, including placeholders.
+        let alt_index = index as i64 + 1;
+        let alt = alt.to_ascii_uppercase();
+        if r.ref_.len() != 1
+            || !matches!(alt, b'A' | b'C' | b'G' | b'T')
+            || alt == ref38
+            || !seen.insert(alt)
+        {
+            return Ok(Call::No(Why::Unreadable));
+        }
+        let gt = r.gt().unwrap_or(b".");
+        if gt_parts(gt).any(|i| matches!(i, b"." | b"")) {
+            return Ok(Call::No(Why::NoCallInGvcf));
+        }
+        let alleles = || gt_parts(gt).map(int);
+        if alleles().any(|i| i != Some(0) && i != Some(alt_index)) {
+            return Ok(Call::No(Why::Unreadable));
+        }
+        let has_alt = alleles().any(|i| i == Some(alt_index));
+        if has_alt && !matches!(r.filter, b"PASS" | b".") {
+            return Ok(Call::No(Why::Filtered));
+        }
+        if !has_alt && r.weak_reference() {
+            return Ok(Call::No(Why::WeakReference));
+        }
+        let n = gt_parts(gt).count();
+        if n > out.len() {
+            return Ok(bases(out, n));
+        }
+        if ploidy != 0 && ploidy != n {
+            return Ok(Call::No(Why::Unreadable));
+        }
+        ploidy = n;
+        let phase_set = gt.contains(&b'|').then(|| r.phase_set());
+        for (copy, allele) in alleles().enumerate() {
+            if allele != Some(alt_index) {
+                continue;
+            }
+            if n_alt == ploidy {
+                return Ok(Call::No(Why::Unreadable));
+            }
+            // At most two ALT copies can be emitted, so a single previous
+            // phase set per slot suffices. An unknown PS cannot establish
+            // that two overlapping copies are in distinct sets.
+            if let Some(set) = phase_set
+                && let Some(previous) = phased_alt[copy].replace(set)
+                && (previous == set || previous == PhaseSet::Unknown || set == PhaseSet::Unknown)
+            {
+                return Ok(Call::No(Why::Unreadable));
+            }
+            out[n_alt] = alt;
+            n_alt += 1;
+        }
+    }
+    Ok(bases(out, ploidy))
+}
+
 /// The call of `n` alleles whose first two bases are `b`.
 fn bases(b: [u8; 2], n: usize) -> Call {
     match n {
@@ -619,6 +765,8 @@ struct Walk {
     recs: Vec<Pending>,
     /// The column of the sample read.
     col: usize,
+    /// A usable declaration for this contig in the gVCF header.
+    grch38_length: bool,
 }
 
 /// What [`Walk::resolve`] keeps of a pending record: where it starts and
@@ -687,11 +835,25 @@ impl Walk {
             // At the record's start a variant wins over a block; past it, a block.
             let at_start = Some(p) == start;
             let r = hit.find(|r| r.block != at_start).unwrap_or(first);
-            let (a, b) = r.line;
-            let rec = parse_record(&self.pending[a..b], self.col)?.expect("parsed once already");
-            s.call = call_from_record(&rec, p, s.ref38, tally)?;
+            let parse = |r: &Pending| {
+                let (a, b) = r.line;
+                parse_record(&self.pending[a..b], self.col)
+                    .map(|rec| rec.expect("parsed once already"))
+            };
+            if at_start && !r.block && hit.clone().any(|r| !r.block) {
+                let rows = std::iter::once(r).chain(hit.filter(|r| !r.block));
+                s.call = call_from_split_records(rows.map(parse), s.ref38, tally)?;
+            } else {
+                s.call = call_from_record(&parse(r)?, p, s.ref38, tally)?;
+            }
             if matches!(s.call, Call::Bases { .. } | Call::Many(_)) {
                 if r.block || r.pos != p {
+                    if r.pos != p && !self.grch38_length {
+                        return Err(format!(
+                            "{} has no GRCh38 contig length in the gVCF header; cannot project reference blocks. Nothing was written.",
+                            gvcf_contig(s.chrom)
+                        ));
+                    }
                     tally.from_blocks += 1;
                 } else {
                     tally.from_variants += 1;
@@ -712,6 +874,32 @@ fn contig_chrom(contig: &[u8]) -> Option<u8> {
         return None;
     }
     chrom_index(std::str::from_utf8(c).ok()?)
+}
+
+/// Validate a declared primary-contig length before any calls are used.
+fn validate_contig_length(header: &[u8]) -> Result<Option<u8>, String> {
+    let Some(fields) = header
+        .strip_prefix(b"##contig=<")
+        .and_then(|fields| fields.strip_suffix(b">"))
+    else {
+        return Ok(None);
+    };
+    let attrs = || fields.split(|&b| b == b',');
+    let Some(chrom) = attrs().find_map(|f| f.strip_prefix(b"ID=").and_then(contig_chrom)) else {
+        return Ok(None);
+    };
+    let Some(length) = attrs().find_map(|f| f.strip_prefix(b"length=")) else {
+        return Ok(None);
+    };
+    let expected = GRCH38_LENGTHS[usize::from(chrom)];
+    if int(length) != Some(expected) {
+        return Err(format!(
+            "{} has length {}, expected {expected} for GRCh38. Nothing was written.",
+            gvcf_contig(chrom),
+            String::from_utf8_lossy(length)
+        ));
+    }
+    Ok(Some(chrom))
 }
 
 /// Walks the gVCF once and gives each site its call.
@@ -745,6 +933,7 @@ fn genotype_all(
     let mut chrom: Option<u8> = None;
     let mut w = Walk::default();
     let mut last_pos: i64 = 0;
+    let mut grch38_lengths = [false; CHROMS.len()];
     let mut line = Vec::with_capacity(1 << 12);
     let mut lineno = 0u64;
     loop {
@@ -766,6 +955,8 @@ fn genotype_all(
         if line.first() == Some(&b'#') {
             if line.starts_with(b"#CHROM\t") {
                 col = Some(sample_column(gvcf, &line, sample)?);
+            } else if let Some(c) = validate_contig_length(&line).map_err(bad)? {
+                grch38_lengths[usize::from(c)] = true;
             }
             continue;
         }
@@ -812,6 +1003,7 @@ fn genotype_all(
                     .map(|c| std::mem::take(&mut by_chrom[usize::from(c)]))
                     .unwrap_or_default(),
                 col,
+                grch38_length: chrom.is_some_and(|c| grch38_lengths[usize::from(c)]),
                 ..Walk::default()
             };
             last_pos = 0;
@@ -1570,8 +1762,7 @@ mod tests {
         got
     }
 
-    const HEAD: &str =
-        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT";
+    const HEAD: &str = "##fileformat=VCFv4.2\n##contig=<ID=chr20,length=64444167>\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT";
 
     #[test]
     fn a_weak_reference_call_is_no_genotype() {
@@ -1599,6 +1790,133 @@ mod tests {
         }
         let row = "no_call: weak reference call (GQ below 20, or filtered)\t4";
         assert!(tsv.lines().any(|l| l == row), "{row} in {tsv}");
+    }
+
+    #[test]
+    fn a_sparse_wrong_build_or_undeclared_block_cannot_supply_reference_calls() {
+        let block = "chr20\t90\t.\tA\t<NON_REF>\t.\tPASS\tEND=120\tGT:GQ\t0/0:30";
+        let text = format!("{HEAD}\tS\n{block}\n");
+        let wrong_build = text.replace("length=64444167", "length=63025520");
+        let e = run_text("wrong-build-block", &wrong_build, "S").unwrap_err();
+        assert!(
+            e.msg
+                .contains("chr20 has length 63025520, expected 64444167 for GRCh38")
+        );
+        let undeclared = text.replace(",length=64444167", "");
+        let e = run_text("unverified-block", &undeclared, "S").unwrap_err();
+        assert!(e.msg.contains("cannot project reference blocks"));
+        let (calls, _) = run_text("grch38-block", &text, "S").expect("verified block");
+        assert_eq!(call(&calls, "rs101"), "AA");
+    }
+
+    #[test]
+    fn split_multiallelic_sites_keep_both_observed_alleles() {
+        let snv = |alt, gt| format!("chr20\t100\t.\tA\t{alt}\t30\tPASS\t.\tGT\t{gt}\n");
+        for (i, (rows, expected)) in [
+            (snv("C,G", "1/2"), "CG"),
+            (snv("C", "1/0") + &snv("G", "0/1"), "CG"),
+            (snv("G", "0/1") + &snv("C", "1/0"), "CG"),
+            (snv("C", "1|0") + &snv("G", "0|1"), "CG"),
+            (snv("C", "1/0") + &snv("G", "0/0"), "AC"),
+            (snv("C", "1/.") + &snv("G", "0/0"), "--"),
+            (snv("C", "1|0") + &snv("G", "1|0"), "--"),
+            (snv("C", "1/1") + &snv("G", "0/1"), "--"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = format!("{HEAD}\tS\n{rows}");
+            let (calls, _) = run_text(&format!("split-{i}"), &text, "S").expect("export");
+            assert_eq!(call(&calls, "rs101"), expected, "{rows}");
+        }
+    }
+
+    #[test]
+    fn split_copy_occupancy_respects_phase_sets() {
+        let snv = |alt, sample| format!("chr20\t100\t.\tA\t{alt}\t30\tPASS\t.\t{sample}\n");
+        for (i, (c, g, expected)) in [
+            ("GT:PS\t1|0:90", "GT:PS\t1|0:95", "CG"),
+            ("GT:PS\t1|0:90", "GT:PS\t1|0:090", "--"),
+            ("GT:PS\t1|0:90", "GT:PS\t0|1:90", "CG"),
+            ("GT\t1|0", "GT\t1|0", "--"),
+            ("GT\t1|0", "GT:PS\t1|0:0", "CG"),
+            ("GT:PS\t1|0:0", "GT:PS\t1|0:2147483647", "CG"),
+            ("GT:PS\t1|0:90", "GT:PS\t1|0:2147483648", "--"),
+            ("GT:PS\t1|0:90", "GT:PS\t1|0:-1", "--"),
+            ("GT:PS\t1|0:90", "GT:PS\t1|0:bogus", "--"),
+            ("GT:PS\t1|0:.", "GT:PS\t1|0:90", "--"),
+            ("GT:PS\t1|0", "GT:PS\t1|0:90", "--"),
+            ("GT:PS\t1|0:90", "GT:PS\t0|1:.", "CG"),
+            ("GT:PS\t1|0:90", "GT:PS\t1/0:90", "CG"),
+            ("GT:PS\t1|1:90", "GT:PS\t1|0:95", "--"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = format!("{HEAD}\tS\n{}{}", snv("C", c), snv("G", g));
+            let (calls, _) = run_text(&format!("split-phase-set-{i}"), &text, "S").expect("export");
+            assert_eq!(call(&calls, "rs101"), expected, "{c} + {g}");
+        }
+    }
+
+    #[test]
+    fn split_placeholders_keep_the_original_alt_indexes() {
+        let snv = |alt, gt| format!("chr20\t100\t.\tA\t{alt}\t30\tPASS\t.\tGT\t{gt}\n");
+        for (i, (rows, expected)) in [
+            (snv("C,<*>", "1/0") + &snv("G,<*>", "0/1"), "CG"),
+            (snv("<*>,C", "2|0") + &snv("<NON_REF>,G", "0|2"), "CG"),
+            (snv("<*>,C", "1/0") + &snv("G,<*>", "0/1"), "--"),
+            (snv("C,<*>", "1/3") + &snv("G,<*>", "0/1"), "--"),
+            (snv("C,<*>,T", "1/0") + &snv("G,<*>", "0/1"), "--"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = format!("{HEAD}\tS\n{rows}");
+            let (calls, _) =
+                run_text(&format!("split-placeholder-{i}"), &text, "S").expect("export");
+            assert_eq!(call(&calls, "rs101"), expected, "{rows}");
+        }
+    }
+
+    #[test]
+    fn split_triploid_calls_stop_the_export() {
+        let text = format!(
+            "{HEAD}\tS\n\
+             chr20\t100\t.\tA\tC\t30\tPASS\t.\tGT\t0/1/1\n\
+             chr20\t100\t.\tA\tG\t30\tPASS\t.\tGT\t0/1/1\n"
+        );
+        let e = run_text("split-triploid", &text, "S").unwrap_err();
+        assert_eq!(e.code, 1);
+        assert!(
+            e.msg
+                .contains("rs101 at chr20:100: a genotype of 3 alleles"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn split_sites_count_reference_checks_even_when_calls_are_withheld() {
+        let text = format!(
+            "{HEAD}\tS\n\
+             chr20\t100\t.\tA\tC\t30\tPASS\t.\tGT:GQ\t0/0:3\n\
+             chr20\t100\t.\tA\tG\t30\tPASS\t.\tGT\t0/1\n\
+             chr20\t150\t.\tC\tA\t30\tLowQual\t.\tGT\t0/1\n\
+             chr20\t150\t.\tC\tT\t30\tPASS\t.\tGT\t0/0\n\
+             chr20\t160\t.\tG\tA\t30\tPASS\t.\tGT\t1/0\n\
+             chr20\t160\t.\tG\tT\t30\tPASS\t.\tGT\t0/1\n\
+             chr20\t170\t.\tT\tC\t30\tPASS\t.\tGT\t1|0\n\
+             chr20\t170\t.\tT\tG\t30\tPASS\t.\tGT\t1|0\n"
+        );
+        let (calls, tsv) = run_text("split-reference-count", &text, "S").expect("export");
+        for id in ["rs101", "rs102", "rs104"] {
+            assert_eq!(call(&calls, id), "--", "{id}");
+        }
+        assert_eq!(call(&calls, "rs103"), "AT");
+        assert!(
+            tsv.lines().any(|line| line == "reference_checked\t4"),
+            "{tsv}"
+        );
     }
 
     #[test]

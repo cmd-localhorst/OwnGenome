@@ -754,6 +754,9 @@ pub fn report_using(
     if hide {
         out.push(og_summary::secondary_findings::REPORT_MARKER.to_owned());
     }
+    if og_summary::secondary_findings::can_mark_annotsv_spans_filtered(s.root()) {
+        out.push(og_summary::secondary_findings::ANNOTSV_SPANS_MARKER.to_owned());
+    }
     out.push("<title>OwnGenome Report</title>".to_owned());
     out.push(format!("<style>{CSS}{READING}</style>"));
     out.extend(["</head>", "<body>", SKIP_LINK, "<div class=\"layout\">"].map(str::to_owned));

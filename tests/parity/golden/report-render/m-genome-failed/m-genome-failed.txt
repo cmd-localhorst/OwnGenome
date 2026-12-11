@@ -36,7 +36,7 @@
 ---
   [FAILED: exit 1]
 
-## Lp(a): LPA KIV-2 Repeat Count and Risk Variants
+## Lp(a): LPA KIV-2 Repeat Count and LPA Markers
 ---
   [FAILED: exit 2]
 

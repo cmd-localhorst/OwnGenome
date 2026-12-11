@@ -2,6 +2,8 @@
 # Default clinical downloads, explicit opt-out, disk gates and corrupt input.
 # shellcheck source=../../scripts/ci/fake-docker/lib.sh
 . "${REPO_ROOT:?}/scripts/ci/fake-docker/lib.sh"
+
+use_output_hook
 seed_clinical_downloads
 export FETCH_TRIES=1 FETCH_WAIT=0
 G="${CASE_WORK}/without"
@@ -22,7 +24,6 @@ output_lacks clinical 'Phase 1:|Docker Images'
 seed_reference "$G"
 seed_clinvar "$G"
 seed_sample "$G" sample1
-use_output_hook
 GENOME_DIR="$G" SKIP_VALIDATION=true run_expect 0 plan "${SCRIPTS}/run-all.sh" sample1 male
 output_has plan '^  13 VEP +runs$'
 output_has plan '^  23 Clinical filter +runs$'

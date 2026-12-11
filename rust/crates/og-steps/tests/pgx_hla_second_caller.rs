@@ -212,7 +212,7 @@ fn case3_homozygous_agreement() {
     );
     assert_eq!(
         r.cell("HLA-A", 3),
-        BOTH,
+        format!("{BOTH}; OptiType called two copies of T1K's one reported allele"),
         "3 the homozygous HLA-A row says both callers"
     );
 }
@@ -284,7 +284,7 @@ fn case8_the_concordance_table_byte_for_byte() {
     let want = "Gene\tT1K\tOptiType\tAgree\tNote\n\
                 HLA-A\t*01:01/*26:01\t*01:01/*26:01\tyes\t-\n\
                 HLA-B\t*57:01/*38:01\t*58:01/*38:01\tno\tthe callers disagree at two fields; step 36 does not pass it to PharmCAT\n\
-                HLA-C\t*06:02/*06:02\t*06:02/*07:01\tno\tthe callers disagree at two fields\n";
+                HLA-C\t*06:02\t*06:02/*07:01\tno\tthe callers disagree at two fields\n";
     let got = if code == 0 {
         fs::read_to_string(&out).unwrap_or_default()
     } else {

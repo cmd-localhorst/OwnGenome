@@ -177,6 +177,53 @@ elif pgrep -P "$kp" > /dev/null 2>&1 || kill -0 "$kp" 2> /dev/null; then
   echo "FAIL: kill_tree left the parent or its child running"; failed=1
 else echo "PASS: kill_tree stops the parent first, so it starts nothing after its child is stopped"; fi
 
+# --- within: the watchdog finishes cleanup after stopping the job ------------
+fn=$(sed -n '/^within() {/,/^}/p' "$RUN")
+[ -n "$fn" ] || { echo "FAIL: no within function in e2e-run.sh"; exit 1; }
+if (
+  eval "$fn"
+  owner=$BASHPID
+  # shellcheck disable=SC2329 # called by within, which is loaded above
+  kill_tree() {
+    if [ "$BASHPID" = "$owner" ]; then
+      : > "${KT}/watchdog-cancelled"
+    fi
+    kill -TERM "$1" 2> /dev/null || true
+    if [ "$BASHPID" != "$owner" ]; then
+      sleep 0.1
+      : > "${KT}/cleanup-finished"
+    fi
+  }
+  rc=0
+  within 0 sleep 30 || rc=$?
+  [ "$rc" = 124 ] && [ -f "${KT}/cleanup-finished" ] && [ ! -f "${KT}/watchdog-cancelled" ]
+); then echo "PASS: within waits for the timeout cleanup to finish"
+else echo "FAIL: within cancelled its watchdog before timeout cleanup finished"; failed=1; fi
+
+# Use the real kill_tree to check a descendant whose arguments carry no cache path.
+eval "$fn"
+rc=0
+# shellcheck disable=SC2016 # the inner Bash reads its own $! and $1
+within 1 bash -c 'sleep 30 & echo "$!" > "$1"; wait' _ "${KT}/descendant.pid" || rc=$?
+descendant=$(cat "${KT}/descendant.pid" 2> /dev/null)
+if [[ ! "$descendant" =~ ^[1-9][0-9]*$ ]]; then
+  echo "FAIL: the timed job did not record its descendant PID (exit ${rc})"; failed=1
+else
+  # SIGTERM can still be taking effect. A zombie has already stopped running.
+  for _ in {1..20}; do
+    if ! kill -0 "$descendant" 2> /dev/null; then state=gone; break; fi
+    state=$(ps -o state= -p "$descendant" 2> /dev/null) || state=unknown
+    if [[ "$state" == Z* ]]; then break; fi
+    sleep 0.05
+  done
+  if [ "$rc" = 124 ] && [[ "$state" == gone || "$state" == Z* ]]; then
+    echo "PASS: within returned 124 and the recorded descendant stopped"
+  else
+    echo "FAIL: timeout descendant ${descendant} (state ${state}, exit ${rc})"; failed=1
+    if [[ "$state" != gone && "$state" != Z* ]]; then kill "$descendant" 2> /dev/null; fi
+  fi
+fi
+
 # --- free-disk: a cleanup that fails is named in the summary -----------------
 # The action's script, run as GitHub runs a composite bash step, with sudo,
 # docker and df faked on PATH: sudo fails for the planted path, docker's prune

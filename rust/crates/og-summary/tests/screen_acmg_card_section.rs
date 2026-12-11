@@ -8,12 +8,9 @@
 //! 2. Agreement: every summary-collect parity folder of group b
 //!    (`tests/parity/gen/summary-clinical.sh`) that has both the hits and
 //!    the clinical VCF, collected as it is and again without `clinical/`.
-//!    Without step 23 the card may lose only what the HIGH-impact source
-//!    brings: (a) every ClinVar row of the card without VEP is in the card
-//!    with VEP, unchanged, but for the gene's `pair` and `phase` when a
-//!    HIGH-impact row of its gene joined it; (b) every gene reported without VEP is reported
-//!    with VEP; (c) a row not reported without VEP stays as it is, or is
-//!    reported with VEP because a HIGH-impact row of its gene joined it.
+//!    The same qualified ClinVar rows stay positive. Truncation evidence
+//!    can resolve a TTN or LMNA footnote, but a VEP prediction cannot supply
+//!    a pathogenic allele.
 
 use og_summary::collect::{Group, Input, group_b, post};
 use pycompat::json::Value;
@@ -105,6 +102,75 @@ chr13\t32340300\t1\tC\tT\t.\tPASS\tGENEINFO=BRCA2:675;CLNSIG=Pathogenic;{PL}\tGT
 chr1\t45331556\t2\tC\tT\t.\tPASS\tGENEINFO=MUTYH:4595;CLNSIG=Pathogenic;{PL}\tGT:GQ:DP:AD\t0/1:50:30:15,15\n\
 chr1\t45332400\t3\tG\tA\t.\tPASS\tGENEINFO=MUTYH:4595;CLNSIG=Likely_pathogenic;{PL}\tGT:GQ:DP:AD\t0/1:55:32:16,16\n"
     )
+}
+
+#[test]
+fn array_and_untyped_calls_need_confirmation_before_counting_as_secondary_findings() {
+    let assets = repo().join("assets");
+    for (name, metadata, call, count, reason) in [
+        (
+            "chip",
+            "##source=OwnGenome-chip-to-vcf\n",
+            "GT\t0/1",
+            0,
+            "Genotyping array call",
+        ),
+        (
+            "legacy-chip",
+            "##bcftools_convertCommand=convert --tsv2vcf /genome/S/raw/S_tsv2vcf.tsv\n",
+            "GT\t0/1",
+            0,
+            "Genotyping array call",
+        ),
+        (
+            "tagged-with-metrics",
+            "##PGP_SOURCE=genotyping_array\n",
+            "GT:GQ:DP:AD\t0/1:60:35:17,18",
+            0,
+            "Genotyping array call",
+        ),
+        (
+            "missing-metrics",
+            "##source=DeepVariant\n",
+            "GT:GQ:DP:AD\t0/1:.:.:17,18",
+            0,
+            "No genotype quality or read depth",
+        ),
+        (
+            "sequenced",
+            "##source=DeepVariant\n",
+            "GT:GQ:DP:AD\t0/1:60:35:17,18",
+            1,
+            "",
+        ),
+    ] {
+        let d = scratch(name);
+        let sd = d.join("S");
+        let head = HITS_HEAD.replace("#CHROM", &format!("{metadata}#CHROM"));
+        put(
+            &sd.join("clinvar/S_clinvar_hits.vcf"),
+            &format!(
+                "{head}chr17\t43000001\t1\tG\tA\t.\tPASS\tGENEINFO=BRCA1:672;CLNSIG=Pathogenic;CLNREVSTAT=reviewed_by_expert_panel\t{call}\n"
+            ),
+        );
+        let sections = sections_b(&sd, &assets);
+        let cv = at(&sections, &["clinvar", "data"]);
+        assert_eq!(at(cv, &["count"]), &Value::Int(count), "{name}");
+        assert_eq!(
+            at(cv, &["low_confidence"]),
+            &Value::Int(1 - count),
+            "{name}"
+        );
+        let sf = at(&sections, &["acmg_sf", "data"]);
+        assert_eq!(rows(sf, "clinvar_hits").len() as i128, count, "{name}");
+        assert_eq!(rows(cv, "hits").len(), 1, "{name}");
+        if count == 0 {
+            let review = rows(sf, "not_reported");
+            assert_eq!(review.len(), 1, "{name}");
+            assert!(s(at(&review[0], &["reason"])).contains(reason), "{name}");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
 }
 
 #[test]
@@ -240,84 +306,73 @@ fn copy_without_clinical(from: &Path, to: &Path) {
     std::fs::remove_dir_all(to.join("clinical")).unwrap();
 }
 
-/// The three rules of the module doc, for one folder: the reasons it
-/// breaks them, none when it keeps them.
+/// Compare positive and review rows with and without clinical VCF evidence.
 fn agreement(with: &Value, without: &Value) -> Vec<String> {
-    let mut bad = Vec::new();
-    let high_genes: Vec<String> = rows(with, "high_impact")
-        .iter()
-        .map(|r| gene_variant(r).0)
-        .collect();
     let with_cv = rows(with, "clinvar_hits");
     let without_cv = rows(without, "clinvar_hits");
-    // (a) every ClinVar row without VEP, unchanged with VEP. `pair` and
-    // `phase` are the gene's verdict, not the row's: a HIGH-impact row of
-    // the gene can change which pair it names.
-    let own = |r: &Value| match r {
-        Value::Object(m) => {
-            let mut m = m.clone();
-            m.shift_remove("pair");
-            m.shift_remove("phase");
-            Value::Object(m)
-        }
-        v => v.clone(),
-    };
-    for r in &without_cv {
-        let regated =
-            high_genes.contains(&gene_variant(r).0) && with_cv.iter().any(|w| own(w) == own(r));
-        if !with_cv.contains(r) && !regated {
+    let with_review = rows(with, "not_reported");
+    let without_review = rows(without, "not_reported");
+    let footnote = |r: &Value| get(r, "rule_condition").is_some();
+    let mut bad = Vec::new();
+    for row in &without_cv {
+        if !with_cv.contains(row) {
             bad.push(format!(
-                "(a) ClinVar row without VEP not in the card with VEP: {r:?}"
+                "ClinVar row without VEP is missing with VEP: {row:?}"
             ));
         }
     }
-    // (a') a ClinVar row only with VEP is one (c) explains.
-    let reported_with: Vec<(String, String)> = ["clinvar_hits", "high_impact", "structural"]
-        .iter()
-        .flat_map(|l| rows(with, l))
-        .map(|r| gene_variant(&r))
-        .collect();
-    let not_without: Vec<(String, String)> = rows(without, "not_reported")
-        .iter()
-        .map(gene_variant)
-        .collect();
-    for r in &with_cv {
-        if !without_cv.contains(r) {
-            let gv = gene_variant(r);
-            let moved = not_without.contains(&gv) && high_genes.contains(&gv.0);
-            // A row whose fields grew (a two-hit line) is the same row.
-            let same = without_cv.iter().any(|w| gene_variant(w) == gv);
-            if !(moved || same) {
-                bad.push(format!(
-                    "(a) ClinVar row only with VEP, not explained: {r:?}"
-                ));
-            }
+    for row in &with_cv {
+        if without_cv.contains(row) {
+            continue;
         }
-    }
-    // (b) every gene reported without VEP is reported with VEP.
-    for (g, _) in ["clinvar_hits", "structural"]
-        .iter()
-        .flat_map(|l| rows(without, l))
-        .map(|r| gene_variant(&r))
-    {
-        if !reported_with.iter().any(|(h, _)| *h == g) {
-            bad.push(format!("(b) {g} reported without VEP, not with VEP"));
-        }
-    }
-    // (c) a not-reported row stays, or is reported because a HIGH-impact
-    // row of its gene joined it.
-    let not_with = rows(with, "not_reported");
-    for r in rows(without, "not_reported") {
-        let gv = gene_variant(&r);
-        let stays = not_with.contains(&r);
-        let joined = reported_with.contains(&gv) && high_genes.contains(&gv.0);
-        if !(stays || joined) {
+        let key = gene_variant(row);
+        let resolved = matches!(key.0.as_str(), "TTN" | "LMNA")
+            && !footnote(row)
+            && without_review
+                .iter()
+                .any(|r| footnote(r) && gene_variant(r) == key);
+        if !resolved {
             bad.push(format!(
-                "(c) not reported without VEP, neither kept nor joined: {r:?}"
+                "ClinVar row promoted without resolved rule evidence: {row:?}"
+            ));
+        }
+    }
+    for row in &without_review {
+        let key = gene_variant(row);
+        let revised = footnote(row)
+            && with_review
+                .iter()
+                .chain(&with_cv)
+                .any(|r| gene_variant(r) == key);
+        if !with_review.contains(row) && !revised {
+            bad.push(format!(
+                "Review row without VEP is missing with VEP: {row:?}"
             ));
         }
     }
     bad
+}
+
+#[test]
+fn a_ttn_or_lmna_footnote_must_be_resolved_before_promotion() {
+    for (gene, variant) in [
+        ("TTN", "chr2:178600000 A>G"),
+        ("LMNA", "chr1:156100000 A>G"),
+    ] {
+        let card = |bucket: &str, footnote: &str| {
+            pycompat::json::loads(&format!(
+                r#"{{"{bucket}":[{{"gene":"{gene}","variant":"{variant}"{footnote}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let footnote = r#","rule_condition":"truncation unresolved""#;
+        let before = card("not_reported", footnote);
+        assert!(agreement(&card("not_reported", footnote), &before).is_empty());
+        assert!(agreement(&card("clinvar_hits", ""), &before).is_empty());
+        let errors = agreement(&card("clinvar_hits", footnote), &before);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("promoted without resolved rule evidence"));
+    }
 }
 
 #[test]

@@ -81,6 +81,24 @@ in_genome() {
   docker run --rm -i -v "${GENOME_DIR}:/genome" -w /genome "$image" "$@"
 }
 bcf() { in_genome "$BCFTOOLS_IMAGE" bcftools "$@"; }
+
+# Paths, including the optional reference index, are relative to GENOME_DIR.
+bind_fixture_pair() {
+  local sample=$1 evidence=$2 fai=${3:-reference/GRCh38_no_alt_analysis_set.fasta.fai}
+  local vcf="${sample}/vcf/${sample}.vcf.gz" gvcf="${sample}/vcf/${sample}.g.vcf.gz"
+  docker run --rm -v "${GENOME_DIR}:/genome:ro" -w /genome \
+    -v "${REPO}/scripts/lib/input-validation.sh:/input-validation.sh:ro" \
+    "$BCFTOOLS_IMAGE" bash /input-validation.sh bind-pair "$fai" synthetic \
+    "${CASE_NAME}/${sample}" "$evidence" "$vcf" "${vcf}.tbi" "$gvcf" "${gvcf}.tbi" \
+    > "${GENOME_DIR}/${gvcf}.pair.tsv"
+}
+
+# Derive an indexed variants-only VCF from this case's synthetic gVCF.
+fixture_variant_mate() {
+  local sample=$1 vcf="$1/vcf/$1.vcf.gz" gvcf="$1/vcf/$1.g.vcf.gz"
+  bcf view --trim-alt-alleles -i 'GT="alt"' -Oz -o "$vcf" --write-index=tbi "$gvcf" &&
+    bind_fixture_pair "$sample" "$2" "${3:-reference/GRCh38_no_alt_analysis_set.fasta.fai}"
+}
 sam() { in_genome "$SAMTOOLS_IMAGE" samtools "$@"; }
 vcf_ok()    { bcf view -h "$1" >/dev/null 2>&1; }
 vcf_count() {

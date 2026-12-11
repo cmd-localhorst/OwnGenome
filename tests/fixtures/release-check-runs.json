@@ -1,0 +1,100 @@
+{
+  "runs": {
+    "docs.yml": [
+      {"total_count": 1, "workflow_runs": [
+        {"id": 46252913089, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "head_branch": "main", "event": "push", "path": ".github/workflows/docs.yml", "run_attempt": 1, "status": "completed", "conclusion": "success"}
+      ]}
+    ],
+    "e2e.yml": [
+      {"total_count": 1, "workflow_runs": [
+        {"id": 46252913069, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "head_branch": "main", "event": "push", "path": ".github/workflows/e2e.yml", "run_attempt": 1, "status": "completed", "conclusion": "success"}
+      ]}
+    ],
+    "guard.yml": [
+      {"total_count": 1, "workflow_runs": [
+        {"id": 46252913049, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "head_branch": "main", "event": "push", "path": ".github/workflows/guard.yml", "run_attempt": 1, "status": "completed", "conclusion": "success"}
+      ]}
+    ],
+    "lint.yml": [
+      {"total_count": 1, "workflow_runs": [
+        {"id": 46252913107, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "head_branch": "main", "event": "push", "path": ".github/workflows/lint.yml", "run_attempt": 1, "status": "completed", "conclusion": "success"}
+      ]}
+    ],
+    "nextflow.yml": [
+      {"total_count": 1, "workflow_runs": [
+        {"id": 46252913067, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "head_branch": "main", "event": "push", "path": ".github/workflows/nextflow.yml", "run_attempt": 1, "status": "completed", "conclusion": "success"}
+      ]}
+    ],
+    "personal-data.yml": [
+      {"total_count": 1, "workflow_runs": [
+        {"id": 46252913103, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "head_branch": "main", "event": "push", "path": ".github/workflows/personal-data.yml", "run_attempt": 1, "status": "completed", "conclusion": "success"}
+      ]}
+    ]
+  },
+  "jobs": {
+    "46252913089": {"1": [
+      {"total_count": 2, "jobs": [
+        {"id": 141314974695, "run_id": 46252913089, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "build (strict)", "status": "completed", "conclusion": "success"},
+          {"id": 141318849529, "run_id": 46252913089, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "deploy", "status": "completed", "conclusion": "success"}
+      ]}
+    ]},
+    "46252913069": {"1": [
+      {"total_count": 14, "jobs": [
+        {"id": 141314974752, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "build-fixture", "status": "completed", "conclusion": "success"},
+          {"id": 141314975328, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e-scope", "status": "completed", "conclusion": "success"},
+          {"id": 141314977217, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "prs-memory", "status": "completed", "conclusion": "skipped"},
+          {"id": 141315176969, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "settle-doubts", "status": "completed", "conclusion": "success"},
+          {"id": 141316094447, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e-plan", "status": "completed", "conclusion": "success"},
+          {"id": 141316094500, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "og", "status": "completed", "conclusion": "success"},
+          {"id": 141323307016, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e base", "status": "completed", "conclusion": "success"},
+          {"id": 141340733747, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e shard 5", "status": "completed", "conclusion": "success"},
+          {"id": 141340733748, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e shard 2", "status": "completed", "conclusion": "success"},
+          {"id": 141340733753, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e shard 6", "status": "completed", "conclusion": "success"},
+          {"id": 141340733759, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e shard 4", "status": "completed", "conclusion": "success"},
+          {"id": 141340733774, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e shard 3", "status": "completed", "conclusion": "success"},
+          {"id": 141340733796, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e shard 1", "status": "completed", "conclusion": "success"},
+          {"id": 141390671620, "run_id": 46252913069, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "e2e", "status": "completed", "conclusion": "success"}
+      ]}
+    ]},
+    "46252913049": {"1": [
+      {"total_count": 15, "jobs": [
+        {"id": 141314974927, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "og", "status": "completed", "conclusion": "success"},
+        {"id": 141314975245, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "mito-workdir", "status": "completed", "conclusion": "success"},
+        {"id": 141314975281, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "rust", "status": "completed", "conclusion": "success"},
+        {"id": 141314975295, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "image-vars", "status": "completed", "conclusion": "success"},
+        {"id": 141314975464, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "fake-docker", "status": "completed", "conclusion": "success"},
+        {"id": 141314975469, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "chrome", "status": "completed", "conclusion": "success"},
+        {"id": 141314975474, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "og-musl", "status": "completed", "conclusion": "success"},
+        {"id": 141314975535, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "parity", "status": "completed", "conclusion": "success"},
+        {"id": 141314975579, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "coupled-versions", "status": "completed", "conclusion": "success"},
+        {"id": 141320276575, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "images", "status": "completed", "conclusion": "success"},
+        {"id": 141320276607, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "helper-binaries", "status": "completed", "conclusion": "success"},
+        {"id": 141320276622, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "unit-tests (0)", "status": "completed", "conclusion": "success"},
+        {"id": 141320276635, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "unit-tests (2)", "status": "completed", "conclusion": "success"},
+        {"id": 141320276662, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "unit-tests (1)", "status": "completed", "conclusion": "success"},
+        {"id": 141336608738, "run_id": 46252913049, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "ci-ok", "status": "completed", "conclusion": "success"}
+      ]}
+    ]},
+    "46252913107": {"1": [
+      {"total_count": 6, "jobs": [
+        {"id": 141314975018, "run_id": 46252913107, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "data-sources", "status": "completed", "conclusion": "success"},
+        {"id": 141314975519, "run_id": 46252913107, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "actionlint", "status": "completed", "conclusion": "success"},
+        {"id": 141314975558, "run_id": 46252913107, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "shellcheck", "status": "completed", "conclusion": "success"},
+        {"id": 141314975561, "run_id": 46252913107, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "promtool", "status": "completed", "conclusion": "success"},
+        {"id": 141314975591, "run_id": 46252913107, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "markdown-links", "status": "completed", "conclusion": "success"},
+        {"id": 141314975726, "run_id": 46252913107, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "gitleaks", "status": "completed", "conclusion": "success"}
+      ]}
+    ]},
+    "46252913067": {"1": [
+      {"total_count": 2, "jobs": [
+        {"id": 141314974824, "run_id": 46252913067, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "nextflow (pinned)", "status": "completed", "conclusion": "success"},
+        {"id": 141314975362, "run_id": 46252913067, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "nextflow (26.10)", "status": "completed", "conclusion": "success"}
+      ]}
+    ]},
+    "46252913103": {"1": [
+      {"total_count": 1, "jobs": [
+        {"id": 141314974962, "run_id": 46252913103, "run_attempt": 1, "head_sha": "106cd6c65325639d2fdfd6c656e32247a4c00ea0", "name": "personal-data", "status": "completed", "conclusion": "success"}
+      ]}
+    ]}
+  }
+}

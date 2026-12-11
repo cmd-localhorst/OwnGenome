@@ -189,6 +189,22 @@ fn rm_rf(path: &Path, err: &mut dyn Write) -> bool {
     keep::rm_rf(&[&show(path)], err)
 }
 
+/// Remove a generated file or symlink. Leave directories and their contents alone.
+fn remove_file(path: &Path, err: &mut dyn Write) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            let _ = writeln!(err, "ERROR: cannot remove {}: {e}", path.display());
+            false
+        }
+    }
+}
+
+fn nonempty_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
 /// `mkdir -p -- DIR` ([`keep::mkdir_p`]).
 fn mkdir(dir: &Path, err: &mut dyn Write) -> bool {
     keep::mkdir_p(&show(dir), err)
@@ -316,18 +332,19 @@ fn run_in_capture(
         rw: rw.iter().map(|d| (*d).to_owned()).collect(),
     };
     let e = Engine::from_vars(&r.vars);
-    let argv = match ri.argv(&Place::from_vars(&r.vars), rest) {
+    let (argv, name) = match ri.managed_argv(&Place::from_vars(&r.vars), rest) {
         Ok(a) => a,
         Err(m) => {
             let _ = writeln!(err, "{m}");
             return (1, String::new());
         }
     };
-    match child::output(
+    match child::container_output(
         Command::new(&e.cmd)
             .args(&argv)
             .stdin(Stdio::inherit())
             .stderr(Stdio::inherit()),
+        name,
     ) {
         Ok(o) => (
             o.status.code().unwrap_or(1),
@@ -1100,7 +1117,7 @@ pub fn megane_kmers(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         );
         return 1;
     }
-    if nonempty(&p(&mk)) && nonempty(&p(&mi)) && newer(&p(&mk), &p(&reference)) {
+    if nonempty_file(&p(&mk)) && nonempty_file(&p(&mi)) && newer(&p(&mk), &p(&reference)) {
         let _ = writeln!(out, "[OK] MEGAnE k-mer set (step 50) already present: {mk}");
         return 0;
     }
@@ -1138,8 +1155,9 @@ pub fn megane_kmers(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     );
     // og writes each file under a hidden temporary name and renames it at
     // the end; a build killed on the way leaves that file behind.
-    rm_rf(&p(&mk), err);
-    rm_rf(&p(&mi), err);
+    if !remove_file(&p(&mk), err) || !remove_file(&p(&mi), err) {
+        return 1;
+    }
     for prefix in [
         format!(".{}.tmp-", basename(&mk)),
         format!(".{}.mi.tmp-", basename(&stem)),
@@ -1172,9 +1190,9 @@ pub fn megane_kmers(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     .map(|s| (*s).to_owned())
     .collect();
     let (rc, log) = run_in_capture(r, &[&dir], &rest, out, err);
-    if rc != 0 || !nonempty(&p(&mk)) || !nonempty(&p(&mi)) {
-        rm_rf(&p(&mk), err);
-        rm_rf(&p(&mi), err);
+    if rc != 0 || !nonempty_file(&p(&mk)) || !nonempty_file(&p(&mi)) {
+        remove_file(&p(&mk), err);
+        remove_file(&p(&mi), err);
         let _ = writeln!(
             out,
             "[WARN] Could not build MEGAnE's k-mer set (step 50); og's error is above."
@@ -1648,7 +1666,7 @@ pub const BWA_PUBLISH_ORDER: [&str; 5] = ["amb", "ann", "bwt", "pac", "sa"];
 fn has_bwa_index(prefix: &str) -> bool {
     BWA_INDEX_EXTS
         .iter()
-        .all(|ext| nonempty(&p(&format!("{prefix}.{ext}"))))
+        .all(|ext| nonempty_file(&p(&format!("{prefix}.{ext}"))))
 }
 
 /// install_bwa_index: the classic BWA index of the reference for GRIDSS
@@ -1669,6 +1687,16 @@ pub fn bwa_index(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     if has_bwa_index(&reference) {
         let _ = writeln!(out, "[OK] Classic BWA index already present: {reference}");
         return 0;
+    }
+    for ext in BWA_PUBLISH_ORDER {
+        let destination = format!("{reference}.{ext}");
+        if Path::new(&destination).is_dir() {
+            let _ = writeln!(
+                err,
+                "ERROR: {destination} is a directory; move it aside before rebuilding the index."
+            );
+            return 1;
+        }
     }
     if !ensure(r, "BWA_IMAGE", "04b", out, err) {
         return 1;
@@ -1698,13 +1726,13 @@ pub fn bwa_index(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         return 1;
     }
     // Publish .sa last so a partial move cannot look complete to GRIDSS.
-    if !rm_rf(&p(&format!("{reference}.sa")), err) {
+    if !remove_file(&p(&format!("{reference}.sa")), err) {
         return 1;
     }
     for ext in BWA_PUBLISH_ORDER {
-        if !mv(
-            &p(&format!("{prefix}.{ext}")),
-            &p(&format!("{reference}.{ext}")),
+        if !keep::rename_atomic(
+            &format!("{prefix}.{ext}"),
+            &format!("{reference}.{ext}"),
             err,
         ) {
             return 1;
@@ -1804,6 +1832,30 @@ pub fn pypgx_data(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_output_cleanup_leaves_directories_intact() {
+        let (_scratch, dir) = stage(
+            &std::env::temp_dir(),
+            "og-tools-output",
+            &mut std::io::sink(),
+        )
+        .unwrap();
+        let output = dir.join("reference.sa");
+        std::fs::create_dir(&output).unwrap();
+        std::fs::write(output.join("keep"), "user data").unwrap();
+        let mut err = Vec::new();
+        assert!(!nonempty_file(&output));
+        assert!(!remove_file(&output, &mut err));
+        assert!(String::from_utf8_lossy(&err).contains("reference.sa"));
+        assert_eq!(std::fs::read(output.join("keep")).unwrap(), b"user data");
+
+        let link = dir.join("reference.mk");
+        std::os::unix::fs::symlink(&output, &link).unwrap();
+        assert!(remove_file(&link, &mut err));
+        assert!(remove_file(&link, &mut err));
+        assert!(output.join("keep").is_file());
+    }
 
     #[test]
     fn paths_are_cut_as_the_shell_cuts_them() {

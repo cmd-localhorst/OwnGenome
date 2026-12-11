@@ -233,6 +233,67 @@ fn add_callers_adds_what_no_call_covers() {
 }
 
 #[test]
+fn delly_admission_uses_sample_ft_and_both_par_breakpoints() {
+    let d = scratch("delly-ft-par");
+    let mut o = opts(&put(&d, "base.vcf", HEAD));
+    o.sex = Sex::Male;
+    o.par_bed = Some(put(&d, "par.bed", "chrX\t155701382\t156030895\n"));
+    o.delly = Some(put(
+        &d,
+        "delly.vcf",
+        &format!(
+            "{HEAD}chr1\t10000\tFAILED_FT\tN\t<DEL>\t60\tPASS\tSVTYPE=DEL;END=14000\tGT:GQ:FT:RDCN\t0/1:9:LowQual:1\n\
+             chr1\t20000\tPASS_FT\tN\t<DEL>\t60\tPASS\tSVTYPE=DEL;END=24000\tGT:GQ:FT:RDCN\t0|1:30:PASS:1\n\
+             X\t155700200\tPAR_DEL\tN\t<DEL>\t60\tPASS\tSVTYPE=DEL;END=155702200\tGT:FT:RDCN\t0/1:PASS:1\n\
+             chrX\t155700200\tNEUTRAL_DUP\tN\t<DUP>\t60\tPASS\tSVTYPE=DUP;END=155702200\tGT:FT:RDCN\t0/1:PASS:2\n\
+             chrX\t155680200\tNON_PAR_DEL\tN\t<DEL>\t60\tPASS\tSVTYPE=DEL;END=155682200\tGT:FT:RDCN\t1:PASS:1\n\
+             chrX\t155690000\tNON_PAR_DUP\tN\t<DUP>\t60\tPASS\tSVTYPE=DUP;END=155692000\tGT:FT:RDCN\t1:PASS:2\n"
+        ),
+    ));
+    let (vcf, _) = add_callers::run_text(&o).unwrap();
+    let ids = ids(&vcf);
+    assert!(ids.iter().any(|id| id == "PASS_FT"));
+    assert!(ids.iter().any(|id| id == "PAR_DEL"));
+    assert!(ids.iter().any(|id| id == "NON_PAR_DUP"));
+    assert!(
+        !ids.iter()
+            .any(|id| matches!(id.as_str(), "FAILED_FT" | "NEUTRAL_DUP" | "NON_PAR_DEL"))
+    );
+    assert!(vcf.contains("\tGT:RDCN\t0|1:1\n"), "{vcf}");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn cnvpytor_admission_uses_native_gaps_masks_and_declared_sex() {
+    let d = scratch("cnvpytor-eligibility");
+    let mut o = opts(&put(&d, "base.vcf", HEAD));
+    o.sex = Sex::Female;
+    o.cnvpytor = Some(put(
+        &d,
+        "calls_cnvs.vcf",
+        &format!(
+            "{HEAD}chr1\t50000\tHIGH_PN\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=60000;pytorP1=0.001;pytorQ0=0;pytorPN=0\tGT\t0/1\n\
+             chr1\t122000000\tMASK\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=122010000;pytorP1=0.001;pytorQ0=0\tGT\t0/1\n\
+             chrY\t4000000\tFEMALE_Y\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=4010000;pytorP1=0.001;pytorQ0=0\tGT\t0/1\n\
+             chr1\t70000\tGOOD\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=80000;pytorP1=0.001;pytorQ0=0\tGT\t0/1\n\
+             chr1\t90000\tNO_NATIVE_MATCH\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=100000;pytorP1=0.001;pytorQ0=0\tGT\t0/1\n"
+        ),
+    ));
+    put(
+        &d,
+        "calls_cnvs.txt",
+        "deletion\t1:50000-60000\t10001\t0.5\t0.001\t0\t0\t0\t0\t0.75\n\
+         deletion\tchr1:122000000-122010000\t10001\t0.5\t0.001\t0\t0\t0\t0\t0\n\
+         deletion\tY:4000000-4010000\t10001\t0.5\t0.001\t0\t0\t0\t0\t0\n\
+         deletion\tchr1:70000-80000\t10001\t0.5\t0.001\t0\t0\t0\t0\t0.1\n",
+    );
+    let (vcf, note) = add_callers::run_text(&o).unwrap();
+    assert_eq!(ids(&vcf), ["GOOD"]);
+    assert!(note.contains("1 without matching native gap evidence and 3"));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn add_callers_keeps_rdcn_as_an_integer_field() {
     let d = scratch("add-rdcn-cell");
     let base = put(&d, "base.vcf", HEAD);
@@ -480,6 +541,9 @@ fn clinical_common_uses_frequency_and_overlap_from_one_bed_record() {
             "chr20\t41001\t49002\tshifted\t20:41001-49002\t0.03\n",
             "20\t80999\t97001\tboundary\t20:80999-97001\t0.01\n",
             "20\t120999\t129000\tlow\t20:120999-129000\t0.009\n",
+            "20\t144999\t153000\tintronic\t20:145000-153000\t0.02\n",
+            // The deletion is anchored at POS 171000, so its BED interval starts at 171000.
+            "20\t171000\t179000\texact\t20:171001-179000\t0.02\n",
         ),
     );
     let class45 = put(
@@ -516,6 +580,10 @@ fn clinical_common_uses_frequency_and_overlap_from_one_bed_record() {
                 ["", "", "", "boundary", "20:81000-97001", "0.01"],
             ),
             &benign_row("LOW", 121000, 129000, "DEL", ["", "", "", "", "", ""]),
+            // The call reaches a coding exon at 142000. The nearby common deletion
+            // lies wholly in the intron but shares at least half of both intervals.
+            &benign_row("EXONIC", 141000, 149000, "DEL", ["", "", "", "", "", ""]),
+            &benign_row("EXACT", 171000, 179000, "DEL", ["", "", "", "", "", ""]),
             &benign_row(
                 "MISSING_BED",
                 1000,
@@ -551,6 +619,7 @@ fn clinical_common_uses_frequency_and_overlap_from_one_bed_record() {
                 "Common",
                 "Benign_match",
                 "Clinical_common",
+                "Clinical_common_exact",
             ]
             .map(|name| cells[at(name)].to_owned())
         })
@@ -558,11 +627,13 @@ fn clinical_common_uses_frequency_and_overlap_from_one_bed_record() {
     assert_eq!(
         values,
         [
-            ["MIXED", "0.05", "yes", "same", "unknown"],
-            ["SHIFTED", "0.05", "yes", "contained", "yes"],
-            ["BOUNDARY", "0.01", "yes", "same", "yes"],
-            ["LOW", "", "no", "none", "no"],
-            ["MISSING_BED", "0.05", "yes", "same", "unknown"],
+            ["MIXED", "0.05", "yes", "same", "unknown", "no"],
+            ["SHIFTED", "0.05", "yes", "contained", "yes", "no"],
+            ["BOUNDARY", "0.01", "yes", "same", "yes", "no"],
+            ["LOW", "", "no", "none", "no", "no"],
+            ["EXONIC", "", "no", "none", "yes", "no"],
+            ["EXACT", "", "no", "none", "yes", "yes"],
+            ["MISSING_BED", "0.05", "yes", "same", "unknown", "unknown"],
         ]
     );
     std::fs::remove_dir_all(d).unwrap();

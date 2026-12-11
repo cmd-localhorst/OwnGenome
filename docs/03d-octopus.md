@@ -38,6 +38,8 @@ export GENOME_DIR=/path/to/data
 INTERVALS=chr22 ./scripts/03d-octopus.sh <sample_name> [male|female]
 ```
 
+For a bounded region, use 1-based inclusive coordinates. For example, `INTERVALS=chr22:100-101` calls both bases and `INTERVALS=chr22:100-100` calls one base. Use spaces between regions and choose regions that do not overlap. The script converts the bounds to Octopus coordinates for every sex.
+
 With `male`, chrX and chrY are called with ploidy 1 outside the pseudoautosomal regions (`assets/par_grch38.bed`), as step 03 does, so a male sample gets no impossible heterozygous call there. Octopus sets ploidy per contig, not per region, so those parts are called in a run of their own and joined with the rest. `female` calls every contig as Octopus does by default: diploid, except chrY and chrM, which it calls haploid. With no sex, the sex `run-all.sh` recorded for the sample in `logs/run_status.tsv` counts; with none there either, Octopus' default holds and a note says so.
 
 ## Output
@@ -62,6 +64,6 @@ Not measured here, for the whole genome or for `INTERVALS=chr22`. The [runtime t
 - Outputs to `vcf_octopus/` to maintain isolation from the default DeepVariant calls
 - A rerun keeps a finished VCF only when its index is there and its run record matches this run: the same `INTERVALS`, reference, image and BAM (by size, modification time and the sha256 of its first and last MiB). Otherwise it calls again ([reruns](03-variant-calling.md#alternative-callers-reruns))
 - Supports `ALIGN_DIR` variable for BWA-MEM2 alignments: `ALIGN_DIR=aligned_bwamem2 ./scripts/03d-octopus.sh sample`
-- Supports `INTERVALS` for region-restricted testing: `INTERVALS=chr22 ./scripts/03d-octopus.sh sample`
+- The next run regenerates older bounded VCFs for female or unspecified sex to restore the first base of each interval.
 - The benchmark script (`benchmark-variants.sh`) auto-discovers `vcf_octopus/` for pairwise concordance analysis
 - Octopus is a good candidate to replace FreeBayes (which is slow, single-threaded, and memory-heavy) as the default alternative caller

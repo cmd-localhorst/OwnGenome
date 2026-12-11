@@ -262,9 +262,11 @@ pub fn cli_scan(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     }
 }
 
-/// The release in an image's tag: `quay.io/x/samtools:1.24--h0_0` is 1.24.
+/// The release in an image's tag: `quay.io/x/samtools:1.24--h0_0` and
+/// `staphb/samtools:1.24@sha256:...` are both `1.24`.
 fn release(value: &str) -> Option<&str> {
-    let tag = value.rsplit('/').next().unwrap_or(value);
+    let without_digest = value.split('@').next().unwrap_or(value);
+    let tag = without_digest.rsplit('/').next().unwrap_or(without_digest);
     let (_, t) = tag.split_once(':')?;
     Some(t.split("--").next().unwrap_or(t))
 }
@@ -437,6 +439,20 @@ mod tests {
         let bumped = env.replace("samtools:1.24", "samtools:9.99");
         let mut out = Vec::new();
         assert!(!coupled(&versions_env::parse(&bumped).unwrap(), &mut out));
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("FAIL: MINIMAP2_SAMTOOLS_IMAGE says samtools=1.24 in its versions.env comment, but SAMTOOLS_IMAGE is 9.99:"), "{out}");
+        let pinned = env.replace(
+            "q/samtools:1.24--h2_0",
+            "staphb/samtools:1.24@sha256:a1fb8b27bafafc7dc481f550a9be208f9be2414dc2d146c1022132b21f24b3d2",
+        );
+        let mut out = Vec::new();
+        assert!(coupled(&versions_env::parse(&pinned).unwrap(), &mut out));
+        let pinned_bumped = pinned.replace("samtools:1.24@", "samtools:9.99@");
+        let mut out = Vec::new();
+        assert!(!coupled(
+            &versions_env::parse(&pinned_bumped).unwrap(),
+            &mut out
+        ));
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("FAIL: MINIMAP2_SAMTOOLS_IMAGE says samtools=1.24 in its versions.env comment, but SAMTOOLS_IMAGE is 9.99:"), "{out}");
     }

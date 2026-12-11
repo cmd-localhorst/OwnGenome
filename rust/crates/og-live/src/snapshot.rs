@@ -59,7 +59,7 @@ impl Snapshot {
         visible_addons(&mut addons, &d, &live.root, publication);
         let mut state = live.state_json(
             run,
-            &d,
+            publication,
             &st,
             events.len(),
             addons,
@@ -90,7 +90,10 @@ impl Snapshot {
             if let Some(p) = publication {
                 results.insert(
                     "report_available".into(),
-                    Value::Bool(p.text("html").is_some()),
+                    Value::Bool(
+                        p.text("html").is_some()
+                            && crate::state::get(&state, "report_pending").is_none(),
+                    ),
                 );
             }
         }
@@ -133,6 +136,7 @@ fn visible_addons(addons: &mut Value, d: &Path, root: &Path, publication: Option
     let Value::Object(addons) = addons else {
         return;
     };
+    let show_secondary = crate::state::secondary_findings_enabled(d);
     for kind in ["charts", "search"] {
         if publication.is_none()
             && let Some(Value::Object(addon)) = addons.get_mut(kind)
@@ -151,8 +155,12 @@ fn visible_addons(addons: &mut Value, d: &Path, root: &Path, publication: Option
                 None
             };
             let mut data = data.unwrap_or(Value::Null);
-            canonical_sidecar(&mut data);
-            addon.insert("data".into(), data);
+            if !show_secondary && !og_summary::secondary_findings::annotsv_spans_filtered(&data) {
+                addon.clear();
+            } else {
+                canonical_sidecar(&mut data);
+                addon.insert("data".into(), data);
+            }
         }
     }
     if let Some(Value::Object(recheck)) = addons.get_mut("recheck") {

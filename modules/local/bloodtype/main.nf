@@ -15,10 +15,8 @@
                        wrote further right in a repeat meets its marker; then
                        og bloodtype report on that file and the depth, reading
                        the marker sites through its index; without a BAM
-                       ([] in its place) RhD is not determined, sites with
-                       no VCF record are read as reference (confidence medium),
-                       and a system with no record at any of its sites is not
-                       assessed
+                       ([] in its place) RhD is not determined. Sites with
+                       no VCF genotype remain unknown even with BAM coverage.
 
     Equivalent to: scripts/41-bloodtype.sh
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -110,7 +108,8 @@ process BLOODTYPE {
     publishDir { "${params.outdir}/${meta.id}/bloodtype" }, mode: params.publish_dir_mode
 
     input:
-    tuple val(meta), path(vcf), path(vcf_index), path(depth)   // vcf_index: its .tbi or .csi, or []; depth: BLOODTYPE_DEPTH's, or [] without a BAM
+    tuple val(meta), path(vcf), path(vcf_index), path(gvcf, stageAs: 'companion/*'),
+          path(gvcf_index, stageAs: 'companion/*'), path(depth) // absent input paths use []
     path(markers)
     path(reference)
     path(reference_fai)
@@ -125,6 +124,7 @@ process BLOODTYPE {
 
     script:
     def depth_arg = depth ? "--depth ${depth}" : ''
+    def companion = gvcf ?: ''
     // og bloodtype report matches a marker by position, REF and ALT, so an
     // indel must sit where the table writes it: left-aligned. The records
     // within 100 bp of a marker site (more than the 38 bp the longest marker
@@ -149,17 +149,35 @@ process BLOODTYPE {
     cut -f1 ${reference_fai} > bt_ref_contigs.txt
     awk -F '\\t' 'NR == FNR {c[\$1] = 1; next} \$1 in c' bt_ref_contigs.txt bt_windows.bed > bt_on_ref.bed
     awk -F '\\t' 'NR == FNR {c[\$1] = 1; next} !(\$1 in c)' bt_ref_contigs.txt bt_windows.bed > bt_off_ref.bed
-    SEL=-T OVERLAP=--targets-overlap HDR=${vcf}
+    input="${vcf}"
+    companion="${companion}"
+    if [ -n "\$companion" ]; then
+        region_flag=-T
+        for x in csi tbi; do
+            if [ -f "\$input.\$x" ]; then
+                if [ ! "\$input" -nt "\$input.\$x" ]; then region_flag=-R; fi
+                break
+            fi
+        done
+        bcftools query -u "\$region_flag" bt_windows.bed -f '[%GT\\n]' "\$input" > bt_primary_gt.txt
+        if awk -F '[|]' -v phased=0 '/^[0-9]+[|][0-9]+\$/ && \$1 != \$2 {phased = 1} END {exit !phased}' bt_primary_gt.txt; then
+            echo "Using the primary VCF to preserve phased blood-group genotypes."
+        else
+            echo "Using the companion gVCF for blood-group genotype evidence."
+            input="\$companion"
+        fi
+    fi
+    SEL=-T OVERLAP=--targets-overlap HDR="\$input"
     for x in csi tbi; do
-        if [ -f "${vcf}.\$x" ]; then
-            if [ ! "${vcf}" -nt "${vcf}.\$x" ]; then SEL=-R OVERLAP=--regions-overlap; fi
+        if [ -f "\$input.\$x" ]; then
+            if [ ! "\$input" -nt "\$input.\$x" ]; then SEL=-R OVERLAP=--regions-overlap; fi
             break
         fi
     done
     if [ "\$SEL" = -R ]; then echo "The VCF is read through its index."
     else echo "The VCF is read once from the start (no index, or one older than the VCF)."; fi
     if [ "\$SEL" = -T ]; then
-        bcftools head ${vcf} > bt_header.vcf
+        bcftools head "\$input" > bt_header.vcf
         cut -f1 bt_windows.bed \\
             | awk 'NR == FNR {if (sub(/^##contig=<ID=/, "")) {sub(/[,>].*/, ""); d[\$0] = 1}; next} !(\$1 in d) && !s[\$1]++ {print "##contig=<ID=" \$1 ">"}' bt_header.vcf - > bt_contigs.txt
         if [ -s bt_contigs.txt ]; then
@@ -178,8 +196,8 @@ process BLOODTYPE {
         END {for (i = 1; i <= nh; i++) print h[i]; for (i = 1; i <= na; i++) print a[i]; if (c != "") print c; for (i = 1; i <= nr; i++) print r[i]}'
     pick() {
         if [ ! -s "\$1" ]; then bcftools view -h -Ov "\$HDR"
-        elif [ "\$HDR" != "${vcf}" ]; then { cat "\$HDR"; gzip -cdf ${vcf} | awk '!/^#/'; } | bcftools view -T "\$1" --targets-overlap record -Ov -
-        else bcftools view "\$SEL" "\$1" "\$OVERLAP" record -Ov ${vcf}; fi | awk -F '\\t' "\$DECLARE"
+        elif [ "\$HDR" != "\$input" ]; then { cat "\$HDR"; gzip -cdf "\$input" | awk '!/^#/'; } | bcftools view -T "\$1" --targets-overlap record -Ov -
+        else bcftools view "\$SEL" "\$1" "\$OVERLAP" record -Ov "\$input"; fi | awk -F '\\t' "\$DECLARE"
     }
     pick bt_on_ref.bed | bcftools norm -c w -f ${reference} -Ob -o bt_on_ref.bcf
     pick bt_off_ref.bed | bcftools view -Ob -o bt_off_ref.bcf

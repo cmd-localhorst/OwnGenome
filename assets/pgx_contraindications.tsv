@@ -21,11 +21,13 @@
 # Note: what the label says.
 # Label_source: the FDA label (DailyMed) the note paraphrases.
 # Report_if: when a hit gives a WARNING. any: one variant does (POLG, where
-# one variant is a known valproate risk, and the X-linked OTC and HPRT1,
+# one variant is a known valproate risk, and the X-linked OTC,
 # where a male has one copy and a female carrier can be affected).
 # biallelic: the disorder is recessive, so the WARNING needs both copies
-# changed (a homozygous or hemizygous genotype) or two variants in the gene;
-# one heterozygous variant makes a carrier and gives a NOTE instead.
+# occupied by the same allele or two variants in the gene;
+# one heterozygous variant gives a carrier NOTE.
+# hemi_or_homozygous: one pathogenic allele is called on every X copy.
+# An isolated heterozygous HPRT1 call gives a NOTE for clinical review.
 # cargo test -p og-pgx (tests/port_tests_pgx_cpic.rs) checks the shape of every row.
 Gene	Drug	Names	CPIC_level	Note	Pair_source	Label_source	Report_if
 POLG	valproic acid	valproic,valproate,divalproex	A/B	The valproate label contraindicates it in people with mitochondrial disorders caused by POLG mutations, and in children under two suspected of a POLG-related disorder: valproate can cause acute liver failure in them.	https://api.cpicpgx.org/v1/pair_view?genesymbol=eq.POLG	https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=08a65cf4-7749-4ceb-6895-8f4805e2b01f	any
@@ -34,4 +36,4 @@ ASS1	valproic acid	valproic,valproate,divalproex	B	The valproate label contraind
 CPS1	valproic acid	valproic,valproate,divalproex	B	The valproate label contraindicates it in people with a urea cycle disorder: valproate can cause hyperammonemic encephalopathy in them.	https://api.cpicpgx.org/v1/pair_view?genesymbol=eq.CPS1	https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=08a65cf4-7749-4ceb-6895-8f4805e2b01f	biallelic
 NAGS	valproic acid	valproic,valproate,divalproex	B	The valproate label contraindicates it in people with a urea cycle disorder: valproate can cause hyperammonemic encephalopathy in them.	https://api.cpicpgx.org/v1/pair_view?genesymbol=eq.NAGS	https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=08a65cf4-7749-4ceb-6895-8f4805e2b01f	biallelic
 OTC	valproic acid	valproic,valproate,divalproex	B	The valproate label contraindicates it in people with a urea cycle disorder: valproate can cause hyperammonemic encephalopathy in them.	https://api.cpicpgx.org/v1/pair_view?genesymbol=eq.OTC	https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=08a65cf4-7749-4ceb-6895-8f4805e2b01f	any
-HPRT1	mycophenolic acid	mycophenolic,mycophenolate	B	The mycophenolate label says to avoid it in people with a hereditary HGPRT deficiency, such as Lesch-Nyhan or Kelley-Seegmiller syndrome.	https://api.cpicpgx.org/v1/pair_view?genesymbol=eq.HPRT1	https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=37241e87-4af4-4dc3-a1aa-ea6f20d8dc40	any
+HPRT1	mycophenolic acid	mycophenolic,mycophenolate	B	The mycophenolate label says to avoid it in people with a hereditary HGPRT deficiency, such as Lesch-Nyhan or Kelley-Seegmiller syndrome.	https://api.cpicpgx.org/v1/pair_view?genesymbol=eq.HPRT1	https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=37241e87-4af4-4dc3-a1aa-ea6f20d8dc40	hemi_or_homozygous

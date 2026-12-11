@@ -75,17 +75,16 @@ const AGGREGATE: &str =
 
 /// The caveat under the AnnotSV block when a row carries step 05's
 /// per-record benign evidence or has no frequency data: the benign-set AF
-/// (and "common", read from it) is AnnotSV's aggregate, the same-size
-/// record is the one-by-one check the two-hit and secondary-findings rules
-/// use. The live card shows it too, without the report's common count, so
-/// it names no count.
+/// (and "common", read from it) is AnnotSV's aggregate. The same-size check
+/// describes per-record overlap. The live card shows these distinctions too.
 pub const BENIGN_EVIDENCE_NOTE: &str = "The benign-set AF is AnnotSV's aggregate: the highest AF of \
     every benign record of the call's type it lists, larger SVs around the call included, so it \
     is not this SV's own frequency, and \"common\" is read from it. Step 05 also checks the records \
     one by one: a same-size record at 1% or more is a record of the same type that covers at \
     least half of the call, and the call at least half of it, with an AF of 1% or more \
-    (unknown when the evidence cannot tell); only those calls are set aside by the two-hit and \
-    secondary-findings rules. No frequency data means AnnotSV gave no AF: the frequency is \
+    (unknown when the evidence cannot tell). The secondary-findings screen requires a common \
+    record with identical boundaries to set aside a deletion or duplication. No frequency data \
+    means AnnotSV gave no AF: the frequency is \
     unknown, which is not the same as rare (docs/05-annotsv.md).";
 
 /// Step 05's `Benign_match` in words.
@@ -151,6 +150,12 @@ pub fn flags(x: &D<'_>) -> Result<Vec<String>, Malformed> {
     }
     if let Some(c) = x.opt("clinical_common")? {
         parts.push(format!("same-size record at 1% or more: {}", c.text()?));
+    }
+    if let Some(c) = x.opt("clinical_common_exact")? {
+        parts.push(format!(
+            "common record with identical boundaries: {}",
+            c.text()?
+        ));
     }
     if !parts.is_empty() {
         out.push(parts.join(", "));

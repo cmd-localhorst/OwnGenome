@@ -11,8 +11,8 @@
     by --family_name) and family_plan.tsv (which family analyses run, and
     why: the table run-all.sh writes with og family plan).
 
-    GLNEXUS joint-calls the members' DeepVariant gVCFs with GLnexus's
-    DeepVariantWGS preset into one BCF, and GLNEXUS_VCF writes it out as
+    GLNEXUS joint-calls the members' DeepVariant gVCFs with the selected
+    GLnexus preset into one BCF, and GLNEXUS_VCF writes it out as
     family.vcf.gz with its index. Each gVCF is linked as <id>.g.vcf.gz, so
     the sample order of the joint VCF is the ids' order.
 
@@ -68,6 +68,10 @@ process FAMILY_PREPARE {
     """
 }
 
+def glnexus_config(preset) {
+    return "--config ${preset}"
+}
+
 process GLNEXUS {
     label 'process_medium'
 
@@ -75,6 +79,7 @@ process GLNEXUS {
     val(ids)
     path(gvcfs, stageAs: 'g?/*')
     path(members)        // FAMILY_PREPARE's: the joint call waits for the pedigree check
+    val(preset)
 
     output:
     path "family.bcf",   emit: bcf
@@ -95,7 +100,7 @@ process GLNEXUS {
     mkdir gvcf
     ${links}
     # GLnexus refuses a database folder that exists: a fresh one each task
-    glnexus_cli --config DeepVariantWGS --dir glnexus_db --threads ${task.cpus} --mem-gbytes ${mem} \\
+    glnexus_cli ${glnexus_config(preset)} --dir glnexus_db --threads ${task.cpus} --mem-gbytes ${mem} \\
         gvcf/*.g.vcf.gz > family.bcf
     rm -rf glnexus_db
 
@@ -107,6 +112,7 @@ process GLNEXUS {
 
     stub:
     """
+    echo "glnexus_cli ${glnexus_config(preset)}"
     touch family.bcf
 
     cat <<-END_VERSIONS > versions.yml

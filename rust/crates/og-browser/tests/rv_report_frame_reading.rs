@@ -5,7 +5,7 @@
 //! folder gets a `run_manifest.tsv` with a 40-character pipeline commit, as
 //! a real run writes one, so the header shows the commit.
 //!
-//! - At 320, 390 and 720 px wide the page is no wider than the screen
+//! - At 320, 360, 390 and 720 px wide the page is no wider than the screen
 //!   (`document.scrollingElement.scrollWidth`), and no card is wider than the
 //!   screen; the CPIC (#cpic) and raw-data export (#consumer-export) cards
 //!   are there. On main the page was 1195 px at 320 and 390 px, 1171 px at
@@ -15,8 +15,12 @@
 //!   card, held the commit and the name at their full width.
 //! - Every table sits in its own scroll region (`.tscroll`), and no two
 //!   regions share a name (a card with several tables names each one).
+//! - The ClinVar Hits table on a phone scrolls within its own region, and
+//!   its heading words and position values stay on single lines.
 //! - On a phone the contents are folded: the page opens on the results. At
-//!   1440 px they show beside the results, with no summary line to open.
+//!   1440 px they show beside the results, with no summary line to open,
+//!   and the desktop layout is unchanged: a 250 px contents column in a
+//!   report at most 1400 px wide, with every table inside its card.
 //! - The first Tab reaches "Skip to results"; Enter on it moves the focus to
 //!   the results (`main#main`).
 //! - The page logs no error (its Content-Security-Policy blocks nothing it needs).
@@ -44,7 +48,7 @@ const LONG_SAMPLE: &str = "DEMO_0001_A_SAMPLE_NAME_WITH_NO_PLACE_TO_BREAK_012345
 /// `run_manifest.tsv` rows with a full 40-character pipeline commit.
 const MANIFEST: &str =
     "run\twritten_by\trun-all.sh\nrun\tgit_commit\t0123456789abcdef0123456789abcdef01234567\n";
-const WIDTHS: [u32; 3] = [320, 390, 720];
+const WIDTHS: [u32; 4] = [320, 360, 390, 720];
 const HEIGHT: u32 = 844;
 const DESKTOP: u32 = 1440;
 
@@ -221,9 +225,33 @@ const MEASURE: &str = "(function(){var vw=document.documentElement.clientWidth;\
      var fold=document.querySelector('details.toc-fold');var link=document.querySelector('nav.toc a');\
      var sum=fold&&fold.querySelector('summary');\
      return JSON.stringify({scroll:document.scrollingElement.scrollWidth,vw:vw,wide:wide,\
+       layout:document.querySelector('.layout').clientWidth,\
+       toc:getComputedStyle(document.querySelector('.layout')).gridTemplateColumns.split(' ')[0],\
+       over:[].slice.call(document.querySelectorAll('.tscroll')).filter(function(r){\
+         return r.scrollWidth>r.clientWidth+1;}).map(function(r){return r.getAttribute('aria-label');}),\
        cpic:!!document.getElementById('cpic'),consumer:!!document.getElementById('consumer-export'),\
        tables:document.querySelectorAll('table').length,bare:bare,dups:dups,fold:!!fold,open:!!(fold&&fold.open),\
        contents:!!(link&&link.checkVisibility()),summary:!!(sum&&sum.checkVisibility())});})()";
+
+/// Scroll the synthetic ClinVar table itself and count the rendered fragments
+/// of one heading word and one position. Neither value should split to fit.
+const CLINVAR_TABLE: &str = r#"(() => {
+    const region = document.querySelector('#clinvar-hits + .tscroll');
+    const fragments = selector => {
+        const range = document.createRange();
+        range.selectNodeContents(region.querySelector(selector));
+        return range.getClientRects().length;
+    };
+    region.scrollLeft = region.scrollWidth;
+    const result = {
+        heading: fragments('th:nth-child(5)'),
+        position: fragments('td:nth-child(2)'),
+        tableScroll: region.scrollLeft,
+        pageScroll: window.scrollX,
+    };
+    region.scrollLeft = 0;
+    return JSON.stringify(result);
+})()"#;
 
 /// Presses one key in the page.
 fn key(b: &mut Browser, name: &str, code: u32) {
@@ -351,6 +379,18 @@ fn the_demo_reports_fit_a_phone_and_skip_to_the_results() {
                 ));
             }
             if sample == "DEMO-001" {
+                if width <= 390 {
+                    let t = probe(&mut b, CLINVAR_TABLE);
+                    if num(get(&t, "heading")) != 1.0
+                        || num(get(&t, "position")) != 1.0
+                        || num(get(&t, "tableScroll")) <= 0.0
+                        || num(get(&t, "pageScroll")) != 0.0
+                    {
+                        problems.push(format!(
+                            "{at}: ClinVar columns split or do not scroll within the table: {t:?}"
+                        ));
+                    }
+                }
                 shot(&mut b, &format!("{sample}-{width}"));
             }
             // The keyboard: the first Tab reaches the skip link, which shows;
@@ -401,6 +441,16 @@ fn the_demo_reports_fit_a_phone_and_skip_to_the_results() {
         if num(get(&m, "scroll")) > f64::from(DESKTOP) {
             problems.push(format!(
                 "{sample} at {DESKTOP} px: the page is wider than the screen: {m:?}"
+            ));
+        }
+        // #698 is a phone fix: the desktop layout stays as it was, and no
+        // desktop table hides a column behind a sideways scroll.
+        if num(get(&m, "layout")) != 1400.0
+            || !matches!(get(&m, "toc"), Value::Str(t) if t == "250px")
+            || !matches!(get(&m, "over"), Value::Array(a) if a.is_empty())
+        {
+            problems.push(format!(
+                "{sample} at {DESKTOP} px: the desktop layout changed: {m:?}"
             ));
         }
         if sample == "DEMO-001" {

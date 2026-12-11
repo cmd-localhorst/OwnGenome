@@ -207,6 +207,56 @@ fn the_family_folders_are_runs_of_kind_family() {
 }
 
 #[test]
+fn an_absent_unsequenced_member_keeps_the_family_report() {
+    let root = tmp("absent-unsequenced");
+    let family = root.join("family");
+    fs::create_dir(&family).unwrap();
+    fs::write(
+        family.join("members.tsv"),
+        "sample\tsex\tfather\tmother\tpartner\tin_pedigree\tsequenced\nabsent\tfemale\t\t\t\tno\tno\n",
+    )
+    .unwrap();
+    fs::write(family.join("family_report.md"), "Fixture report\n").unwrap();
+    assert!(!root.join("absent").exists());
+    let page = family_state("family", &family).unwrap();
+    assert!(
+        list(at(&page, &["files"]))
+            .iter()
+            .any(|v| st(v) == "family_report.md"),
+        "an absent unsequenced member must not hide the family report"
+    );
+}
+
+#[test]
+fn a_refused_existing_member_preference_hides_the_family_report() {
+    let root = tmp("refused-member-preference");
+    let family = root.join("family");
+    let member = root.join("member");
+    fs::create_dir(&family).unwrap();
+    fs::create_dir(&member).unwrap();
+    fs::write(
+        family.join("members.tsv"),
+        "sample\tsex\tfather\tmother\tpartner\tin_pedigree\tsequenced\nmember\tfemale\t\t\t\tyes\tyes\n",
+    )
+    .unwrap();
+    fs::write(family.join("family_report.md"), "Fixture report\n").unwrap();
+    let source = tmp("preference-source").join("preference");
+    fs::write(&source, "true\n").unwrap();
+    std::os::unix::fs::symlink(
+        &source,
+        member.join(og_summary::secondary_findings::PREFERENCE),
+    )
+    .unwrap();
+
+    let page = family_state("family", &family).unwrap();
+    assert!(
+        !list(at(&page, &["files"]))
+            .iter()
+            .any(|v| st(v) == "family_report.md")
+    );
+}
+
+#[test]
 fn family_a_state_is_what_the_steps_wrote() {
     let root = genome();
     let s = state(&root, "family_a");
@@ -957,6 +1007,23 @@ fn every_blood_group_system_in_step_41s_order() {
         ["ABO", "RhD", "RhCE", "Kell", "Duffy"],
         "the page's order is og bloodtype systems'"
     );
+}
+
+#[test]
+fn the_family_abo_cell_shows_the_h_deficiency_phenotype() {
+    let mut summary = stale_summary("ok");
+    set(
+        &mut summary,
+        &["sections", "bloodtype", "data", "abo"],
+        j(r#""Oh (Bombay)""#),
+    );
+    set(
+        &mut summary,
+        &["sections", "bloodtype", "data", "systems"],
+        j(r#"[{"system":"ABO","phenotype":"Oh (Bombay)","genotype":"A1/B"}]"#),
+    );
+    let table = side_by_side(&names(&["A"]), &sums(&[("A", Some(summary))]));
+    assert_eq!(values(&table, "Blood groups", "ABO"), ["Oh (Bombay)"]);
 }
 
 type Summaries = HashMap<String, Option<Value>>;

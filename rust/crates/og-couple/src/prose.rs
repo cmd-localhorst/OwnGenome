@@ -3,11 +3,11 @@
 
 use crate::findings::{DEPTH_MIN, Finding, SV_MIN_SIZE};
 use crate::list::{CarrierList, Dominant, Gene, Inheritance};
+use og_summary::collect::acmg::words;
 use std::collections::{BTreeSet, HashMap};
-use std::fmt::Write as _;
 
 /// The columns of the couple table, in order.
-pub const TABLE_COLUMNS: [&str; 11] = [
+pub const TABLE_COLUMNS: [&str; 12] = [
     "gene",
     "inheritance",
     "lists",
@@ -19,16 +19,17 @@ pub const TABLE_COLUMNS: [&str; 11] = [
     "partner_b",
     "findings_b",
     "explanation",
+    "genotype_model",
 ];
 
 /// What a gene's findings mean for the couple, in table order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Outcome {
-    /// Both partners carry a change in one recessive gene.
+    /// Both partners have a finding in the same gene.
     Shared,
     /// A change in an X-linked gene.
     XLinked,
-    /// Only one partner carries a change.
+    /// Only one partner has a finding.
     OnePartner,
 }
 
@@ -56,10 +57,11 @@ pub struct Row {
     pub partner_b: String,
     pub findings_b: String,
     pub explanation: String,
+    pub genotype_model: &'static str,
 }
 
 impl Row {
-    fn cells(&self) -> [&str; 11] {
+    fn cells(&self) -> [&str; 12] {
         [
             &self.gene,
             self.inheritance,
@@ -72,6 +74,7 @@ impl Row {
             &self.partner_b,
             &self.findings_b,
             &self.explanation,
+            self.genotype_model,
         ]
     }
 }
@@ -89,69 +92,147 @@ fn two_copies(f: &[&Finding]) -> bool {
     f.iter().any(|x| x.copies == 2)
 }
 
-/// Both partners carry a change in one autosomal recessive gene.
-fn ar_row(
-    g: &Gene,
-    a: &str,
-    b: &str,
-    fa: &[&Finding],
-    fb: &[&Finding],
-) -> (Outcome, String, String) {
-    // The chance a child inherits each parent's change, in halves.
+/// The panel supplies a mode for its named disease. Match the complete
+/// disease name or an explicitly curated alias/identifier for that pair.
+fn panel_condition(g: &Gene, f: &Finding) -> bool {
+    let Some(c) = &f.condition else { return false };
+    let name = words(&c.name);
+    if !name.is_empty() && !g.condition.contains("; and ") && name == words(&g.condition) {
+        return true;
+    }
+    let (aliases, ids): (&[&str], &[&str]) =
+        match (g.name.as_str(), g.condition.as_str(), g.inheritance) {
+            ("GJB2", "Nonsyndromic hearing loss, recessive (DFNB1A)", Inheritance::Ar) => (
+                &[
+                    "deafness autosomal recessive 1a",
+                    "deafness autosomal recessive 1a dfnb1a",
+                    "dfnb1a",
+                ],
+                &["OMIM:220290"],
+            ),
+            ("PCDH19", "PCDH19 clustering epilepsy", Inheritance::Xld) => (
+                &[
+                    "epilepsy female restricted with intellectual disability",
+                    "developmental and epileptic encephalopathy 9",
+                    "epileptic encephalopathy early infantile 9",
+                ],
+                &["OMIM:300088"],
+            ),
+            ("MECP2", "Atypical Rett syndrome; and 4 others", Inheritance::Xld) => {
+                (&["rett syndrome"], &["OMIM:312750"])
+            }
+            ("CFTR", "Cystic fibrosis", Inheritance::Ar) => (&[], &["OMIM:219700"]),
+            _ => return false,
+        };
+    aliases.contains(&name.as_str())
+        || (name.is_empty() && c.ids.iter().any(|id| ids.contains(&id.as_str())))
+}
+
+/// Exactly one supported allele per parent avoids a point estimate when
+/// phase, call quality, gene–disease assignment, or mechanism is unresolved.
+fn supports_model(g: &Gene, f: &[&Finding]) -> bool {
+    f.is_empty()
+        || matches!(f, [one]
+        if one.modelable_gt && !one.low && one.hypomorph.is_none() && panel_condition(g, one))
+}
+
+fn ar_row(g: &Gene, fa: &[&Finding], fb: &[&Finding]) -> (String, String) {
     let half = |f: &[&Finding]| if two_copies(f) { 2u8 } else { 1 };
     let quarters = half(fa) * half(fb);
     let risk = if quarters == 4 {
-        format!("{} pregnancy", odds(quarters))
+        "both changes in every pregnancy (conditional)".to_owned()
     } else {
-        format!("{} per pregnancy", odds(quarters))
+        format!("{} inherit both changes (conditional)", odds(quarters))
     };
-    let mut why = format!(
-        "Both partners carry a change in {}, linked to {} (autosomal recessive). A child who inherits the change \
-         of each parent can have the condition: {risk}.",
+    let why = format!(
+        "This model assumes each parent passes on a confirmed {} allele for {} according to their genotype. The chance of symptoms depends on the allele combination and penetrance.",
         g.name, g.condition
     );
-    let low: Vec<&str> = [(a, fa), (b, fb)]
-        .iter()
-        .filter(|(_, f)| !f.is_empty() && f.iter().all(|x| x.hypomorph.is_some()))
-        .map(|(n, _)| *n)
-        .collect();
-    if !low.is_empty() {
-        let _ = write!(
-            why,
-            " The change of {} is a low-function (hypomorph) allele, not a full loss of function: with the other \
-             parent's loss-of-function change a child can have the condition, for some genes in a milder form; two \
-             such alleles alone are set aside.",
-            low.join(" and ")
-        );
-    }
-    let more: Vec<&str> = [(a, fa), (b, fb)]
-        .iter()
-        .filter(|(_, f)| f.len() > 1 && f.iter().all(|x| x.copies == 1))
-        .map(|(n, _)| *n)
-        .collect();
-    if !more.is_empty() {
-        let _ = write!(
-            why,
-            " {} {} two changes in the gene; when they sit on different copies, every child gets one, and the \
-             chance is higher.",
-            more.join(" and "),
-            if more.len() == 1 { "has" } else { "have" }
-        );
-    }
-    (Outcome::Shared, risk, why)
+    (risk, why)
+}
+
+fn pcdh19_lines(who: &str, sex: Option<&str>, f: &[&Finding]) -> (String, String) {
+    let (risk, transmission) = match sex {
+        Some("female") if two_copies(f) => (
+            "each child inherits a change",
+            "Each child inherits a PCDH19 change if both maternal copies carry it.",
+        ),
+        Some("female") => (
+            "each child 1 in 2 to inherit",
+            "Each daughter and each son has a 1 in 2 chance of inheriting the maternal PCDH19 change.",
+        ),
+        Some("male") => (
+            "every daughter inherits",
+            "Every daughter inherits the paternal PCDH19 change. Sons inherit the paternal Y.",
+        ),
+        _ => (
+            "transmission unresolved",
+            "The pedigree lacks the information needed to model transmission.",
+        ),
+    };
+    (
+        format!("{who}: {risk}"),
+        format!(
+            "{who}: {transmission} PCDH19-related epilepsy typically affects heterozygous females and can affect mosaic males. Nonmosaic hemizygous males are usually spared and can pass the change to daughters."
+        ),
+    )
+}
+
+fn fmr1_lines(who: &str, sex: Option<&str>, f: &[&Finding]) -> (String, String) {
+    let (risk, why) = match (sex, f) {
+        (Some("female"), [r]) if r.fmr1_repeat == Some(2) && r.modelable_gt && r.copies > 0 => {
+            let transmission = if r.copies == 2 {
+                "Each child inherits one of the two expanded maternal alleles"
+            } else {
+                "Each child has a 1 in 2 chance of inheriting the expanded maternal allele"
+            };
+            let mut why = format!("{transmission} if the estimate is confirmed.");
+            if r.fmr1_premutations > 0 {
+                why.push_str(" A maternal premutation can expand to a full mutation. The chance depends on repeat length and AGG interruptions.");
+            }
+            if r.copies > r.fmr1_premutations {
+                why.push_str(" A maternally inherited full mutation can cause fragile X syndrome.");
+            }
+            (format!("{who}: expanded allele transmission, conditional"), why)
+        }
+        (Some("male"), [r]) if r.fmr1_repeat == Some(1) && r.modelable_gt && r.copies == 1 => (
+            format!("{who}: paternal X to daughters, conditional"),
+            if r.fmr1_premutations == 1 {
+                "Each daughter inherits the paternal X. Sons inherit the paternal Y. A paternal premutation usually stays in the premutation range."
+            } else {
+                "Each daughter inherits the paternal X. Sons inherit the paternal Y. A paternal full-mutation-range result in blood needs clinical testing before interpreting the transmitted repeat size."
+            }.to_owned(),
+        ),
+        _ => (
+            format!("{who}: transmission unresolved"),
+            "The available call, repeat interval, or pedigree does not support estimating transmission.".to_owned(),
+        ),
+    };
+    (
+        risk,
+        format!(
+            "{who}: {why} A full mutation can cause fragile X syndrome in either sex. Establishing syndrome risk requires clinical repeat sizing and assessment of methylation and mosaicism."
+        ),
+    )
 }
 
 /// One partner's lines for an X-linked dominant gene: the risk and the
 /// explanation. A child who inherits the change can be affected, a
 /// daughter as well as a son.
-fn xld_lines(g: &Gene, who: &str, sex: Option<&str>, f: &[&Finding]) -> (String, String) {
+fn xld_lines(
+    g: &Gene,
+    condition: &str,
+    who: &str,
+    sex: Option<&str>,
+    f: &[&Finding],
+) -> (String, String) {
     match sex {
         Some("female") if two_copies(f) => (
             format!("{who}: every child, can be affected"),
             format!(
                 "{who} carries the change in {} on both X chromosomes (X-linked dominant: {}): every son and \
                  every daughter inherits it and can be affected.",
-                g.name, g.condition
+                g.name, condition
             ),
         ),
         Some("female") => (
@@ -160,7 +241,7 @@ fn xld_lines(g: &Gene, who: &str, sex: Option<&str>, f: &[&Finding]) -> (String,
                 "{who} carries a change in {} on one X chromosome (X-linked dominant: {}). Each child has a 1 in \
                  2 chance of inheriting it, and a daughter or a son who inherits it can be affected; {who} can \
                  have signs herself.",
-                g.name, g.condition
+                g.name, condition
             ),
         ),
         Some("male") => (
@@ -168,7 +249,7 @@ fn xld_lines(g: &Gene, who: &str, sex: Option<&str>, f: &[&Finding]) -> (String,
             format!(
                 "{who} has a change in {} on his X chromosome (X-linked dominant: {}). Every daughter inherits it \
                  and can be affected; a son gets his Y chromosome, not this X.",
-                g.name, g.condition
+                g.name, condition
             ),
         ),
         _ => (
@@ -176,74 +257,40 @@ fn xld_lines(g: &Gene, who: &str, sex: Option<&str>, f: &[&Finding]) -> (String,
             format!(
                 "{who} has a change in {} (X-linked dominant: {}). The pedigree gives no sex for {who}, so the \
                  chance for sons and daughters cannot be said.",
-                g.name, g.condition
+                g.name, condition
             ),
         ),
     }
 }
 
-/// One partner's lines for an X-linked gene: the risk and the explanation.
-fn xl_lines(g: &Gene, who: &str, sex: Option<&str>, f: &[&Finding]) -> (String, String) {
-    if g.inheritance == Inheritance::Xld {
-        return xld_lines(g, who, sex, f);
-    }
-    let (risk, mut why) = xlr_lines(g, who, sex, f);
-    if g.dominant == Dominant::XLinked {
-        let _ = write!(
-            why,
-            " {} also has an X-linked dominant disorder: females can show signs.",
-            g.name
-        );
-    }
-    (risk, why)
-}
-
-/// One partner's lines for an X-linked recessive gene.
+/// One partner's lines for a supported X-linked recessive condition.
 fn xlr_lines(g: &Gene, who: &str, sex: Option<&str>, f: &[&Finding]) -> (String, String) {
-    let fmr1 = g.name == "FMR1" && f.iter().any(|x| x.text.contains("premutation"));
     match sex {
-        Some("female") => {
-            let (risk, mut why) = if two_copies(f) {
-                (
-                    format!("{who}: every son, every daughter a carrier"),
-                    format!(
-                        "{who} carries the change on both X chromosomes: every son inherits it and can have {}; \
-                         every daughter is a carrier.",
-                        g.condition
-                    ),
-                )
-            } else {
-                (
-                    format!("{who}: sons 1 in 2"),
-                    format!(
-                        "{who} carries a change in {} on one X chromosome (X-linked: {}). Each son has a 1 in 2 \
-                         chance of inheriting it and can have the condition; each daughter has a 1 in 2 chance of \
-                         being a carrier.",
-                        g.name, g.condition
-                    ),
-                )
-            };
-            if fmr1 {
-                why.push_str(
-                    " A premutation can grow into a full mutation when a mother passes it on.",
-                );
-            }
-            (risk, why)
-        }
-        Some("male") => (
-            format!("{who}: daughters carriers"),
+        Some("female") if two_copies(f) => (
+            format!("{who}: every child inherits"),
             format!(
-                "{who} has a change in {} on his X chromosome (X-linked: {}). Every daughter inherits it and is a \
-                 carrier; a son gets his Y chromosome, not this X.",
+                "{who} has a change on both X chromosomes. Every child inherits a change. Sons can develop {} and daughters' symptoms depend on their genotype and expression.",
+                g.condition
+            ),
+        ),
+        Some("female") => (
+            format!("{who}: each child 1 in 2 to inherit"),
+            format!(
+                "{who} has a change in {} on one X chromosome. Each child has a 1 in 2 chance of inheriting it. Sons who inherit it can develop {}.",
                 g.name, g.condition
+            ),
+        ),
+        Some("male") => (
+            format!("{who}: every daughter inherits"),
+            format!(
+                "{who} has a change in {} on his X chromosome. Every daughter inherits it. Sons inherit the paternal Y.",
+                g.name
             ),
         ),
         _ => (
-            format!("{who}: sex unknown"),
+            format!("{who}: transmission unresolved"),
             format!(
-                "{who} has a change in {} (X-linked: {}). The pedigree gives no sex for {who}, so the chance for \
-                 sons and daughters cannot be said.",
-                g.name, g.condition
+                "The pedigree gives no sex for {who}, so transmission of the X chromosome is unresolved."
             ),
         ),
     }
@@ -258,7 +305,10 @@ fn xlr_both(
     g: &Gene,
     partners: [(&str, Option<&str>, &Vec<&Finding>); 2],
 ) -> Option<(String, String)> {
-    if g.inheritance == Inheritance::Xld || partners.iter().any(|(_, _, f)| f.is_empty()) {
+    if g.inheritance == Inheritance::Xld
+        || matches!(g.name.as_str(), "FMR1" | "PCDH19")
+        || partners.iter().any(|(_, _, f)| f.is_empty())
+    {
         return None;
     }
     let of = |want: &str| {
@@ -301,8 +351,8 @@ fn joined(f: &[&Finding]) -> String {
 }
 
 /// The rows of the couple table: shared genes first, then X-linked, then
-/// the rest, each by gene. A hypomorph counts only when the other partner
-/// has a full loss of function in the same gene.
+/// the rest, each by gene. A hypomorph is included for review if the other
+/// partner has a finding in the same gene.
 pub fn screen_couple(
     a: &str,
     b: &str,
@@ -331,107 +381,111 @@ pub fn screen_couple(
                 .collect()
         };
         let (fa, fb) = (pick(a, &full_b), pick(b, &full_a));
-        let (outcome, risk, mut why) = if g.inheritance.x_linked() {
-            let parts: Vec<(String, String)> = [(a, &fa), (b, &fb)]
-                .iter()
-                .filter(|(_, f)| !f.is_empty())
-                .map(|(w, f)| xl_lines(g, w, sex(w), f))
-                .collect();
-            let mut risk = parts
-                .iter()
-                .map(|p| p.0.as_str())
-                .collect::<Vec<_>>()
-                .join("; ");
-            let mut why = parts
-                .iter()
-                .map(|p| p.1.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            if let Some((r, w)) = xlr_both(g, [(a, sex(a), &fa), (b, sex(b), &fb)]) {
-                let _ = write!(risk, "; {r}");
-                let _ = write!(why, " {w}");
-            }
-            (Outcome::XLinked, risk, why)
-        } else if !fa.is_empty() && !fb.is_empty() {
-            let (o, r, mut w) = ar_row(g, a, b, &fa, &fb);
-            if g.dominant == Dominant::Autosomal {
-                let _ = write!(
-                    w,
-                    " {name} also causes a dominant condition (it is on the ACMG secondary findings list): a child \
-                     who inherits either parent's change can be affected by it."
-                );
-            }
-            (o, r, w)
-        } else if g.dominant == Dominant::Autosomal {
-            let (who, other, f) = if fa.is_empty() {
-                (b, a, &fb)
-            } else {
-                (a, b, &fa)
-            };
-            if two_copies(f) {
-                // Both copies changed: every child inherits one of them.
-                (
-                    Outcome::OnePartner,
-                    "every child, dominant".to_owned(),
-                    format!(
-                        "Only {who} carries a change in {name}, on both copies. {name} also causes a dominant \
-                         condition (it is on the ACMG secondary findings list): every child inherits it and can be \
-                         affected, and {who} can be too. For {} (autosomal recessive), a child can also have the \
-                         condition if {other} carries a change this screen does not see.",
-                        g.condition
-                    ),
-                )
-            } else {
-                let mut w = format!(
-                    "Only {who} carries a change in {name}. {name} also causes a dominant condition (it is on the \
-                     ACMG secondary findings list): a child who inherits it can be affected, 1 in 2 per child, and \
-                     {who} can be too. For {} (autosomal recessive), a child can be a carrier like {who}, unless \
-                     {other} carries a change this screen does not see.",
-                    g.condition
-                );
-                if f.len() > 1 {
-                    let _ = write!(
-                        w,
-                        " {who} has two changes in the gene; when they sit on different copies, every child gets \
-                         one, and the chance is higher."
-                    );
-                }
-                (
-                    Outcome::OnePartner,
-                    "each child 1 in 2, dominant".to_owned(),
-                    w,
-                )
-            }
+        let shared = !fa.is_empty() && !fb.is_empty();
+        let x_linked = g.inheritance.x_linked();
+        let outcome = if x_linked {
+            Outcome::XLinked
+        } else if shared {
+            Outcome::Shared
         } else {
-            let (who, other) = if fa.is_empty() { (b, a) } else { (a, b) };
+            Outcome::OnePartner
+        };
+        // An XL row with a separate dominant flag does not identify the
+        // applicable X-linked mode for every disorder in that gene.
+        let supported = !(g.inheritance == Inheritance::Xl && g.dominant == Dominant::XLinked)
+            && supports_model(g, &fa)
+            && supports_model(g, &fb);
+        let condition =
+            if g.name == "MECP2" && g.condition == "Atypical Rett syndrome; and 4 others" {
+                "Rett syndrome"
+            } else {
+                g.condition.as_str()
+            };
+        let repeat = g.name == "FMR1" && fa.iter().chain(&fb).any(|f| f.fmr1_repeat.is_some());
+        let genotype_model = if supported
+            && !x_linked
+            && shared
+            && g.dominant == Dominant::No
+            && !two_copies(&fa)
+            && !two_copies(&fb)
+        {
+            "ar_het_cross"
+        } else {
+            "."
+        };
+        let (risk, why) = if repeat || (supported && x_linked && g.name != "FMR1") {
+            let mut parts: Vec<(String, String)> = [(a, &fa), (b, &fb)]
+                .into_iter()
+                .filter(|(_, f)| !f.is_empty())
+                .map(|(who, f)| {
+                    if repeat {
+                        fmr1_lines(who, sex(who), f)
+                    } else if g.name == "PCDH19" {
+                        pcdh19_lines(who, sex(who), f)
+                    } else if g.inheritance == Inheritance::Xld {
+                        xld_lines(g, condition, who, sex(who), f)
+                    } else {
+                        xlr_lines(g, who, sex(who), f)
+                    }
+                })
+                .collect();
+            if !repeat && let Some(part) = xlr_both(g, [(a, sex(a), &fa), (b, sex(b), &fb)]) {
+                parts.push(part);
+            }
             (
-                Outcome::OnePartner,
-                "none shared".to_owned(),
+                parts
+                    .iter()
+                    .map(|p| p.0.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                parts
+                    .iter()
+                    .map(|p| p.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        } else if supported && shared && !x_linked {
+            ar_row(g, &fa, &fb)
+        } else if supported && !x_linked {
+            let who = if fa.is_empty() { b } else { a };
+            (
+                "one partner with a finding".to_owned(),
                 format!(
-                    "Only {who} carries a change in {name} ({}, autosomal recessive). A child can be a carrier \
-                     like {who}, not affected, unless {other} carries a change this screen does not see.",
+                    "{who} has a finding for {}. A recessive assessment also depends on what the other partner carries and what this screen can detect.",
                     g.condition
                 ),
             )
-        };
-        let weak: Vec<&str> = [(a, &fa), (b, &fb)]
-            .iter()
-            .filter(|(_, f)| f.iter().any(|x| x.low))
-            .map(|(w, _)| *w)
-            .collect();
-        if !weak.is_empty() {
-            let _ = write!(
-                why,
-                " The finding of {} rests on a low-confidence call (GQ or DP below step 06's floor): confirm it in \
-                 the reads, or with a clinical test, before reading the chance.",
-                weak.join(" and ")
+        } else {
+            let mut why = format!(
+                "Review the {} findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.",
+                g.name
             );
-        }
+            if fa.iter().chain(&fb).any(|f| f.hypomorph.is_some()) {
+                why.push_str(" A low-function allele needs condition- and haplotype-specific interpretation.");
+            }
+            if fa.iter().chain(&fb).any(|f| f.low) {
+                why.push_str(" A low-confidence call needs confirmation.");
+            }
+            if fa.len() > 1 || fb.len() > 1 {
+                why.push_str(" Multiple findings in one partner may require phasing.");
+            }
+            ("condition-specific review".to_owned(), why)
+        };
         rows.push(Row {
             gene: (*name).to_owned(),
-            inheritance: g.inheritance.code(),
+            inheritance: if repeat {
+                "X-repeat"
+            } else if supported {
+                g.inheritance.code()
+            } else {
+                "."
+            },
             lists: g.lists.clone(),
-            condition: g.condition.clone(),
+            condition: if supported || repeat {
+                condition.to_owned()
+            } else {
+                "Condition-specific review".to_owned()
+            },
             outcome,
             risk,
             partner_a: a.to_owned(),
@@ -439,6 +493,7 @@ pub fn screen_couple(
             partner_b: b.to_owned(),
             findings_b: joined(&fb),
             explanation: why,
+            genotype_model,
         });
     }
     rows.sort_by(|x, y| (x.outcome, &x.gene).cmp(&(y.outcome, &y.gene)));
@@ -573,14 +628,13 @@ impl Report<'_> {
             String::new(),
         ];
         let shared_none = if self.shared_cn.is_empty() {
-            "No gene of the list where both partners carry a change."
+            "No listed non-X-linked gene has findings in both partners."
         } else {
-            "No gene of the list where both partners carry a change in the gene table; read depth (step 35) adds a \
-             possible shared risk, below."
+            "No listed non-X-linked gene has findings in both partners in the gene table. See the read-depth candidates below."
         };
         self.section(
             &mut out,
-            "Shared risk: both partners carry a change in the same gene",
+            "Shared findings in non-X-linked genes",
             Outcome::Shared,
             shared_none,
         );
@@ -601,7 +655,7 @@ impl Report<'_> {
         );
         self.section(
             &mut out,
-            "Genes where only one partner carries a change",
+            "Genes with findings in one partner",
             Outcome::OnePartner,
             "None.",
         );
@@ -652,8 +706,7 @@ impl Report<'_> {
         );
         out.push(String::new());
         out.push(
-            "A screen that finds no shared gene lowers the chance of a child with one of these conditions; it does \
-             not remove it."
+            "A result without shared findings leaves residual risk for the screened conditions."
                 .to_owned(),
         );
         out.push(String::new());

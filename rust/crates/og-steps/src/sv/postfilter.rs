@@ -25,6 +25,8 @@
 //! - `Clinical_common`: `yes` when a single benign BED record has AF at
 //!   least 1% and at least 50% reciprocal overlap with the call. A check
 //!   with insufficient evidence reads `unknown`;
+//! - `Clinical_common_exact`: a common same-type copy loss or gain with
+//!   identical interval boundaries, used for secondary findings;
 //! - `AnnotSV_class`: AnnotSV's own class; `ACMG_class` is the class after
 //!   these checks;
 //! - `Depth_support`: duphold's DHFFC (< 0.7 for a deletion) or DHBFC
@@ -61,7 +63,10 @@ use og_pedigree::Par;
 use pycompat::csv::{DictReader, DictRow, Quoting, Writer};
 use pycompat::fmt::{general, percent};
 
-use super::{DEPTH_MIN_SIZE, Rdcn, Sex, SvKind, chrom_key, depth_contradicts, info_value};
+use super::{
+    CnvExclusion, DEPTH_MIN_SIZE, Rdcn, Sex, SvKind, chrom_key, cnvpytor_exclusion, delly_par,
+    depth_contradicts, info_value, sample_call_holds,
+};
 
 const USAGE: &str = "usage: og sv postfilter --class45 CLASS45.tsv [--genes GENES.bed]
        [--rules RULES.tsv] [--consensus CONSENSUS.vcf.gz] [--benign-dir GRCh38_DIR]
@@ -113,10 +118,16 @@ pub const ADDED: [&str; 10] = [
 ];
 /// The columns `--consensus` adds.
 pub const SUPPORT: [&str; 2] = ["Support", "Support_callers"];
+/// Source VCF FILTER, before any AnnotSV classification.
+pub const SOURCE_FILTER: &str = "Source_filter";
+/// Genes whose transcript breakpoints or coding exons support the SV mechanism.
+pub const DISRUPTED_GENES: &str = "Disrupted_genes";
 /// The column the benign records' coordinates add, after `Common`.
 pub const BENIGN_MATCH: &str = "Benign_match";
-/// Per-record common evidence used by the clinical rules.
+/// Per-record common overlap evidence.
 pub const CLINICAL_COMMON: &str = "Clinical_common";
+/// Per-record common evidence at identical copy loss or gain boundaries.
+pub const CLINICAL_COMMON_EXACT: &str = "Clinical_common_exact";
 /// `Population_source` of a call AnnotSV gives no benign-set frequency.
 pub const NO_FREQUENCY: &str = "no frequency data";
 
@@ -184,6 +195,7 @@ struct Transcript {
     tx: String,
     gene: String,
     minus: bool,
+    coding: Option<(i64, i64)>,
     /// (start0, end1), sorted.
     exons: Vec<(i64, i64)>,
 }
@@ -324,6 +336,20 @@ impl Row {
     fn start_end(&self) -> Option<(i64, i64)> {
         Some((int(self.get("SV_start"))?, int(self.get("SV_end"))?))
     }
+
+    /// The deletion span in BED coordinates. The adapter writes a projected
+    /// start as the first deleted base, while other rows start at the anchor.
+    fn deletion_span(&self) -> Option<(i64, i64)> {
+        let (start, end) = self.start_end()?;
+        Some((
+            if self.get("OG_Projected_deletion") == "yes" {
+                start.checked_sub(1)?
+            } else {
+                start
+            },
+            end,
+        ))
+    }
 }
 
 /// The FORMAT and sample columns of AnnotSV's header: the column after
@@ -371,6 +397,9 @@ fn read_transcripts(path: &str, chroms: &HashSet<String>) -> Result<Transcripts,
             tx: c[5].to_owned(),
             gene: c[4].to_owned(),
             minus: c[3] == "-",
+            coding: int(c[6])
+                .zip(int(c[7]))
+                .filter(|&(a, b)| start <= a && a < b && b <= end),
             exons,
         });
         Ok(())
@@ -413,6 +442,51 @@ fn exon_edge(chrom: &str, start: i64, end: i64, tx: &Transcripts) -> (&'static s
     ("no", String::new())
 }
 
+/// A DEL must affect coding bases. For other supported event types, a
+/// breakpoint must land inside a transcript of the overlapping gene.
+fn disrupted_genes(row: &Row, tx: &Transcripts, reported_genes: &str) -> String {
+    let kind = row.kind();
+    let span = if kind == "DEL" {
+        row.deletion_span()
+    } else {
+        row.start_end()
+    };
+    let Some((start, end)) = span else {
+        return String::new();
+    };
+    let genes: HashSet<_> = reported_genes
+        .split(';')
+        .filter(|gene| {
+            row.get("Gene_name")
+                .split(';')
+                .any(|source| source == *gene)
+        })
+        .collect();
+    let c = chrom_key(row.get("SV_chrom"));
+    let mut disrupted = std::collections::BTreeSet::new();
+    for i in tx.window(c, start, end) {
+        let t = &tx.chrom(c)[i];
+        if !genes.contains(t.gene.as_str()) {
+            continue;
+        }
+        let affects = match kind.as_str() {
+            "DEL" => t.coding.is_some_and(|(cds_start, cds_end)| {
+                t.exons
+                    .iter()
+                    .any(|&(a, b)| a.max(cds_start).max(start) < b.min(cds_end).min(end))
+            }),
+            "DUP" | "INV" | "INS" | "BND" => [start, end]
+                .into_iter()
+                .any(|bp| t.start < bp && bp < t.end),
+            _ => false,
+        };
+        if affects {
+            disrupted.insert(t.gene.as_str());
+        }
+    }
+    disrupted.into_iter().collect::<Vec<_>>().join(";")
+}
+
 /// The prefix of AnnotSV's benign-set columns for the call's type.
 fn benign_columns(row: &Row) -> Option<&'static str> {
     Some(match row.kind().as_str() {
@@ -439,7 +513,7 @@ fn population(row: &Row) -> (Option<f64>, String) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct BedSpan {
     start: u64,
     end: u64,
@@ -515,10 +589,15 @@ fn benign_match(row: &Row) -> &'static str {
     }
 }
 
+struct BenignEvidence {
+    common: Option<bool>,
+    vcf_anchor: bool,
+}
+
 /// One benign-type BED. A BED row names one record and carries its own
 /// AF in column six. Keep unknown AFs so a matching row can report uncertainty.
 struct BenignBed {
-    by_chrom: HashMap<String, Index<Option<bool>>>,
+    by_chrom: HashMap<String, Index<BenignEvidence>>,
     incomplete: bool,
 }
 
@@ -553,16 +632,24 @@ impl BenignBed {
                 incomplete = true;
                 return Ok(());
             }
+            let source = cells.next().unwrap_or_default();
             let common = cells
-                .nth(2)
+                .nth(1)
                 .and_then(|af| pycompat::num::parse_float(af).ok())
                 .filter(|af| af.is_finite())
                 .map(|af| af >= COMMON_AF);
             if common != Some(false) {
-                by_chrom
-                    .entry(chrom.to_owned())
-                    .or_default()
-                    .push((start, end, common));
+                by_chrom.entry(chrom.to_owned()).or_default().push((
+                    start,
+                    end,
+                    BenignEvidence {
+                        common,
+                        // AnnotSV 3.5 keeps POS-1 in these VCF-derived BED
+                        // rows. That base is the anchor for a symbolic DEL.
+                        vcf_anchor: source.starts_with("gnomAD-SV_v4.")
+                            || source.starts_with("HPRC:"),
+                    },
+                ));
             }
             Ok(())
         })?;
@@ -576,12 +663,19 @@ impl BenignBed {
         })
     }
 
-    fn common(&self, chrom: &str, call: BedSpan) -> &'static str {
+    fn common(&self, chrom: &str, call: BedSpan, exact: bool, deletion: bool) -> &'static str {
         let mut unknown = self.incomplete;
         if let Some(index) = self.by_chrom.get(chrom) {
-            for &(start, end, common) in index.overlapping(call.start, call.end) {
-                if call.matches(BedSpan { start, end }) {
-                    if common == Some(true) {
+            for (start, end, evidence) in index.overlapping(call.start, call.end) {
+                let start = *start + u64::from(exact && deletion && evidence.vcf_anchor);
+                let record = BedSpan { start, end: *end };
+                let matches = if exact {
+                    call == record
+                } else {
+                    call.matches(record)
+                };
+                if matches {
+                    if evidence.common == Some(true) {
                         return "yes";
                     }
                     unknown = true;
@@ -592,11 +686,25 @@ impl BenignBed {
     }
 }
 
-fn clinical_common(row: &Row, beds: &HashMap<&str, BenignBed>) -> &'static str {
+fn clinical_common(row: &Row, beds: &HashMap<&str, BenignBed>, exact: bool) -> &'static str {
+    let kind = row.sv_kind();
+    if exact && kind == SvKind::Other {
+        return "unknown";
+    }
     let bed = benign_columns(row).and_then(|kind| beds.get(kind));
     let chrom = chrom_key(row.get("SV_chrom"));
-    match (bed, call_span(row)) {
-        (Some(bed), Some(call)) if !chrom.is_empty() => bed.common(chrom, call),
+    let call = if exact && kind == SvKind::Del {
+        row.deletion_span().and_then(|(start, end)| {
+            let (start, end) = (u64::try_from(start).ok()?, u64::try_from(end).ok()?);
+            (start < end).then_some(BedSpan { start, end })
+        })
+    } else {
+        call_span(row)
+    };
+    match (bed, call) {
+        (Some(bed), Some(call)) if !chrom.is_empty() => {
+            bed.common(chrom, call, exact, kind == SvKind::Del)
+        }
         _ => "unknown",
     }
 }
@@ -615,6 +723,17 @@ fn depth_support(
         return (".", String::new());
     }
     if caller == "cnvpytor" {
+        let (start, end) = row.start_end().unwrap_or((0, 0));
+        if let Some(reason) =
+            cnvpytor_exclusion(row.get("SV_chrom"), start.into(), end.into(), None, sex)
+        {
+            let detail = match reason {
+                CnvExclusion::Gap => "reference gaps",
+                CnvExclusion::MaskedBand => "a masked reference band",
+                CnvExclusion::FemaleY => "chrY in a sample declared female",
+            };
+            return ("no", format!("CNVpytor call on {detail}"));
+        }
         return ("yes", "a read-depth call (CNVpytor)".to_owned());
     }
     let (key, ok): (&str, fn(f64) -> bool) = if kind == SvKind::Del {
@@ -646,19 +765,27 @@ fn depth_support(
     {
         // The rule of og sv add-callers, so a call reads the same in both
         // places.
-        let chrom = format!(
-            "chr{}",
-            pycompat::text::upper(chrom_key(row.get("SV_chrom")))
-        );
-        let start = int(row.get("SV_start")).unwrap_or(0);
-        let no = depth_contradicts(
-            kind,
-            &chrom,
-            len,
-            Rdcn::Copies(n),
-            sex,
-            par.contains(&chrom, start),
-        );
+        let chrom = row.get("SV_chrom");
+        let (start, end) = row.start_end().unwrap_or((0, 0));
+        let (pos, end) = if caller == "delly" {
+            // AnnotSV widens the TSV interval with the CI. Its INFO still
+            // contains the original DEL/DUP END and left offset from POS.
+            let info = row.get("INFO");
+            let left = info_value(info, "CIPOS")
+                .split(',')
+                .next()
+                .and_then(int)
+                .unwrap_or(0)
+                .min(0);
+            (
+                start.saturating_sub(left),
+                int(info_value(info, "END")).unwrap_or(end),
+            )
+        } else {
+            (start, end)
+        };
+        let in_par = delly_par(chrom, pos, end, |chr, offset| par.contains(chr, offset));
+        let no = depth_contradicts(kind, chrom, len, Rdcn::Copies(n), sex, in_par);
         return (
             if no { "no" } else { "yes" },
             format!("Delly RDCN {}", general(v, 6)),
@@ -1057,7 +1184,16 @@ fn run_with_benign(o: &Opts, benign_dir: Option<&str>) -> Result<String, Error> 
             .collect(),
         rows: Vec::with_capacity(rows.len()),
     };
+    let supplied_filter = keys.iter().any(|k| k == "FILTER") && tx.is_some();
+    if supplied_filter {
+        checked
+            .cols
+            .extend([SOURCE_FILTER.to_owned(), DISRUPTED_GENES.to_owned()]);
+    }
     if let Some(i) = checked.cols.iter().position(|c| c == "Common") {
+        if benign_dir.is_some() {
+            checked.cols.insert(i + 1, CLINICAL_COMMON_EXACT.to_owned());
+        }
         if clinical {
             checked.cols.insert(i + 1, CLINICAL_COMMON.to_owned());
         }
@@ -1081,7 +1217,7 @@ fn run_with_benign(o: &Opts, benign_dir: Option<&str>) -> Result<String, Error> 
         let (edge, edge_detail) = if r.kind() != "DEL" {
             (".", String::new())
         } else {
-            match (&tx, r.start_end()) {
+            match (&tx, r.deletion_span()) {
                 (None, _) | (_, None) => ("not checked", String::new()),
                 (Some(t), Some((s, e))) => exon_edge(r.get("SV_chrom"), s, e, t),
             }
@@ -1091,6 +1227,23 @@ fn run_with_benign(o: &Opts, benign_dir: Option<&str>) -> Result<String, Error> 
         let (depth, depth_detail) = depth_support(r, &caller, &fmt, o.sex, &par);
         let (mut hits, new_genes, mut downgrade) =
             region_rules(r, rules.as_ref().unwrap_or(&no_rules), tx.as_ref());
+        let filter = r.get("FILTER");
+        let ft = fmt.get("FT").copied().unwrap_or_default();
+        let genotype_failed = fmt.get("GT").is_some_and(|&gt| {
+            let depth_only = caller == "cnvpytor" && matches!(gt, "" | "." | "./." | ".|.");
+            !depth_only && !sample_call_holds(gt, ft)
+        });
+        if !matches!(filter, "" | "." | "PASS")
+            || !matches!(ft, "" | "." | "PASS")
+            || genotype_failed
+        {
+            hits.push((
+                "source_call_not_supported",
+                "source FILTER, sample FT or genotype does not support an alternate allele"
+                    .to_owned(),
+            ));
+            downgrade = true;
+        }
         if depth == "no" {
             hits.insert(
                 0,
@@ -1111,6 +1264,16 @@ fn run_with_benign(o: &Opts, benign_dir: Option<&str>) -> Result<String, Error> 
         let set = |row: &mut HashMap<String, String>, k: &str, v: String| {
             row.insert(k.to_owned(), v);
         };
+        if supplied_filter {
+            set(&mut o_row, SOURCE_FILTER, r.get("FILTER").to_owned());
+            let genes = o_row
+                .get("Gene_name")
+                .map_or(r.get("Gene_name"), String::as_str);
+            let disrupted = tx
+                .as_ref()
+                .map_or_else(String::new, |t| disrupted_genes(r, t, genes));
+            set(&mut o_row, DISRUPTED_GENES, disrupted);
+        }
         set(&mut o_row, "Caller", caller);
         set(&mut o_row, "Exon_edge", edge.to_owned());
         set(&mut o_row, "Exon_edge_detail", edge_detail);
@@ -1135,7 +1298,14 @@ fn run_with_benign(o: &Opts, benign_dir: Option<&str>) -> Result<String, Error> 
             set(
                 &mut o_row,
                 CLINICAL_COMMON,
-                clinical_common(r, &beds).to_owned(),
+                clinical_common(r, &beds, false).to_owned(),
+            );
+        }
+        if benign_dir.is_some() {
+            set(
+                &mut o_row,
+                CLINICAL_COMMON_EXACT,
+                clinical_common(r, &beds, true).to_owned(),
             );
         }
         set(

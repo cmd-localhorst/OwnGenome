@@ -171,6 +171,167 @@ fn a_real_pypgx_call_still_warns() {
     assert_eq!(row(&comp, "CYP2C9").map(|r| r[3].as_str()), Some("No"));
 }
 
+const CORE_REVIEW: &str = "Indeterminate (CYP2C19 rs4244285-A needs diplotype review)";
+
+fn cyp2c19_with_core(marker: &str) -> String {
+    let g = gene("CYP2C19", "*1", "*2", "Intermediate Metabolizer", None);
+    format!(
+        r#"{},"variants":[{{"dbSnpId":"rs4244285","call":"{marker}"}}]}}"#,
+        g.strip_suffix('}').unwrap()
+    )
+}
+
+#[test]
+fn cyp2c19_corroboration_reads_the_nested_gene_and_requires_agreement() {
+    let s = Scratch::new("nested-cyp2c19");
+    let pg = s.put(
+        "pypgx.tsv",
+        &format!("Gene\tDiplotype\tPhenotype\tDefining_variants\nCYP2C19\tIndeterminate\t{CORE_REVIEW}\trs4244285-A observed (1 copy)\n"),
+    );
+    let one = cyp2c19_with_core("G/A");
+    let two = cyp2c19_with_core("A/A");
+    let partial = cyp2c19_with_core("A/.");
+    for (entries, expected) in [
+        (vec![one.clone()], "*1/*2"),
+        (vec![format!(r#""CPIC":{{{one}}}"#)], "*1/*2"),
+        (
+            vec![format!(r#""CPIC":{{{one}}},"DPWG":{{{one}}}"#)],
+            "*1/*2",
+        ),
+        (
+            vec![format!(r#""CPIC":{{{one}}},"DPWG":{{{two}}}"#)],
+            "Indeterminate",
+        ),
+        (
+            vec![format!(r#""CPIC":{{{one}}},"DPWG":{{{partial}}}"#)],
+            "Indeterminate",
+        ),
+    ] {
+        let (rc, _, rows, _) = run(&s, &report(&entries), &["--pypgx", &pg]);
+        assert_eq!(rc, 0, "{entries:?}");
+        assert_eq!(row(&rows, "CYP2C19").unwrap()[1], expected, "{entries:?}");
+    }
+}
+
+#[test]
+fn a_core_dosage_conflict_keeps_both_source_diplotypes_in_the_comparison() {
+    let s = Scratch::new("cyp2c19-source-comparison");
+    let rep = report(&[cyp2c19_with_core("G/A")]);
+    let pg = s.put(
+        "pypgx.tsv",
+        "Gene\tDiplotype\tPhenotype\tCore_dosage\nCYP2C19\t*1/*1\tNormal Metabolizer\t0\n",
+    );
+    let comp = s.0.join("comparison.tsv").to_string_lossy().into_owned();
+    let (rc, rec, rows, comparison) = run(&s, &rep, &["--pypgx", &pg, "--comparison", &comp]);
+    assert_eq!(rc, 0, "{rec}");
+    assert_eq!(
+        row(&rows, "CYP2C19").unwrap(),
+        &["CYP2C19", "Indeterminate", CORE_REVIEW, "not called"]
+    );
+    assert!(
+        rec.contains("Confirm CYP2C19 with a clinical test")
+            && rec.contains("No gene with a non-normal phenotype."),
+        "{rec}"
+    );
+    assert_eq!(
+        row(&comparison, "CYP2C19").expect("both source calls are available for review"),
+        &[
+            "CYP2C19",
+            "*1/*2",
+            "*1/*1",
+            "unresolved",
+            "unresolved",
+            "Intermediate Metabolizer",
+            "Normal Metabolizer",
+        ]
+    );
+}
+
+#[test]
+fn pypgx_does_not_call_rapid_metabolism_against_a_held_core_result() {
+    let s = Scratch::new("held-cyp2c19-comparison");
+    let rep = report(&[cyp2c19_with_core("A/A")]);
+    let pg = s.put(
+        "pypgx.tsv",
+        "Gene\tDiplotype\tPhenotype\nCYP2C19\t*1/*17\tRapid Metabolizer\n",
+    );
+    let comp = s.0.join("comparison.tsv").to_string_lossy().into_owned();
+    let (rc, rec, rows, comparison) = run(&s, &rep, &["--pypgx", &pg, "--comparison", &comp]);
+    assert_eq!(rc, 0, "{rec}");
+    assert_eq!(
+        row(&rows, "CYP2C19").unwrap(),
+        &["CYP2C19", "Indeterminate", CORE_REVIEW, "not called"]
+    );
+    let c = row(&comparison, "CYP2C19").expect("review remains visible in comparison");
+    assert_eq!(
+        &c[1..],
+        [
+            "*1/*2",
+            "*1/*17",
+            "unresolved",
+            "unresolved",
+            "Intermediate Metabolizer",
+            "Rapid Metabolizer",
+        ]
+    );
+    assert!(
+        rec.contains("excluded from guidance pending confirmation"),
+        "{rec}"
+    );
+    assert!(!rec.contains("pypgx (step 32) called *1/*17"), "{rec}");
+}
+
+#[test]
+fn matching_diplotypes_stay_unresolved_when_pharmcat_holds_its_call() {
+    let s = Scratch::new("held-cyp2c19-matching");
+    let held = cyp2c19_with_core("A/A");
+    let corroborated = cyp2c19_with_core("G/A");
+    let earlier = gene("CYP2C19", "*2", "*2", "Poor Metabolizer", None);
+    let object = held.split_once(':').unwrap().1.strip_suffix('}').unwrap();
+    let listed = format!(r#"{{"genes":[{object},"geneSymbol":"CYP2C19"}}]}}"#);
+    let scalar = r#"{"genes":[{"gene":"CYP2C19","diplotype":"*1/*2",
+        "phenotype":"Intermediate Metabolizer","variants":[{"dbSnpId":"rs4244285","call":"A/A"}]}]}"#;
+    let legacy = r#"{"geneResults":[{"gene":"CYP2C19","diplotype":"*1/*2",
+        "phenotype":"Intermediate Metabolizer"}]}"#;
+    let pg = s.put(
+        "pypgx.tsv",
+        "Gene\tDiplotype\tPhenotype\nCYP2C19\t*1/*2\tIntermediate Metabolizer\n",
+    );
+    let comp = s.0.join("comparison.tsv").to_string_lossy().into_owned();
+    for (layout, rep, expected) in [
+        ("flat", report(std::slice::from_ref(&held)), "unresolved"),
+        (
+            "nested with an earlier accepted source",
+            report(&[format!(r#""CPIC":{{{earlier}}},"DPWG":{{{held}}}"#)]),
+            "unresolved",
+        ),
+        ("list", listed, "unresolved"),
+        ("scalar list", scalar.to_owned(), "unresolved"),
+        ("corroborated", report(&[corroborated]), "Yes"),
+        ("legacy", legacy.to_owned(), "Yes"),
+    ] {
+        let (rc, rec, rows, comparison) = run(&s, &rep, &["--pypgx", &pg, "--comparison", &comp]);
+        assert_eq!(rc, 0, "{layout}: {rec}");
+        let c = row(&comparison, "CYP2C19").unwrap();
+        let called_by = if expected == "Yes" {
+            "both"
+        } else {
+            "unresolved"
+        };
+        let status = if expected == "Yes" {
+            "non-normal"
+        } else {
+            "not called"
+        };
+        assert_eq!(
+            &c[1..5],
+            ["*1/*2", "*1/*2", expected, called_by],
+            "{layout}"
+        );
+        assert_eq!(row(&rows, "CYP2C19").unwrap()[3], status, "{layout}");
+    }
+}
+
 /// The phenoconversion column of CYP2D6 and the recommendations text for a
 /// CYP2D6 call and a medication list.
 fn convert(name: &str, cyp2d6: &[&str; 4], meds: &str) -> (String, String) {
@@ -256,7 +417,7 @@ fn contra(name: &str, meds: &str) -> String {
     let list = s.put("meds.txt", meds);
     let hits = s.put(
         "hits.tsv",
-        "chrom\tpos\tref\talt\tgenotype\tclinvar_id\tgeneinfo\tclnsig\tclnrevstat\nchr15\t89300000\tC\tT\t0/1\t1\tPOLG:1\tLikely_pathogenic\tx\n",
+        "chrom\tpos\tref\talt\tgenotype\tclinvar_id\tgeneinfo\tclnsig\tclnrevstat\tgq\tdp\nchr15\t89300000\tC\tT\t0/1\t1\tPOLG:1\tLikely_pathogenic\tx\t60\t35\n",
     );
     let (inh, table) = (
         format!("{ASSETS}pgx_inhibitors.tsv"),
@@ -278,6 +439,96 @@ fn contra(name: &str, meds: &str) -> String {
     );
     assert_eq!(rc, 0, "{rec}");
     rec
+}
+
+#[test]
+fn an_unsplit_clinvar_record_cannot_warn_for_an_uncarried_alt() {
+    let s = Scratch::new("contra-unsplit-alt");
+    let rep = report(&[gene(
+        "CYP2D6",
+        "*1",
+        "*1",
+        "Normal Metabolizer",
+        Some("2.0"),
+    )]);
+    let hits = s.put(
+        "hits.vcf",
+        concat!(
+            "##fileformat=VCFv4.3\n",
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\tOTHER\n",
+            "chr15\t89300000\t.\tC\tT,G\t.\tPASS\tGENEINFO=POLG:5428;CLNSIG=Likely_pathogenic;CLNALLE=1\tGT:GQ:DP\t0/2:60:30\t0/1:60:30\n",
+            "chr15\t89300010\t.\tC\tT\t.\tPASS\tGENEINFO=POLG:5428;CLNSIG=Likely_pathogenic\tGT:GQ:DP\t0/1:60:30\t0/0:60:30\n",
+            "chr15\t89300020\t.\tC\tT\t.\tPASS\tGENEINFO=POLG:5428;CLNSIG=Likely_pathogenic\tGT:GQ:DP\t./1:60:30\t0/0:60:30\n",
+            "chr15\t89300030\t.\tC\tT\t.\tPASS\tGENEINFO=POLG:5428;CLNSIG=Likely_pathogenic\tGT:GQ:DP\t0/0:60:30\t0/1:60:30\n",
+        ),
+    );
+    let table = format!("{ASSETS}pgx_contraindications.tsv");
+    let (rc, rec, _, _) = run(
+        &s,
+        &rep,
+        &["--contraindications", &table, "--clinvar-hits", &hits],
+    );
+    assert_eq!(rc, 0, "{rec}");
+    let warnings: Vec<_> = rec
+        .lines()
+        .filter(|line| line.trim_start().starts_with("WARNING: valproic acid"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{rec}");
+    assert!(warnings[0].contains("89300010 C>T, genotype 0/1"));
+    assert!(warnings[1].contains("89300020 C>T, genotype ./1"));
+    assert!(rec.contains("1 ClinVar hit(s) need clinical confirmation"));
+}
+
+#[test]
+fn clinvar_hits_sample_must_match_the_header_or_step_06_basename() {
+    let s = Scratch::new("clinvar-hits-sample");
+    let rep = report(&[gene(
+        "CYP2D6",
+        "*1",
+        "*1",
+        "Normal Metabolizer",
+        Some("2.0"),
+    )]);
+    let table = format!("{ASSETS}pgx_contraindications.tsv");
+    let absent = "sample \"S\" is absent from the VCF header";
+    let duplicate = "sample \"S\" appears more than once in the VCF header";
+    let single = "0/1:60:30";
+    let multiple = "0/1:60:30\t0/0:60:30";
+    fs::create_dir_all(s.0.join("S/clinvar")).unwrap();
+    for (path, names, genotypes, error) in [
+        ("OTHER_clinvar_hits.vcf", "OTHER", single, Some(absent)),
+        ("hits.vcf", "OTHER", single, Some(absent)),
+        ("OTHER_S_clinvar_hits.vcf", "OTHER", single, Some(absent)),
+        ("hits.vcf", "S", single, None),
+        ("S/clinvar/S_clinvar_hits.vcf", "CALLER", single, None),
+        ("S_clinvar_hits.vcf", "CALLER", single, None),
+        ("S_clinvar_hits.vcf", "OTHER\tTHIRD", multiple, Some(absent)),
+        ("S_clinvar_hits.vcf", "S\tS", multiple, Some(duplicate)),
+        ("S_clinvar_hits.vcf", "", single, Some(absent)),
+    ] {
+        let hits = s.put(
+            path,
+            &format!(
+                "##fileformat=VCFv4.3\n\
+                 #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{names}\n\
+                 chr15\t89300100\t.\tC\tT\t.\tPASS\tGENEINFO=POLG:5428;CLNSIG=Likely_pathogenic\tGT:GQ:DP\t{genotypes}\n"
+            ),
+        );
+        let (rc, rec, _, _) = run(
+            &s,
+            &rep,
+            &["--contraindications", &table, "--clinvar-hits", &hits],
+        );
+        let warning = rec.contains("WARNING: valproic acid -- POLG chr15:89300100 C>T");
+        assert_eq!(rc, 0, "{path}, {names:?}: {rec}");
+        if let Some(error) = error {
+            assert!(rec.contains(error), "{path}, {names:?}: {rec}");
+            assert!(rec.contains("Not checked:"), "{path}, {names:?}: {rec}");
+            assert!(!warning, "{path}, {names:?}: {rec}");
+        } else {
+            assert!(warning, "{path}, {names:?}: {rec}");
+        }
+    }
 }
 
 #[test]

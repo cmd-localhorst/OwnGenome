@@ -1,5 +1,5 @@
 == GENEA: chr7:90-700 (GRCh38; GENCODE_50_(GENEA))
-  gVCF: 187 of 611 bases have a genotype call (30.6%); a variant can only be missing from the list below where there is no call
+  gVCF: 174 of 611 bases have a usable genotype call (28.5%)
   variants called in the gene (gVCF; no annotated VCF from step 13, so no consequence, ClinVar or gnomAD):
   - chr7:250 C>T C/T (heterozygous; depth 33, genotype quality 40, QUAL 42.5)
   - chr7:500 ACGT>A ACGT/A (heterozygous; depth 29, genotype quality 35, QUAL 38)

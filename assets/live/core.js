@@ -236,12 +236,14 @@
     });
   }
   function random() { var b = new Uint32Array(1); crypto.getRandomValues(b); return b[0] / 4294967296; }
-  // The results to act on, one record each: the findings of level "act" from og live results. null when unreadable.
+  // One record per finding the Act gate protects. Null when the results cannot be read.
   function actsOf(r) {
     if (!r || !Array.isArray(r.findings)) { return null; }
     var acts = [], seen = {};
     r.findings.forEach(function (f) {
-      if (f && f.level === 'act' && typeof f.id === 'string' && !seen[f.id]) { seen[f.id] = true; acts.push(f); }
+      if (f && (f.level === 'act' || f.close_with_act === true) && typeof f.id === 'string' && !seen[f.id]) {
+        seen[f.id] = true; acts.push(f);
+      }
     });
     return acts;
   }
@@ -578,7 +580,8 @@
   function projectRuns(data) {
     var idx = copy(data), fams = idx.families || [];
     idx.runs = (idx.runs || []).map(function (r) {
-      var n = (r.levels && r.levels.act) || (r.top || []).filter(function (x) { return x && x.level === 'act'; }).length;
+      var n = r.act_gate_count || (r.levels && r.levels.act) ||
+        (r.top || []).filter(function (x) { return x && x.level === 'act'; }).length;
       if (!childIn(fams, r.name) || !n) { return r; }
       return Object.assign(progressOf(r), { gated: true, results: true, screened: true, attention: null, levels: { act: n },
         top: [{ id: '', level: 'act', title: CLOSED_TEXT }], lead: CLOSED_TEXT, lead_closed: CLOSED_TEXT });

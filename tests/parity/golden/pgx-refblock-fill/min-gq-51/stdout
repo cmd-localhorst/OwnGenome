@@ -14,4 +14,3 @@
 ##contig=<ID=chrX,length=156040895>
 ##INFO=<ID=PGX_REFBLOCK,Number=0,Type=Flag,Description="0/0 written by og pgx refblock-fill: reference blocks cover the whole REF span">
 #CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	REFBLOCKS
-chr10	94949282	.	A	G	30	PASS	.	GT:GQ:DP	0/1:30:28

@@ -21,21 +21,18 @@
 #   /opt/models/r1041_e82_400bps_sup_v520); for ONT it is still checked.
 # Sex: `male` calls chrX and chrY haploid outside the pseudoautosomal regions
 #   (Clair3 --gender male with assets/par_grch38.bed); `female` leaves chrY
-#   out and calls chrX diploid; no sex calls both diploid.
+#   out and calls chrX diploid. When omitted, use the sex recorded by
+#   run-all.sh for this sample if available. Without either, call both diploid.
 #
 # Runtime: ~2-4 hours for 30X long-read WGS
 set -euo pipefail
 
 SAMPLE=${1:?Usage: $0 <sample_name> [male|female]}
-SEX=${2:-}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
 validate_sample "$SAMPLE"
-case "$SEX" in
-  ''|male|female) ;;
-  *) echo "ERROR: sex must be 'male' or 'female' (or left out), got '${SEX}'." >&2; exit 2 ;;
-esac
+SEX=$(sample_sex "${2:-}")
 PAR_BED="${PGP_ROOT}/assets/par_grch38.bed"
 PLATFORM=${PLATFORM:?Set PLATFORM to ont or hifi}
 SAMPLE_DIR="${GENOME_DIR}/${SAMPLE}"

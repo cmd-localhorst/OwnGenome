@@ -22,6 +22,7 @@
 # names that source; docs/00-reference-setup.md says how it is built.
 path	source	version	licence	header
 assets/acmg_lof_overrides.tsv	OwnGenome, curated from ClinGen's gene curation list and the ACMG SF papers	-	GPL-3.0-or-later	Hand-curated from ClinGen's gene curation list and the ACMG SF papers
+assets/acmg_sf_extra_spans.tsv	GENCODE release 50 basic annotation gene records, as pinned in scripts/ci/build-sv-rule-regions.sh	GENCODE 50	GENCODE: open access	Source: gene rows of GENCODE v50 basic annotation
 assets/acmg_sf.tsv	Lee et al., ACMG SF v3.3 list for reporting of secondary findings, Genet Med 2025;27(8):101454 (doi:10.1016/j.gim.2025.101454), Table 1; HGNC ids; Ensembl GRCh38 positions; clingen_hi: ClinGen gene curation list GRCh38 (ftp.clinicalgenome.org); TTN limit: cardiodb titin exon table (Imperial College London, cardiodb.org/titin), PSI from Roberts et al., Sci Transl Med 2015	ACMG SF v3.3, read 2026-10-27; ClinGen list of 2026-09-07 and cardiodb table of 2026-03-12, Internet Archive copies pinned by scripts/ci/build-acmg-lof.sh	gene list: facts; table_text: short cited quotations of a factual reporting rule; clingen_hi: CC0 1.0; TTN regions: facts (exon positions and PSI values)	Source: Lee et al., ACMG SF v3.3 | short cited quotations of a factual reporting rule
 assets/bloodtype_markers.tsv	RBCeq2 2.4.4 (database v2.5.1), Australian Red Cross Lifeblood; ISBT nomenclature; dbSNP and Ensembl GRCh38 positions	RBCeq2 2.4.4	MIT (assets/licences/RBCeq2-LICENSE.txt); dbSNP and Ensembl: no restriction on use	used under RBCeq2's MIT licence, Copyright 2025 Australian Red Cross Lifeblood
 assets/callability_genes.tsv	NIST Genome in a Bottle CMRG v1.00 and GRCh38 genome stratifications v3.6; GENCODE 50; HGNC; NCBI GRCh38 assembly report	CMRG v1.00, stratifications v3.6, GENCODE 50	NIST data: not subject to US copyright (assets/licences/NIST-GIAB-NOTICE.txt); GENCODE: open access	Sources and terms: GIAB CMRG v1.00 and genome stratifications v3.6, from NIST, not subject to US copyright
@@ -36,6 +37,7 @@ assets/deep_intronic_sites.tsv	OwnGenome, curated from ClinVar (canonical SPDI, 
 assets/everything.tsv	OwnGenome	-	GPL-3.0-or-later	-
 assets/families.example.tsv	OwnGenome, an example with made-up names	-	GPL-3.0-or-later	-
 assets/genotype_rules.tsv	OwnGenome, curated from the primary papers in the pmids column	-	GPL-3.0-or-later	Hand-curated from the primary papers in the pmids column; no text is taken from SNPedia
+assets/hg002-accuracy-full-genome.tsv	OwnGenome, generated from the public HG002 whole-genome benchmark; see docs/accuracy.md	-	GPL-3.0-or-later	-
 assets/imprinted_regions.tsv	OwnGenome, curated from the papers it cites	-	GPL-3.0-or-later	Factual reference rows, curated by OwnGenome
 assets/licences/	the licensors each licence text names	as each text says	each text's own terms	-
 assets/live/	OwnGenome	-	GPL-3.0-or-later	-

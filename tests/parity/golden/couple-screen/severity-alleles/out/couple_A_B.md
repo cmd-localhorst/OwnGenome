@@ -4,22 +4,22 @@ A (female) and B (male), partners in the pedigree. The screen covers 3292 genes 
 
 This is a screen, not a diagnosis, and not medical advice. Before acting on a result, or on its absence, see a genetic counsellor: a clinical carrier test confirms a finding, and the counsellor can say what a negative screen leaves out for your ancestry.
 
-## Shared risk: both partners carry a change in the same gene
+## Shared findings in non-X-linked genes
 
-No gene of the list where both partners carry a change.
+No listed non-X-linked gene has findings in both partners.
 
 ## X-linked findings
 
 No change in an X-linked gene of the list.
 
-## Genes where only one partner carries a change
+## Genes with findings in one partner
 
-- **CFTR** (Cystic fibrosis; ACMG,ACOG): none shared
+- **CFTR** (Condition-specific review; ACMG,ACOG): condition-specific review
   - B: chr7:117501545 A>G het, Pathogenic, 2 stars, ClinVar 90000
-  - Only B carries a change in CFTR (Cystic fibrosis, autosomal recessive). A child can be a carrier like B, not affected, unless A carries a change this screen does not see.
-- **HEXA** (Tay-Sachs disease; ACMG,ACOG): none shared
+  - Review the CFTR findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
+- **HEXA** (Condition-specific review; ACMG,ACOG): condition-specific review
   - A: chr15:72358680 A>G het, Pathogenic, 2 stars, ClinVar 900011
-  - Only A carries a change in HEXA (Tay-Sachs disease, autosomal recessive). A child can be a carrier like A, not affected, unless B carries a change this screen does not see.
+  - Review the HEXA findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
 ## What was assessed
 
@@ -53,4 +53,4 @@ Deletions shorter than 50 bp are left to the small-variant caller. Common deleti
 - With AnnotSV's benign set, a deletion that matches a common one there (1% or more, 50% reciprocal overlap) is not counted: a rare pathogenic deletion at the same place as a common one is missed.
 - Low-level mosaicism, and whether two changes of one person in one gene sit on the same copy.
 
-A screen that finds no shared gene lowers the chance of a child with one of these conditions; it does not remove it.
+A result without shared findings leaves residual risk for the screened conditions.

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! og prs format --scores DIR [--ids A,B] [--labels TSV] --out DIR --alleles F
-//!               [--keep-x] [--keep-ambiguous --reference FASTA] [--academic]
+//!               [--keep-x] [--keep-ambiguous --reference FASTA] [--academic] [--allele-pairs]
 //! ```
 //!
 //! A score the list marks `academic-research` (free for academic research use
@@ -21,6 +21,8 @@
 //! `OUT` also gets `chrx_rows.tsv`, `score_notes.tsv` and
 //! `score_evaluations.tsv`, and `--alleles` every effect and other allele,
 //! sorted and unique, for genotyping the score positions from the gVCF.
+//! With `--allele-pairs`, the third and fourth columns hold the two alleles
+//! from one score row, with an empty fourth column for an unknown other allele.
 //!
 //! With `--keep-ambiguous` a score keeps its strand-ambiguous rows (A/T, C/G)
 //! when its other single-base rows agree with `--reference` on the forward
@@ -53,7 +55,7 @@ pub const SCORE_NOTES_FILE: &str = "score_notes.tsv";
 /// Beside the scores: per score its PGS Catalog evaluations.
 pub const EVALS_FILE: &str = "score_evaluations.tsv";
 
-const USAGE: &str = "usage: og prs format --scores DIR [--ids A,B] [--labels TSV] --out DIR --alleles F\n                     [--keep-x] [--keep-ambiguous --reference FASTA] [--academic]\n";
+const USAGE: &str = "usage: og prs format --scores DIR [--ids A,B] [--labels TSV] --out DIR --alleles F\n                     [--keep-x] [--keep-ambiguous --reference FASTA] [--academic] [--allele-pairs]\n";
 
 /// Why a score was left out without `--academic`.
 pub const ACADEMIC_REASON: &str = "academic-only licence (setup.sh --prs-academic, then PRS_ACADEMIC=true, or --pgs_academic true in Nextflow, to include)";
@@ -93,6 +95,7 @@ pub struct Args {
     pub keep_ambiguous: bool,
     pub reference: Option<PathBuf>,
     pub academic: bool,
+    pub allele_pairs: bool,
 }
 
 impl Args {
@@ -127,6 +130,7 @@ impl Args {
                 "--keep-x" if inline.is_none() => a.keep_x = true,
                 "--keep-ambiguous" if inline.is_none() => a.keep_ambiguous = true,
                 "--academic" if inline.is_none() => a.academic = true,
+                "--allele-pairs" if inline.is_none() => a.allele_pairs = true,
                 _ => return Err(format!("unrecognized arguments: {arg}")),
             }
         }
@@ -289,6 +293,7 @@ pub fn run(a: &Args, out: &mut impl Write) -> Result<(), String> {
     let label = |pid: &str| labels.trait_of(pid).map(str::to_owned);
     let opts = score::Options {
         keep_x: a.keep_x,
+        allele_pairs: a.allele_pairs,
         label: &label,
         refused: &gated,
     };
@@ -482,6 +487,26 @@ mod tests {
         assert_eq!(
             fs::read_to_string(d.0.join("pgs/chrx_rows.tsv")).expect("chrx"),
             "pgs_id\tchrx_rows\tchrx\nPGS1\t1\tscored\n"
+        );
+    }
+
+    #[test]
+    fn allele_pairs_preserve_the_weighted_rows_in_order() {
+        let d = Dir::new("allele-pairs");
+        fs::create_dir_all(d.0.join("in")).expect("in");
+        let rows = "1\t10\tC\tT\t0.4\n1\t10\tC\tA\t-0.25\n1\t10\tG\tA\t0.1\n1\t11\tC\t\t0.8\n";
+        fs::write(
+            d.0.join("in/PGS1.txt"),
+            format!(
+                "#HmPOS_build=GRCh38\nhm_chr\thm_pos\teffect_allele\tother_allele\teffect_weight\n{rows}"
+            ),
+        )
+        .expect("score");
+        run(&args(&d.0, &["--allele-pairs"]), &mut Vec::new()).expect("run");
+        assert!(ungz(&d.0.join("pgs/PGS1.txt.gz")).ends_with(rows));
+        assert_eq!(
+            fs::read_to_string(d.0.join("alleles.tsv")).expect("alleles"),
+            "chr1\t10\tA\tC\nchr1\t10\tA\tG\nchr1\t10\tC\tT\nchr1\t11\tC\t\n"
         );
     }
 

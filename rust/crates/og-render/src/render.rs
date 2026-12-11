@@ -182,12 +182,7 @@ fn empty_index(root: &Value) -> Value {
     m.insert("sample".to_owned(), field("sample"));
     m.insert("generated_utc".to_owned(), field("generated_utc"));
     m.insert("terms".to_owned(), Value::Object(indexmap::IndexMap::new()));
-    if og_summary::secondary_findings::filtered(root) {
-        m.insert(
-            og_summary::secondary_findings::FIELD.into(),
-            Value::Bool(false),
-        );
-    }
+    og_summary::secondary_findings::mark_filtered_sidecar(&mut m, root);
     Value::Object(m)
 }
 
@@ -263,11 +258,11 @@ fn render(
         }
         Err(why) => return fail(err, why),
     };
-    let s = match Summary::parse(&body) {
+    let mut s = match Summary::parse(&body) {
         Ok(s) => s,
         Err(why) => return fail(err, format!("{path}: {why}")),
     };
-    if let Err(why) = check_visibility(&path, a.sample_dir.as_deref(), s.root()) {
+    if let Err(why) = apply_visibility(&path, a.sample_dir.as_deref(), s.root_mut()) {
         return fail(err, why);
     }
     let mut failed: Vec<Failed> = Vec::new();
@@ -378,24 +373,32 @@ fn render(
 
 /// A saved summary associated with a sample must agree with its opt-out
 /// before a report or one of its sidecars can be generated from it.
-pub(crate) fn check_visibility(
+pub(crate) fn apply_visibility(
     path: &str,
     sample_dir: Option<&str>,
-    data: &Value,
+    data: &mut Value,
 ) -> Result<(), String> {
     use og_summary::secondary_findings::{enabled, filtered};
     use std::path::Path;
 
+    let mut hide_secondary = false;
     for dir in [sample_dir.map(Path::new), Path::new(path).parent()]
         .into_iter()
         .flatten()
     {
         if !enabled(dir)
             .map_err(|e| format!("cannot read the secondary-findings preference: {e}"))?
-            && !filtered(data)
         {
-            return Err("secondary findings are off. Generate a filtered summary first.".into());
+            if !filtered(data) {
+                return Err(
+                    "secondary findings are off. Generate a filtered summary first.".into(),
+                );
+            }
+            hide_secondary = true;
         }
+    }
+    if hide_secondary {
+        og_summary::collect::group_c::prune_saved_annotsv(data);
     }
     Ok(())
 }

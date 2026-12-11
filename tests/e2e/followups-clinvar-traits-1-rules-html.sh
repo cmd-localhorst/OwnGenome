@@ -38,7 +38,7 @@ check "control: APOL1 G1 named as minus-strand bases" has '^FAIL: rs73885319: th
 S="${SAMPLE}R"
 rm -rf "${G:?}/${S}"
 mkdir -p "${G}/${S}/vcf"
-for f in vcf.gz vcf.gz.tbi g.vcf.gz g.vcf.gz.tbi; do
+for f in vcf.gz vcf.gz.tbi g.vcf.gz g.vcf.gz.tbi g.vcf.gz.pair.tsv; do
   cp "${G}/${SAMPLE}/vcf/${SAMPLE}.${f}" "${G}/${S}/vcf/${S}.${f}"
 done
 run_step 42-traits.sh "$S"

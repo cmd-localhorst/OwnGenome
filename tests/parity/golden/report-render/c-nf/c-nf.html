@@ -109,6 +109,13 @@
   .sec, .card { min-width: 0; }
   .tscroll { overflow-x: auto; max-width: 100%; }
   .tscroll:focus-visible { outline: 2px solid var(--accent); }
+  @media screen and (max-width: 900px) {
+    /* Keep words and numbers whole when sizing columns; a token longer
+       than about 24rem still wraps. A wider screen keeps the desktop
+       tables, which fit their card. */
+    .tscroll th, .tscroll td { max-width: 24rem; overflow-wrap: break-word; }
+  }
+  @media screen and (max-width: 700px) { .layout { padding: 12px; } .card { padding: 16px; } }
   .toc-fold > summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 8px 0; }
   @media (max-width: 900px) { .toc-fold .toc-title { display: none; } }
   @media (min-width: 901px) { .toc-fold { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; } }
@@ -301,7 +308,7 @@
   <div class="card full-width">
     <h2>Mobile Element Insertions</h2>
     <p class="sec-meta">Step 50 &middot; <span class="badge badge-state">Complete</span> &middot; file date 2021-03-04 05:06 UTC &middot; <a class="anchor" href="#mei">link to this section</a></p>
-    <p class="caveat">Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. Most are common and harmless; the catalog rows are insertions known to cause disease. Not assessed: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA&#x27;s edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/&lt;sample&gt;_mei.tsv.</p>
+    <p class="caveat">Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. The catalog names known disease alleles. A nearby call records an insertion in that window. Identifying the catalog allele requires matching the breakpoint and inserted sequence. Not assessed: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA&#x27;s edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/&lt;sample&gt;_mei.tsv.</p>
     <div class="stat"><span class="label">Insertions called</span><span class="value">0 (none)</span></div>
     <div class="tscroll" role="region" aria-label="Mobile Element Insertions" tabindex="0"><table><tr><th>Gene</th><th>Element</th><th>Condition</th><th>Inheritance</th><th>Status</th><th>Depth</th><th>Call</th></tr><tr><td>FKTN</td><td>SVA</td><td>F</td><td>AR</td><td>callable</td><td>30</td><td>seen</td></tr></table></div>
   </div>
@@ -312,14 +319,14 @@
     <p class="sec-meta">Step 09 &middot; <span class="badge badge-state">Complete</span> &middot; file date 2021-03-04 05:06 UTC &middot; <a class="anchor" href="#expansions">link to this section</a></p>
     <p class="caveat">Repeat-expansion calls from short reads can be wrong at some loci, and a long expansion cannot be sized. Disease thresholds: docs/results/structural-and-repeats.md.</p>
     <div class="stat"><span class="label">Status</span><span class="value"><span class="badge badge-green">Complete</span></span></div>
-    <div class="stat"><span class="label">Outside the normal range (Stranger)</span><span class="value"><span class="badge badge-yellow">older than ExpansionHunter&#x27;s result: rerun step 9b</span></span></div>
+    <div class="stat"><span class="label">Stranger grades</span><span class="value"><span class="badge badge-yellow">older than ExpansionHunter&#x27;s result: rerun step 9b</span></span></div>
     <div class="stat"><span class="label">CFTR intron 9 (legacy IVS8) TG and poly-T tract</span><span class="value"><span class="badge badge-yellow">TG12-5T/TG12-5T</span></span></div>
     <p class="note">5T: 2 copys with the 5T poly-T tract, TG12 on the 5T copies. 5T lowers the splicing of exon 10 and is a variable-penetrance allele: with TG12 or TG13 on the same copy it more often causes CBAVD or another CFTR-related disorder when the other copy carries a CF-causing variant. R117H was not read (no step 42 traits row for rs78655421 was called), so whether it sits on the 5T copy is not known. (Deignan et al. 2020, PMID 32404922)</p>
     <div class="stat"><span class="label">UGT1A1 promoter TA repeat</span><span class="value"><span class="badge badge-gray">*28/TA9</span></span></div>
     <p class="note">*28/TA9 (TA7/TA9, 8/10 TA units as ExpansionHunter counts them): a TA length outside TA5 to TA8 is not a named allele here, so its function is not read and it is not compared with PharmCAT (step 7). (Gammal et al. 2016, PMID 26417955)</p>
     <div class="stat"><span class="label">SLC6A4 5-HTTLPR promoter length polymorphism</span><span class="value"><span class="badge badge-gray">not tested</span></span></div>
     <p class="note">not tested by any step. CPIC&#x27;s 2023 SSRI guideline (Bousman et al. 2023, PMID 37032427) found that the data on SLC6A4 do not support its use in antidepressant prescribing, so a result would carry no recommendation. (Bousman et al. 2023, PMID 37032427)</p>
-    <div class="tscroll" role="region" aria-label="Repeat Expansions" tabindex="0"><table><tr><th>Locus</th><th>Repeat Count</th><th>Stranger</th><th>Notes</th></tr><tr><td>HTT</td><td>not in output</td><td></td><td></td></tr><tr><td>FMR1</td><td>not in output</td><td></td><td></td></tr><tr><td>C9ORF72</td><td>not in output</td><td></td><td></td></tr><tr><td>ATXN1</td><td>not in output</td><td></td><td></td></tr><tr><td>DMPK</td><td>not in output</td><td></td><td></td></tr><tr><td>CFTR_T</td><td>5/5</td><td></td><td></td></tr><tr><td>CFTR_TG</td><td>12/12</td><td></td><td></td></tr><tr><td>UGT1A1</td><td>8/10</td><td></td><td></td></tr></table></div>
+    <div class="tscroll" role="region" aria-label="Repeat Expansions" tabindex="0"><table><tr><th>Locus</th><th>Repeat Count</th><th>Interpretation</th><th>Notes</th></tr><tr><td>HTT</td><td>not in output</td><td></td><td></td></tr><tr><td>FMR1</td><td>not in output</td><td></td><td></td></tr><tr><td>C9ORF72</td><td>not in output</td><td></td><td></td></tr><tr><td>ATXN1</td><td>not in output</td><td></td><td></td></tr><tr><td>DMPK</td><td>not in output</td><td></td><td></td></tr><tr><td>CFTR_T</td><td>5/5</td><td></td><td></td></tr><tr><td>CFTR_TG</td><td>12/12</td><td></td><td></td></tr><tr><td>UGT1A1</td><td>8/10</td><td></td><td></td></tr></table></div>
   </div>
   </section>
   <section class="sec" id="vntyper">
@@ -344,9 +351,10 @@
     <div class="stat"><span class="label">chrM variants (PASS)</span><span class="value">1</span></div>
     <div class="stat"><span class="label">Heteroplasmic (AF 0.05 to 0.95, outside the D-loop poly-C tracts)</span><span class="value">1</span></div>
     <div class="stat"><span class="label">Length heteroplasmy in the D-loop poly-C tracts</span><span class="value">0</span></div>
+    <p class="note">Haplocheck has not checked these chrM calls (no mito/&lt;id&gt;_haplocheck.txt; run step 12 after step 20). The origin of disease-associated variants is unresolved.</p>
     <p class="note">ClinVar and gnomAD: not annotated (mito/S_chrM_annotated.tsv is older than the chrM calls: rerun step 20)</p>
-    <div class="stat"><span class="label">Confirmed disease variants</span><span class="value"><span class="badge badge-yellow">1</span></span></div>
-    <p class="note">m.3243A&gt;G (MT-TL1)  AF 0.40  filter PASS  MELAS (mitochondrial encephalomyopathy, lactic acidosis and stroke-like episodes); maternally inherited diabetes and deafness; ClinVar 9589; PMID 2102678. Usually heteroplasmic; the level differs between tissues and is often lower in blood than in muscle or urine.</p>
+    <div class="stat"><span class="label">Confirmed disease variants</span><span class="value"><span class="badge badge-gray">0</span></span></div>
+    <p class="note">m.3243A&gt;G (MT-TL1)  AF 0.40  filter PASS  MELAS (mitochondrial encephalomyopathy, lactic acidosis and stroke-like episodes); maternally inherited diabetes and deafness; ClinVar 9589; PMID 2102678. Usually heteroplasmic; the level differs between tissues and is often lower in blood than in muscle or urine. Call origin unresolved (possible contamination).</p>
     <p class="note">Large deletions: not looked for (no deletion table (mito/&lt;id&gt;_chrM_deletions.tsv): step 20 ran before it looked for large deletions, eKLIPse wrote no table (see the step&#x27;s log), or the Nextflow MITO_DELETIONS task failed (see the Nextflow log))</p>
     <p class="note">mtDNA copy number: not counted (no copy-number table (mito/&lt;id&gt;_mtdna_copies.tsv): step 20 ran before it counted mtDNA copies, or the Nextflow MITO_DELETIONS task failed (see the Nextflow log))</p>
   </div>
@@ -362,7 +370,7 @@
     <p>  LPA KIV-2 4925G&gt;A: not assessed, step 46 wrote no S_lpa_kiv2_4925.tsv (a run from before this reader, or the check did not run).</p>
     <p>  A null allele lowers the Lp(a) made from the copies it sits on; the Lp(a) blood test is the measure.</p>
     <p>rs10455872: . (not read)</p>
-    <p>Not determined: neither the KIV-2 count nor the two risk variants could be read. Measure Lp(a) in blood.</p>
+    <p>A blood test measures your Lp(a) level.</p>
     <p>.</p>
   </div>
   </section>
@@ -469,9 +477,9 @@
     <div class="stat"><span class="label">HLA-DQB1</span><span class="value">DQB1*02:01 (quality 40)</span></div>
     <div class="stat"><span class="label">HLA-DRB1</span><span class="value">DRB1*04:01 (quality 40) / DRB1*07:01 (quality 40)</span></div>
     <p class="note">Coeliac DQ: not determined (HLA-DQA1 low confidence)</p>
-    <p class="note">DQB1*02 copies: 2</p>
+    <p class="note">DQB1*02 copies: not determined</p>
     <p class="note">DRB1*04:01 present: rheumatoid arthritis, shared epitope allele (Gregersen 1987, Arthritis Rheum)</p>
-    <p class="note">DQB1*06:02 absent: narcolepsy with cataplexy (Mignot 2001, Am J Hum Genet)</p>
+    <p class="note">DQB1*06:02 uncertain: narcolepsy with cataplexy (Mignot 2001, Am J Hum Genet)</p>
     <p class="note">DRB1*15:01 absent: multiple sclerosis (Barcellos 2003, Am J Hum Genet)</p>
     <p class="note">DRB1*01:01 absent: rheumatoid arthritis, shared epitope allele (Gregersen 1987, Arthritis Rheum)</p>
     <p class="note">DRB1*04:04 absent: rheumatoid arthritis, shared epitope allele (Gregersen 1987, Arthritis Rheum)</p>

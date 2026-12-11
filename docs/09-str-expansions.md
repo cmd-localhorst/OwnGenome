@@ -32,9 +32,9 @@ The step copies the catalog that ran to `expansion_hunter/<sample>_eh_catalog.js
 What the converter writes for each locus:
 
 - **The name** is the gene in capitals (`HTT`, `FMR1`, `C9ORF72`, `RFC1`), the names the bundled catalog uses. Where one gene has two loci the name is STRchive's id (`EIEE1_ARX`, `PRTS_ARX`, `HFG_HOXA13-I` to `-III`). At a locus of several repeats (HTT's CAG and CCG, RFC1's AAAAG and AAGGG) the pathogenic repeat carries the locus name and the others `<name>_<motif>`.
-- **Stranger's thresholds** (`NormalMax`, `PathologicMin`) come from STRchive's `benign_max` and `pathogenic_min`. Where STRchive gives no benign maximum (the FAME loci, SCA31, XDP and the GOLGA8A locus of aFTLD-U), `NormalMax` is the reference allele's unit count, so a longer allele is never called normal.
-- **Seven loci get no thresholds**, so step 9b gives them no status, and the step log lists them as "Not graded": MUC1, CEL, TYMS and PLIN4, whose reference repeat is longer than 300 bases, so no short read spans it; VWA1 and POLG, where STRchive gives no pathogenic size; and MIR7-2, where disease comes from a contraction. ExpansionHunter still writes a record for each.
-- **The motifs** of the eleven loci where the motif decides, not the size: RFC1, the FAME loci (SAMD12, STARD7, YEATS2, MARCHF6, RAPGEF2, TNRC6A, RAI1), SCA31 (BEAN1), SCA37 (DAB1) and aFTLD-U (GOLGA8A). Step 9b counts them in the reads ([step 9b](09b-stranger.md)).
+- **Stranger's thresholds** (`NormalMax`, `PathologicMin`) come from STRchive's `benign_max` and `pathogenic_min`. For graded loci where STRchive gives no benign maximum, such as the FAME loci and SCA31, `NormalMax` is the reference allele's unit count.
+- **Twelve loci get no thresholds.** Step 9b leaves MUC1, CEL, TYMS and PLIN4 ungraded because their reference repeats are longer than 300 bases. STRchive gives no pathogenic size for VWA1 and POLG, and the disease association at MIR7-2 involves a contraction. DMD, DIP2B, NIPA1 and GOLGA8A are ungraded because STRchive classifies their repeat association as refuted, disputed or a risk association. The TAF1 reference repeat is outside the disease-associated SVA insertion. ExpansionHunter still writes these records. [STRchive evidence curation](https://strchive.org/loci/), [TAF1 SVA study](https://pmc.ncbi.nlm.nih.gov/articles/PMC5754783/).
+- **Motif definitions** for RFC1, the FAME loci (SAMD12, STARD7, YEATS2, MARCHF6, RAPGEF2, TNRC6A, RAI1), SCA31 (BEAN1) and SCA37 (DAB1) help interpret a repeat-size flag. Step 9b counts their motifs in the reads when Stranger flags the locus. The catalog retains the GOLGA8A motif definition for research, with no threshold to trigger this count ([step 9b](09b-stranger.md)).
 
 ## Repeats STRchive Leaves Out (opt-in)
 
@@ -73,7 +73,7 @@ The thresholds step 9b grades with on the STRchive v2.28.0 catalog, in repeat un
 | SCA1 | ATXN1 | CAG | ≤35 | 36-38 | ≥39 |
 | SCA2 | ATXN2 | CAG | ≤28 | 29-34 | ≥35 |
 
-Stranger's pre-mutation band is everything between the two thresholds; it is wider than a clinical intermediate range at some loci. At FMR1 it covers both the gray zone and the premutation below. At HTT, Stranger's full mutation starts at 36, but 36 to 39 is the reduced-penetrance range of GeneReviews: such a count can cause Huntington disease, but not in everyone who carries it. `og summary collect` marks a sized HTT count of 36 to 39 as reduced penetrance in `summary.json`, from `assets/str_penetrance_ranges.tsv`. Step 24 (`run-all.sh`) does this; the Nextflow report does not stage that table yet, so a Nextflow run has no such mark ([how to read it](results/structural-and-repeats.md#how-to-read-expansionhunter-output)). `setup.sh` also writes `reference/strchive-<version>/str_ranges.tsv`, one row per locus with these two thresholds and STRchive's own intermediate range.
+Stranger's pre-mutation band is everything between the two thresholds; it is wider than a clinical intermediate range at some loci. At FMR1 it covers both the gray zone and the premutation below. At HTT, Stranger's full mutation starts at 36, but 36 to 39 is the reduced-penetrance range of GeneReviews: such a count can cause Huntington disease, but not in everyone who carries it. `og summary collect` marks a sized HTT count of 36 to 39 as reduced penetrance in `summary.json`, from `assets/str_penetrance_ranges.tsv`. Both step 24 and the Nextflow report read the same table ([how to read it](results/structural-and-repeats.md#how-to-read-expansionhunter-output)). `setup.sh` also writes `reference/strchive-<version>/str_ranges.tsv`, one row per locus with these two thresholds and STRchive's own intermediate range.
 
 ## FMR1 Clinical Zones
 
@@ -81,10 +81,10 @@ FMR1 (Fragile X) has four distinct clinical zones — the intermediate zone (45-
 
 | Zone | Repeats | Clinical Significance |
 |---|---|---|
-| Normal | <45 | No risk |
+| Normal | <45 | In the normal CGG repeat size range. |
 | Intermediate (gray zone) | 45-54 | Not affected, but repeats may expand in offspring. Genetic counseling recommended for carriers. |
 | Premutation | 55-200 | Risk of FXTAS (tremor/ataxia, males >50), FXPOI (premature ovarian insufficiency). Offspring at risk of full expansion. |
-| Full mutation | >200 | Fragile X syndrome (intellectual disability, behavioral features). Penetrance varies by sex and methylation. |
+| Full-mutation size range | >200 | Clinical testing can confirm the size and assess methylation, interruption patterns and mosaicism. |
 
 ## Command
 
@@ -99,6 +99,6 @@ The second argument (`male`/`female`) is **required** — it affects X-linked lo
 - Uses ExpansionHunter **v5.0.0** (`EXPANSIONHUNTER_IMAGE`)
 - v5 CLI: `--reads`, `--reference`, `--variant-catalog` (JSON file), `--output-prefix` (auto-generates .vcf, .json)
 - **Why STRchive, not a larger catalog.** STRchive lists the loci with a published disease link, each with the sources of its thresholds. Larger catalogs (tens of thousands of loci) are for research, have no thresholds, and would make step 9b's grades meaningless. Illumina has published no newer catalog than the bundled one (2021).
-- **What the STRchive catalog cannot do.** It does not make long repeats readable: the seven loci above stay ungraded, and an expansion longer than a read is still sized only roughly. The motif count of step 9b reads the motif, never the size.
+- **What the STRchive catalog cannot do.** Twelve loci above remain ungraded. For a repeat longer than a read, the report may use a lower bound to identify a size range that warrants clinical confirmation. The motif count of step 9b reads the motif, never the size.
 - Short-read WGS can reliably detect expansions up to ~150 repeats; very large expansions (>1000) are less accurate
 - **How well each allele was sized.** The VCF's `SO` field says which reads support each allele: `SPANNING` (reads cross the whole repeat, so it is sized), `FLANKING` (reads reach into the repeat from one side only, so the size is not determined) or `INREPEAT` (reads made only of repeat, so the allele is longer than a read). `ADSP`, `ADFL` and `ADIR` count the spanning, flanking and in-repeat reads, and `REPCI` gives the interval. An allele with no spanning and no flanking read but at least one in-repeat read rests on in-repeat reads only, so it is longer than a read and is read as `INREPEAT`, whatever its `SO` says. The report uses them: a `FLANKING` or `INREPEAT` allele, one with fewer than 2 spanning reads, or one whose interval reaches the pathogenic minimum is listed as not sized and never as normal ([how the report reads them](interpreting-results.md#str-expansions-step-9))

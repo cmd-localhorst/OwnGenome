@@ -56,7 +56,9 @@ check_eq "score sites (5 hom-ref, 1 hom-ref with another effect allele, 3 truth 
 # Three chrX rows outside the PARs: the middle of reference blocks (0/0) of
 # 50 bp or more in the gVCF, more than 100 bp from any call with an ALT.
 XR=chrX:73700001-74000000
-bcf query -r "$XR" -f '%POS\t%INFO/END\t[%GT]\n' "${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz" > "${CASE_TMP}/x_blocks.tsv"
+# The production scorer uses reference blocks only with GQ >= 20 and MIN_DP >= 10.
+bcf query -r "$XR" -i '(FILTER="PASS" || FILTER=".") && FMT/GQ>=20 && FMT/MIN_DP>=10' -f '%POS\t%INFO/END\t[%GT]\n' \
+  "${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz" > "${CASE_TMP}/x_blocks.tsv"
 bcf query -r "$XR" -i 'GT="alt"' -f '%POS\n' "${SAMPLE}/vcf/${SAMPLE}.vcf.gz" > "${CASE_TMP}/x_vars.tsv"
 X_SITES="${CASE_TMP}/x_sites.tsv"
 "${REPO}/bin/og" dev fixture x-ref-sites "${CASE_TMP}/x_blocks.tsv" "${CASE_TMP}/x_vars.tsv" \

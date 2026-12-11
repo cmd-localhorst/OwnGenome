@@ -11,7 +11,8 @@
 //! [`MIN_SHARE`] of them agree; otherwise unknown, with the reason.
 //!
 //! Reads that count: mapped, primary, not duplicates, not QC-failed, mapping
-//! quality at least 20 ([`Filter::PHASE`]). The two mates of a pair are one
+//! quality of at least 20 ([`Filter::PHASE`]) and base quality of at least
+//! 20 for each base supporting the allele. The two mates of a pair are one
 //! fragment; mates that disagree at a position are left out there. Each
 //! variant's reads are fetched once.
 
@@ -26,12 +27,16 @@ use rustc_hash::FxHashMap;
 
 use crate::Bam;
 use crate::args::Args;
-use crate::reads::{Filter, Seen, Site, allele_at, complex_allele};
+use crate::reads::{Filter, Seen, Site, allele_at_with_quality, complex_allele};
 
 /// The fewest fragments a verdict rests on.
 pub const MIN_READS: u64 = 2;
 /// The share of fragments that must agree.
 pub const MIN_SHARE: f64 = 0.8;
+/// The lowest Phred quality for each base supporting a phase allele.
+const MIN_BASEQ: u8 = 20;
+/// Provenance of phase assessed with the current read filters.
+pub const PROVENANCE_COLUMN: &str = "PGP_READ_PHASE_V2";
 /// The columns of the pairs table.
 pub const COLUMNS: [&str; 13] = [
     "GENE",
@@ -143,7 +148,7 @@ pub fn site_alleles<R: crate::reads::ReadView>(
         if !Filter::PHASE.keeps(&r) {
             continue;
         }
-        let Some(a) = allele_at(&r, site) else {
+        let Some(a) = allele_at_with_quality(&r, site, MIN_BASEQ) else {
             continue;
         };
         let key = (
@@ -409,12 +414,14 @@ pub fn add_phase_column(src: &str, dst: &str, rows: &[Row]) -> Result<(), String
     out.commit().map_err(fail)
 }
 
-fn write_rows(path: &str, rows: &[Row]) -> Result<(), String> {
+fn write_rows(path: &str, rows: &[Row], sample: Option<&str>) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("cannot write {path}: {e}");
     let mut f = AtomicFile::create(path).map_err(fail)?;
-    writeln!(f, "{}", COLUMNS.join("\t")).map_err(fail)?;
+    let suffix = |field| sample.map_or(String::new(), |_| format!("\t{field}"));
+    writeln!(f, "{}{}", COLUMNS.join("\t"), suffix(PROVENANCE_COLUMN)).map_err(fail)?;
+    let sample = suffix(sample.unwrap_or_default());
     for r in rows {
-        writeln!(f, "{}", r.cells().join("\t")).map_err(fail)?;
+        writeln!(f, "{}{sample}", r.cells().join("\t")).map_err(fail)?;
     }
     f.commit().map_err(fail)
 }
@@ -436,6 +443,9 @@ pub fn cli(argv: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             "--skip",
             "--variants",
             "--variants-out",
+            // The pipeline requests this from the executable so an older
+            // binary cannot emit a table labelled with current provenance.
+            "--evidence-sample",
         ],
         &[],
     ) {
@@ -475,7 +485,7 @@ pub fn cli(argv: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         if let Some((src, dst)) = variants {
             add_phase_column(src, dst, &rows)?;
         }
-        write_rows(path, &rows)?;
+        write_rows(path, &rows, given("--evidence-sample"))?;
         Ok(rows)
     };
     let rows = match run() {
@@ -557,12 +567,59 @@ mod tests {
         s.flags |= flag::SUPPLEMENTARY;
         let mut q = mate("q", true, b"AGA");
         q.mapq = 19;
+        let mut missing_mapq = mate("missing-mapq", true, b"AGA");
+        missing_mapq.mapq = 255;
         let mut ok = mate("ok", true, b"AGA");
         ok.mapq = 20;
         assert_eq!(
-            alleles(vec![d, s, q, ok], true),
+            alleles(vec![d, s, q, missing_mapq, ok], true),
             vec![("ok".to_owned(), Seen::Alt)]
         );
+    }
+
+    #[test]
+    fn low_or_missing_base_quality_cannot_turn_cis_into_trans() {
+        let left = Site::new(99, "A", "T");
+        let right = Site::new(100, "C", "G");
+        let counts = |reads: &[SamRead]| {
+            let at = |site| site_alleles(reads.iter().cloned().map(Ok), site, true).unwrap();
+            phase_counts(&at(&left), &at(&right))
+        };
+        let mut apparent_trans = read("base-error", 99, "2M", b"TC");
+        apparent_trans.qual = vec![40, 2];
+        let mut missing = read("no-qualities", 99, "2M", b"TC");
+        missing.qual.clear();
+        let cis = [
+            read("both-alt", 99, "2M", b"TG"),
+            read("both-ref", 99, "2M", b"AC"),
+        ];
+        assert_eq!(counts(&[apparent_trans.clone(), missing.clone()]), (0, 0));
+        assert_eq!(
+            counts(&[apparent_trans, missing, cis[0].clone(), cis[1].clone()]),
+            (2, 0)
+        );
+        assert_eq!(verdict(2, 0).0, "cis");
+        let trans = [
+            read("left-alt", 99, "2M", b"TC"),
+            read("right-alt", 99, "2M", b"AG"),
+        ];
+        assert_eq!(counts(&trans), (0, 2));
+        assert_eq!(verdict(0, 2).0, "trans");
+    }
+
+    #[test]
+    fn a_reference_skip_is_not_a_deletion_and_a_weak_insertion_is_not_reference() {
+        let at = |site, read| site_alleles([Ok(read)], site, true).unwrap();
+        let deletion = Site::new(99, "AC", "A");
+        assert!(at(&deletion, read("skip", 99, "1M1N1M", b"AT")).is_empty());
+        assert_eq!(
+            at(&deletion, read("deletion", 99, "1M1D1M", b"AT")).len(),
+            1
+        );
+        let insertion = Site::new(99, "A", "AC");
+        let mut weak = read("insertion", 99, "1M1I1M", b"ACT");
+        weak.qual[1] = 2;
+        assert!(at(&insertion, weak).is_empty());
     }
 
     #[test]

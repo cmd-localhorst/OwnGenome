@@ -9,8 +9,8 @@
 
 use pycompat::mtime::{fnmatch, py_cmp};
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 /// How deep the walk goes below the sample folder. The deepest file a
 /// section reads today is three folders down.
@@ -24,14 +24,15 @@ pub const MAX_DEPTH: usize = 6;
 pub const SKIP_TOP: &str = "nextflow";
 
 /// Every regular file of a sample folder, by its path relative to the
-/// folder (`/` between parts). Symlinks are followed, so the links the
-/// HTML_REPORT task stages count as the files they point to; the depth cap
-/// ends a symlink loop.
+/// folder (`/` between parts). The default walk follows staged links for
+/// HTML_REPORT. The contained walk follows links within the sample folder.
+/// The depth cap ends a symlink loop.
 #[derive(Debug, Default)]
 pub struct FolderIndex {
     files: HashSet<String>,
     /// The same paths, sorted as Python sorts them, for wildcard patterns.
     sorted: Vec<String>,
+    canonical_root: Option<PathBuf>,
 }
 
 impl FolderIndex {
@@ -41,7 +42,20 @@ impl FolderIndex {
     /// A name that is not UTF-8 is left out: no pattern of a section can
     /// name it.
     pub fn walk(root: &Path) -> FolderIndex {
-        let mut files = HashSet::new();
+        Self::walk_with(root, None)
+    }
+
+    /// Walk a sample folder, leaving out entries whose resolved paths
+    /// fall outside it or cannot be resolved.
+    pub fn walk_within(root: &Path) -> std::io::Result<FolderIndex> {
+        Ok(Self::walk_with(root, Some(root.canonicalize()?)))
+    }
+
+    fn walk_with(root: &Path, canonical_root: Option<PathBuf>) -> FolderIndex {
+        let mut index = FolderIndex {
+            canonical_root,
+            ..Default::default()
+        };
         let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
         while let Some((dir, rel, depth)) = stack.pop() {
             let Ok(entries) = fs::read_dir(&dir) else {
@@ -52,6 +66,9 @@ impl FolderIndex {
                     continue;
                 };
                 let path = e.path();
+                if !index.allows(&path) {
+                    continue;
+                }
                 let Ok(meta) = fs::metadata(&path) else {
                     continue; // a broken symlink: no file, as os.path.isfile says
                 };
@@ -61,16 +78,35 @@ impl FolderIndex {
                     format!("{rel}/{name}")
                 };
                 if meta.is_file() {
-                    files.insert(rel);
+                    index.files.insert(rel);
                 } else if meta.is_dir() && depth + 1 < MAX_DEPTH && !(depth == 0 && rel == SKIP_TOP)
                 {
                     stack.push((path, rel, depth + 1));
                 }
             }
         }
-        let mut sorted: Vec<String> = files.iter().cloned().collect();
-        sorted.sort_by(|a, b| py_cmp(a, b));
-        FolderIndex { files, sorted }
+        index.sorted = index.files.iter().cloned().collect();
+        index.sorted.sort_by(|a, b| py_cmp(a, b));
+        index
+    }
+
+    /// Apply the same policy to companion files opened by name.
+    pub(super) fn allows(&self, path: impl AsRef<Path>) -> bool {
+        self.canonical_root
+            .as_deref()
+            .is_none_or(|root| within(root, path.as_ref()))
+    }
+
+    /// Refused run metadata must be distinguishable from absent metadata.
+    pub(super) fn allows_metadata(&self, path: &Path) -> io::Result<bool> {
+        match self.canonical_root.as_deref() {
+            Some(root) => metadata_within(root, path),
+            None => Ok(true),
+        }
+    }
+
+    pub(super) fn is_file(&self, path: impl AsRef<Path>) -> bool {
+        self.allows(&path) && path.as_ref().is_file()
     }
 
     /// `first_existing(base, patterns)`: the first file the patterns name,
@@ -117,6 +153,36 @@ impl FolderIndex {
             .map(String::as_str)
             .collect()
     }
+}
+
+fn within(canonical_root: &Path, path: &Path) -> bool {
+    path.canonicalize()
+        .is_ok_and(|real| real.starts_with(canonical_root))
+}
+
+pub(super) fn metadata_within(canonical_root: &Path, path: &Path) -> io::Result<bool> {
+    match path.canonicalize() {
+        Ok(real) if real.starts_with(canonical_root) => Ok(true),
+        Ok(_) => Err(refused_metadata(path)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => missing_or_refused(path),
+        Err(e) => Err(e),
+    }
+}
+
+/// A missing directory or file is normal. A dangling link is present.
+pub(super) fn missing_or_refused(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Err(refused_metadata(path)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn refused_metadata(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{}: refused sample metadata path", path.display()),
+    )
 }
 
 /// The contigs of the sample VCF's records, each once, in the order first
@@ -262,6 +328,45 @@ mod tests {
         );
         assert_eq!(ix.first(&pats(&["vcf/S.vcf.gz"])), Some("vcf/S.vcf.gz"));
         assert_eq!(ix.first(&pats(&["vcf/T.vcf.gz"])), None);
+    }
+
+    #[test]
+    fn contained_walk_keeps_only_paths_resolved_within_the_root() {
+        use std::os::unix::fs::symlink;
+
+        let d = Dir::new("scan-contained");
+        d.put("sample/plain.txt", "fixture");
+        d.put("sample/storage/item.txt", "fixture");
+        d.put("sample-other/folder/item.txt", "fixture");
+        symlink("sample", d.path("root-alias")).unwrap();
+        symlink("storage", d.path("sample/linked-dir")).unwrap();
+        symlink("storage/item.txt", d.path("sample/linked-file.txt")).unwrap();
+        symlink("../sample-other/folder", d.path("sample/staged-dir")).unwrap();
+        symlink(
+            "../sample-other/folder/item.txt",
+            d.path("sample/staged-file.txt"),
+        )
+        .unwrap();
+        symlink("missing", d.path("sample/broken.txt")).unwrap();
+
+        let root = d.path("root-alias");
+        let live = FolderIndex::walk_within(Path::new(&root)).unwrap();
+        let offline = FolderIndex::walk(Path::new(&root));
+        for path in ["plain.txt", "linked-dir/item.txt", "linked-file.txt"] {
+            assert_eq!(live.first(&pats(&[path])), Some(path));
+        }
+        for path in ["staged-dir/item.txt", "staged-file.txt"] {
+            assert_eq!(live.first(&pats(&[path])), None);
+            assert_eq!(offline.first(&pats(&[path])), Some(path));
+            assert!(!live.is_file(d.path(&format!("root-alias/{path}"))));
+        }
+        assert_eq!(live.first(&pats(&["broken.txt"])), None);
+        assert_eq!(offline.first(&pats(&["broken.txt"])), None);
+        assert_eq!(
+            live.first(&pats(&["staged-file.txt", "plain.txt"])),
+            Some("plain.txt")
+        );
+        assert!(FolderIndex::walk_within(Path::new(&d.path("missing"))).is_err());
     }
 
     #[test]

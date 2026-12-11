@@ -15,6 +15,8 @@
 //! - [`conflicting`]: the conflicting records some labs call pathogenic
 //!   (`og clinvar conflicting-subset`, `og clinvar conflicting-hits`).
 
+use og_vcf::Gt;
+
 pub mod cli;
 pub mod conflicting;
 pub mod hap;
@@ -66,25 +68,30 @@ impl ReviewStatus {
     }
 }
 
+/// Alternate-copy count for a complete diploid biallelic genotype.
+/// The separator describes phase and does not change the dosage.
+pub fn biallelic_diploid_alt_copies(gt: &[u8]) -> Option<u8> {
+    Gt::parse(gt)?.biallelic_diploid_alt_copies()
+}
+
 /// A hit's GT in words: `het`, `hom`, `one copy, other copy not called ref
 /// (GT)` for one alt allele beside a missing one (the half of a split
 /// multiallelic call, never het, which would say the other copy is the
 /// reference), or the GT as written.
 pub fn zygosity(gt: &[u8]) -> Vec<u8> {
-    match gt {
-        b"0/1" | b"1/0" | b"0|1" | b"1|0" => b"het".to_vec(),
-        b"1/1" | b"1|1" => b"hom".to_vec(),
+    match biallelic_diploid_alt_copies(gt) {
+        Some(1) => b"het".to_vec(),
+        Some(2) => b"hom".to_vec(),
         _ if half_call(gt) => [b"one copy, other copy not called ref (", gt, b")"].concat(),
         _ => gt.to_vec(),
     }
 }
 
-/// One alt allele (1 to 9) and one missing allele: `1/.`, `./1`, `1|.`.
+/// One alternate allele and one missing allele: `1/.`, `./1`, `1|.`.
 pub fn half_call(gt: &[u8]) -> bool {
-    let alt = |c: u8| (b'1'..=b'9').contains(&c);
-    let sep = |c: u8| c == b'/' || c == b'|';
-    matches!(gt, &[a, s, b'.'] if alt(a) && sep(s))
-        || matches!(gt, &[b'.', s, b] if alt(b) && sep(s))
+    Gt::parse(gt).is_some_and(
+        |g| matches!(g.alleles.as_slice(), [Some(a), None] | [None, Some(a)] if *a > 0),
+    )
 }
 
 /// The note on a hit from step 06's combined-allele tags: a combined
@@ -135,6 +142,33 @@ fn variants(v: &[u8], sep: &[u8]) -> Vec<u8> {
         out.extend([g(1), b":", g(2), b" ", g(3), b">", g(4)].concat());
     }
     out
+}
+
+/// Source set by OwnGenome's chip-to-VCF converter, including older
+/// files that retained only bcftools' converter command line.
+pub fn array_source(header: &str) -> bool {
+    matches!(
+        header,
+        "##source=OwnGenome-chip-to-vcf" | "##PGP_SOURCE=genotyping_array"
+    ) || (header.starts_with("##bcftools_convertCommand=convert --tsv2vcf ")
+        && header.contains("/raw/")
+        && header.contains("_tsv2vcf.tsv"))
+}
+
+pub const ARRAY_REVIEW: &str = "Genotyping array call. Confirm with clinical testing";
+pub const MISSING_READ_QUALITY: &str =
+    "No genotype quality or read depth. Confirm with clinical testing";
+
+/// A reason to keep a genotype available for review without counting it
+/// as a read-supported clinical finding.
+pub fn unverified_call(array: bool, has_gq: bool, has_dp: bool) -> Option<&'static str> {
+    if array {
+        Some(ARRAY_REVIEW)
+    } else if !has_gq && !has_dp {
+        Some(MISSING_READ_QUALITY)
+    } else {
+        None
+    }
 }
 
 /// Step 06's call floor: a call with a GQ or DP below it is low confidence.

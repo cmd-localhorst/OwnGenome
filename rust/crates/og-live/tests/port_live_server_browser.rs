@@ -226,3 +226,72 @@ fn the_report_reads_a_state_without_a_step_list_and_an_older_finding_link() {
     let errors = b.page_errors();
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+fn repeat_gauges_flag_review_and_action_rows() {
+    let Some(chrome) = chrome_or_skip("check repeat gauge attention") else {
+        return;
+    };
+    let w = Work::new("repeat-gauge");
+    let run = make_root(&w).join(RUN);
+    write(
+        &run.join("summary.json"),
+        r#"{"databases":{},"sections":{
+          "expansions":{"state":"ok","step":"09","data":{"records":4,"stranger":true,"intermediate":[],"unsized":[],"loci":[
+            {"locus":"LOCUS1","sizing":"sized","repeat_count":"17/20","status":"normal,normal"},
+            {"locus":"LOCUS2","sizing":"sized","repeat_count":"22","clinical_status":"normal","status":"normal"},
+            {"locus":"LOCUS3","sizing":"sized","repeat_count":"30/55","clinical_status":"review","status":"normal,pre_mutation"},
+            {"locus":"LOCUS4","sizing":"sized","repeat_count":"10/55","clinical_status":"action","status":"normal,full_mutation"}
+          ]}}
+        }}"#,
+    );
+    write(
+        &run.join("logs/run_status.tsv"),
+        "meta\tstarted_epoch\t1767347940\nstep\t09\tok\n",
+    );
+    let mut c = config(&w);
+    c.results = Some(og_live::results::FNS);
+    let srv = start(c);
+    let mut b = Browser::launch(&chrome, &w.dir.join("chrome")).unwrap();
+    b.call(
+        "Emulation.setDeviceMetricsOverride",
+        pycompat::json::loads(
+            r#"{"width":1400,"height":900,"deviceScaleFactor":1,"mobile":false}"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    b.go(&format!("http://127.0.0.1:{}/runs/{RUN}/", srv.port()))
+        .unwrap();
+    let rows = b.wait(
+        r#"(() => {
+          const rows = document.querySelectorAll('#card-expansions [data-widget="str"] .w-row');
+          if (rows.length !== 4) return false;
+          return Array.from(rows, row => [
+            row.querySelector('.w-name').textContent,
+            row.querySelector('.w-extra').textContent,
+            row.classList.contains('w-attn')
+          ].join('|')).join('\n');
+        })()"#,
+        Duration::from_secs(30),
+    );
+    assert!(
+        rows.is_some(),
+        "repeat gauge rows not drawn: {:?}; results: {}",
+        b.eval("[location.href, document.documentElement.dataset, document.querySelector('#card-expansions')?.textContent, document.querySelectorAll('[data-widget]').length]"),
+        get(srv.port(), &format!("/runs/{RUN}/results.json"))
+            .text()
+            .chars()
+            .take(3000)
+            .collect::<String>()
+    );
+    assert_eq!(
+        text(rows),
+        "LOCUS1|normal,normal|false\n\
+         LOCUS2|within the usual size range (Stranger: normal)|false\n\
+         LOCUS3|clinical follow-up (Stranger: normal,pre_mutation)|true\n\
+         LOCUS4|expanded repeat for clinical confirmation (Stranger: normal,full_mutation)|true"
+    );
+    let errors = b.page_errors();
+    assert!(errors.is_empty(), "{errors:?}");
+}

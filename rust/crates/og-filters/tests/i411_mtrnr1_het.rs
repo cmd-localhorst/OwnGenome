@@ -144,13 +144,36 @@ fn a_named_allele_below_the_floor_does_not_hide_a_call() {
             "not passed: m.827A>G (chrM:827 A>G AF 0.030) is below the detection floor (AF below 0.05): not called, and not absent either".to_owned(),
         ]
     );
-    // Any other held record still withholds the call.
+}
+
+#[test]
+fn increased_risk_survives_uncertainty_at_another_site() {
     let mut filtered = rec(1494, "C", "T", 0.50);
     filtered.filter = "strand_bias".into();
-    let (call, _) = run(&[
-        rec(827, "A", "G", 0.03),
-        filtered,
-        rec(1555, "A", "G", 0.99),
-    ]);
-    assert_eq!(call, None);
+    let (call, lines) = run(&[filtered.clone(), rec(1555, "A", "G", 0.99)]);
+    assert_eq!(call.as_deref(), Some("m.1555A>G"), "{lines:?}");
+    assert!(lines.iter().any(|l| {
+        l.starts_with("not passed: m.1494C>T") && l.contains("is filtered (strand_bias)")
+    }));
+
+    let (call, lines) = run(&[filtered, rec(827, "A", "G", 0.99)]);
+    assert_eq!(
+        call, None,
+        "incomplete coverage cannot establish normal risk: {lines:?}"
+    );
+
+    let (call, lines) = run(&[rec(1494, "C", "T", 0.03), rec(827, "A", "G", 0.99)]);
+    assert_eq!(
+        call, None,
+        "below-floor evidence cannot establish normal risk: {lines:?}"
+    );
+}
+
+#[test]
+fn conflicting_evidence_at_the_same_site_still_withholds_the_call() {
+    for conflict in [rec(1555, "A", "C", 0.30), rec(1554, "AA", "GT", 0.30)] {
+        let (call, lines) = run(&[conflict, rec(1555, "A", "G", 0.50)]);
+        assert_eq!(call, None, "{lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with("held back:")));
+    }
 }

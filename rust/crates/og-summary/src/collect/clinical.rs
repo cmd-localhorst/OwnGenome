@@ -12,6 +12,7 @@ use super::phase::Context;
 use super::text::{self, cell, digits};
 use crate::secondary_findings::{VcfGenes, hides};
 use indexmap::IndexMap;
+use og_bam::comphet::PROVENANCE_COLUMN;
 use pycompat::csv::DictRow;
 use pycompat::json::Value;
 use std::collections::BTreeSet;
@@ -133,6 +134,16 @@ impl Slivar {
         s: &str,
         hide: bool,
     ) -> Result<Slivar, String> {
+        Self::read_with_index(table, vcf, s, hide, &super::scan::FolderIndex::default())
+    }
+
+    pub(super) fn read_with_index(
+        table: Option<&str>,
+        vcf: Option<&str>,
+        s: &str,
+        hide: bool,
+        index: &super::scan::FolderIndex,
+    ) -> Result<Slivar, String> {
         let mut m: IndexMap<String, Value> = IndexMap::new();
         let Some(p) = table else {
             let Some(v) = vcf else {
@@ -148,8 +159,10 @@ impl Slivar {
             m.insert("prioritized".into(), int(n));
             comphet_phase(
                 &crate::join(text::dirname(v), &format!("{s}_compound_het_pairs.tsv")),
+                s,
                 &mut m,
                 hide,
+                index,
             )?;
             return Ok(Slivar(Value::Object(m)));
         };
@@ -165,7 +178,7 @@ impl Slivar {
         }
         let dir = text::dirname(p);
         let ch = crate::join(dir, &format!("{s}_compound_hets.tsv"));
-        if crate::is_file(&ch) {
+        if index.is_file(&ch) {
             let c = visible_rows(&ch, &["GENE"], hide)?;
             let genes: std::collections::HashSet<&str> = c
                 .iter()
@@ -177,8 +190,10 @@ impl Slivar {
         }
         comphet_phase(
             &crate::join(dir, &format!("{s}_compound_het_pairs.tsv")),
+            s,
             &mut m,
             hide,
+            index,
         )?;
         Ok(Slivar(Value::Object(m)))
     }
@@ -191,22 +206,32 @@ impl Slivar {
 /// Step 31's pairs table: the pairs by phase from the reads, and the trans
 /// ones (both copies of the gene hit) by name. A run from before the table
 /// adds none of these keys.
-fn comphet_phase(path: &str, m: &mut IndexMap<String, Value>, hide: bool) -> Result<(), String> {
-    if !crate::is_file(path) {
+fn comphet_phase(
+    path: &str,
+    sample: &str,
+    m: &mut IndexMap<String, Value>,
+    hide: bool,
+    index: &super::scan::FolderIndex,
+) -> Result<(), String> {
+    if !index.is_file(path) {
         return Ok(());
     }
     let rows = visible_rows(path, &["GENE"], hide)?;
-    let phase = obj(["trans", "cis", "unknown"].map(|k| {
-        (
-            k,
-            int(rows.iter().filter(|r| cell(r, "PHASE") == Some(k)).count()),
-        )
-    }));
+    let has_current_reads = |row: &DictRow| cell(row, PROVENANCE_COLUMN) == Some(sample);
+    let is_phase = |row: &DictRow, phase| {
+        if has_current_reads(row) {
+            cell(row, "PHASE") == Some(phase)
+        } else {
+            phase == "unknown"
+        }
+    };
+    let phase = obj(["trans", "cis", "unknown"]
+        .map(|k| (k, int(rows.iter().filter(|r| is_phase(r, k)).count()))));
     let py = |r: &DictRow, k: &str| cell(r, k).unwrap_or("None").to_owned();
     let n = |r: &DictRow, k: &str| digits(cell(r, k)).unwrap_or(0);
     let trans: Vec<Value> = rows
         .iter()
-        .filter(|r| cell(r, "PHASE") == Some("trans"))
+        .filter(|r| is_phase(r, "trans"))
         .take(COMPHET_TRANS_SHOWN)
         .map(|r| {
             let gene = match r.get("GENE") {

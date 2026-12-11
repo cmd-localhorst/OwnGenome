@@ -21,11 +21,11 @@
 # their sources are in assets/pgx_inhibitors.tsv.
 #
 # Disease-variant contraindications: with step 06's ClinVar hits
-# (clinvar/<sample>_clinvar_hits.tsv), a pathogenic or likely pathogenic hit
+# (clinvar/<sample>_clinvar_hits.vcf), a pathogenic or likely pathogenic hit
 # in a gene of assets/pgx_contraindications.tsv (POLG and the urea-cycle
-# genes with valproate, HPRT1 with mycophenolate) adds a WARNING naming the
-# drug; one heterozygous hit in a recessive urea-cycle gene gives a NOTE (a
-# carrier). Without step 06 the report says those genes were not checked.
+# genes with valproate, HPRT1 with mycophenolate) adds a line naming the
+# drug. The table's genotype rule determines whether it is a WARNING or a
+# NOTE. Without step 06 the report lists those genes as unchecked.
 #
 # Requires: PharmCAT output from step 7. No internet connection needed.
 set -euo pipefail
@@ -35,13 +35,23 @@ GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
 validate_sample "$SAMPLE"
-# Find PharmCAT JSON output
+OUTDIR="${GENOME_DIR}/${SAMPLE}/cpic"
+OUTPUT="${OUTDIR}/${SAMPLE}_cpic_recommendations.txt"
+COMPARISON="${GENOME_DIR}/${SAMPLE}/pypgx/${SAMPLE}_pharmcat_comparison.tsv"
+
+# Match the standalone summary: compare both output layouts. An older
+# report cannot resolve a tie between different reports at the newest time.
 PHARMCAT_JSON=""
+CONFLICT=""
 for DIR in "${GENOME_DIR}/${SAMPLE}/pharmcat" "${GENOME_DIR}/${SAMPLE}/vcf"; do
-  for FILE in "${DIR}"/*.report.json "${DIR}"/*_pharmcat.json; do
-    if [ -f "$FILE" ] 2>/dev/null; then
+  for FILE in "${DIR}/${SAMPLE}.report.json" "${DIR}"/*.report.json "${DIR}"/*_pharmcat.json; do
+    [ -f "$FILE" ] || continue
+    if [[ -z "$PHARMCAT_JSON" || "$FILE" -nt "$PHARMCAT_JSON" ]]; then
       PHARMCAT_JSON="$FILE"
-      break 2
+      CONFLICT=""
+    elif [[ "$FILE" != "$PHARMCAT_JSON" && ! "$PHARMCAT_JSON" -nt "$FILE" ]] \
+      && ! cmp -s "$FILE" "$PHARMCAT_JSON"; then
+      CONFLICT="$FILE"
     fi
   done
 done
@@ -51,10 +61,20 @@ if [ -z "$PHARMCAT_JSON" ]; then
   echo "  Expected in: ${GENOME_DIR}/${SAMPLE}/pharmcat/ or ${GENOME_DIR}/${SAMPLE}/vcf/"
   exit 1
 fi
-
-OUTDIR="${GENOME_DIR}/${SAMPLE}/cpic"
+if [ -n "$CONFLICT" ]; then
+  rm -f "$OUTPUT" "${OUTDIR}/${SAMPLE}_phenotypes.tsv" "$COMPARISON"
+  echo "ERROR: Conflicting PharmCAT reports have the same newest modification time. Run step 7 again." >&2
+  printf '  %s\n' "$PHARMCAT_JSON" "$CONFLICT" >&2
+  exit 1
+fi
+VCF="${GENOME_DIR}/${SAMPLE}/vcf/${SAMPLE}.vcf.gz"
+if [[ -f "$VCF" && "$VCF" -nt "$PHARMCAT_JSON" ]]; then
+  rm -f "$OUTPUT" "${OUTDIR}/${SAMPLE}_phenotypes.tsv" "$COMPARISON"
+  echo "ERROR: the PharmCAT report ${PHARMCAT_JSON} is older than its input VCF ${VCF}." >&2
+  echo "  Run step 07 again before step 27. If steps 32 or 36 need a refresh, run them first." >&2
+  exit 1
+fi
 mkdir -p "$OUTDIR"
-OUTPUT="${OUTDIR}/${SAMPLE}_cpic_recommendations.txt"
 
 echo "============================================"
 echo "  Step 27: CPIC Drug-Gene Recommendations"
@@ -91,7 +111,10 @@ if [ ! -f "${PGP_ROOT}/assets/pgx_contraindications.tsv" ]; then
   exit 1
 fi
 CONTRA_ARGS=(--contraindications /pgp-assets/pgx_contraindications.tsv)
-CLINVAR_HITS="${GENOME_DIR}/${SAMPLE}/clinvar/${SAMPLE}_clinvar_hits.tsv"
+CLINVAR_HITS="${GENOME_DIR}/${SAMPLE}/clinvar/${SAMPLE}_clinvar_hits.vcf"
+if [ ! -f "$CLINVAR_HITS" ] && [ -f "${CLINVAR_HITS%.vcf}.tsv" ]; then
+  CLINVAR_HITS="${CLINVAR_HITS%.vcf}.tsv"
+fi
 if [ -f "$CLINVAR_HITS" ]; then
   echo "ClinVar hits (step 06): ${CLINVAR_HITS} (drug contraindications of disease genes)"
   CONTRA_ARGS+=(--clinvar-hits "$(cpath "$CLINVAR_HITS")")
@@ -103,15 +126,33 @@ fi
 # summary is compared with PharmCAT here rather than in step 32: run-all.sh
 # starts steps 07 and 32 side by side, so step 32 could read a missing or
 # previous-run report, while this step runs after both.
+#
+# The summary is current when neither input step 32 read (the BAM, and the
+# VCF step 07 reads too) changed after it was written. In the documented
+# order (32, 36, 07, 27) it is older than the PharmCAT report and current.
+# A stale summary stops the step instead of being left out: without it the
+# CYP2C19 review hold it carries would not apply, and a normal CYP2C19
+# result could get drug guidance it should not.
 PYPGX_SUMMARY="${GENOME_DIR}/${SAMPLE}/pypgx/${SAMPLE}_pypgx_summary.tsv"
-COMPARISON="${GENOME_DIR}/${SAMPLE}/pypgx/${SAMPLE}_pharmcat_comparison.tsv"
 PYPGX_ARGS=()
+PYPGX_NEWER_INPUT=""
+for f in "${GENOME_DIR}/${SAMPLE}/aligned/${SAMPLE}_sorted.bam" "$VCF"; do
+  if [ -f "$PYPGX_SUMMARY" ] && [ "$f" -nt "$PYPGX_SUMMARY" ]; then
+    PYPGX_NEWER_INPUT="$f"
+    break
+  fi
+done
 rm -f "$COMPARISON"
-if [ -f "$PYPGX_SUMMARY" ]; then
+if [ ! -f "$PYPGX_SUMMARY" ]; then
+  echo "pypgx summary not found (step 32 not run): no PharmCAT/pypgx comparison."
+elif [ -n "$PYPGX_NEWER_INPUT" ]; then
+  rm -f "$OUTPUT" "${OUTDIR}/${SAMPLE}_phenotypes.tsv"
+  echo "ERROR: the PyPGx summary ${PYPGX_SUMMARY} is older than its input ${PYPGX_NEWER_INPUT}." >&2
+  echo "  Run step 32 again, then step 27. If step 36 ran, run steps 36 and 07 again between them." >&2
+  exit 1
+else
   echo "pypgx summary: ${PYPGX_SUMMARY} (comparison: ${COMPARISON})"
   PYPGX_ARGS=(--pypgx "$(cpath "$PYPGX_SUMMARY")" --comparison "$(cpath "$COMPARISON")")
-else
-  echo "pypgx summary not found (step 32 not run): no PharmCAT/pypgx comparison."
 fi
 
 # Step 36: what the BAM-based callers gave PharmCAT, and what they held back.

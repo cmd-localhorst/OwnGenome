@@ -1,5 +1,5 @@
 //! `og mei report` and `og mei annotsv-input` (step 50): the Alu, L1 and
-//! SVA insertions MEGAnE calls, and the known disease insertions.
+//! SVA insertions MEGAnE calls, and observations near known disease insertions.
 //!
 //! ```text
 //! og mei report --sample S --vcf S_megane.vcf --sites assets/mei_sites.tsv
@@ -14,11 +14,14 @@
 //! INFO MEI (or MEI_lbp and MEI_rbp) and the copy number in FORMAT CN.
 //!
 //! `--out-calls`: one row per Alu, L1 or SVA insertion with MEPRED=PASS
-//! and at least one copy, sorted as a karyotype is read; with `--annotsv`
-//! (AnnotSV's table of the `annotsv-input` VCF) its genes, location, benign
-//! allele frequency and ACMG class. `--out-sites`: every row of the catalog
-//! with its status: `seen` (an insertion of the same element inside the
-//! window that passed MEGAnE's filters, FILTER `PASS`), `call filtered out
+//! and CN of at least one, including MEGAnE's unresolved fractional dosage,
+//! sorted as a karyotype is read. With `--annotsv` it includes
+//! the genes, location, benign allele frequency and ACMG class from
+//! AnnotSV's table of the `annotsv-input` VCF. `--out-sites`: every row
+//! of the catalog with its status. `nearby call (unconfirmed)` means a
+//! same-family insertion passed filters within the window. The observed
+//! breakpoints and subfamily are evidence for follow-up. The other statuses
+//! are `call filtered out
 //! (FLAGS)` (only calls MEGAnE flagged, such as `LC`: the first one is
 //! named, with its FILTER), `not seen` (none, with a mean depth of at least
 //! 10 over the window), or `not assessed` (no bedcov line for the window,
@@ -204,7 +207,9 @@ pub fn read_calls(path: &str) -> Result<(Vec<Call>, Vec<String>), Error> {
         let Some(element) = Element::from_svtype(svtype) else {
             continue;
         };
-        if *mepred != "PASS" || !crate::digits(cn) || crate::int(cn).is_none_or(|c| c < 1) {
+        // MEGAnE can report CN=1.5 for a passing insertion whose copy number
+        // it cannot tell apart (1 or 2); keep it, never round it.
+        if *mepred != "PASS" || !cn.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 1.0) {
             continue;
         }
         let Some(pos) = crate::int(f[1]) else {
@@ -216,7 +221,7 @@ pub fn read_calls(path: &str) -> Result<(Vec<Call>, Vec<String>), Error> {
         calls.push(Call {
             chrom: f[0].into(),
             pos,
-            end: info.get("MEI_rpos").copied().unwrap_or(f[1]).into(),
+            end: info.get("MEI_rpos").copied().unwrap_or(".").into(),
             element,
             subfamily: subfamily(&info),
             copies: cn.into(),
@@ -251,7 +256,11 @@ fn annotsv_input(sample: &str, calls: &[Call], contigs: &[String]) -> String {
         "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample}\n"
     ));
     for c in calls {
-        let gt = if c.copies == "1" { "0/1" } else { "1/1" };
+        let gt = match c.copies.as_str() {
+            "1" => "0/1",
+            "2" => "1/1",
+            _ => "./.",
+        };
         out.push_str(&format!(
             "{}\t{}\t{}\tN\t<INS:ME>\t.\t{}\tSVTYPE=INS;END={}\tGT\t{gt}\n",
             c.chrom, c.pos, c.id, c.filter, c.pos
@@ -411,14 +420,20 @@ fn site_status(
         .copied()
         .collect();
     let named = |c: &Call| {
-        let cop = if c.copies == "1" { "y" } else { "ies" };
+        let dosage = match c.copies.as_str() {
+            "1" => "1 copy".to_owned(),
+            "2" => "2 copies".to_owned(),
+            // MEGAnE writes 1.5 when it cannot tell one copy from two.
+            "1.5" => "copy number unclear (1 or 2)".to_owned(),
+            cn => format!("dosage unresolved (CN {cn})"),
+        };
         format!(
-            "{}:{} {} {} cop{cop} {}",
-            c.chrom, c.pos, c.subfamily, c.copies, c.filter
+            "{}:{}–{} {} {dosage} {}",
+            c.chrom, c.pos, c.end, c.subfamily, c.filter
         )
     };
     if let Some(c) = here.iter().find(|c| c.filter == "PASS") {
-        return Ok(["seen".into(), shown, named(c)]);
+        return Ok(["nearby call (unconfirmed)".into(), shown, named(c)]);
     }
     if let Some(c) = here.first() {
         return Ok([format!("call filtered out ({})", c.filter), shown, named(c)]);
@@ -626,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn a_planted_sva_is_seen_and_each_window_has_its_own_depth() {
+    fn a_nearby_sva_stays_unconfirmed_and_each_window_has_its_own_depth() {
         let (calls, sites) = run(&format!(
             "{HEAD}{}{}",
             rec("chr4", 105620300, "Retroposon/SVA", "1"),
@@ -635,7 +650,8 @@ mod tests {
         assert_eq!(calls.lines().count(), 3);
         let rows: Vec<&str> = sites.lines().collect();
         assert!(
-            rows[1].ends_with("\tseen\t30.0\tchr4:105620300 SVA_E 1 copy PASS"),
+            rows[1]
+                .ends_with("\tnearby call (unconfirmed)\t30.0\tchr4:105620300–. SVA_E 1 copy PASS"),
             "{}",
             rows[1]
         );

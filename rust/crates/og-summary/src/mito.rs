@@ -23,6 +23,32 @@ use pycompat::fmt::{repr as float_repr, round};
 use std::collections::HashMap;
 use std::io::Write;
 
+/// The annotation status for an ALT whose own Mutect2 filter cannot be read.
+pub const UNRESOLVED_ALLELE_FILTER: &str = "unresolved_allele_filter";
+
+/// Site FILTER is authoritative for a failed site. On a passing Mutect2
+/// site, the raw pipe-delimited AS_FilterStatus can still fail individual ALTs.
+pub(crate) fn allele_filter<'a>(site: &'a str, info: &'a str, alt: usize, n: usize) -> &'a str {
+    if site != "PASS" {
+        return site;
+    }
+    let Some(raw) = info
+        .split(';')
+        .find_map(|v| v.strip_prefix("AS_FilterStatus="))
+    else {
+        return site;
+    };
+    let mut filters = raw.split('|');
+    if filters.clone().count() != n {
+        return UNRESOLVED_ALLELE_FILTER;
+    }
+    match filters.nth(alt) {
+        Some("SITE" | "PASS") => "PASS",
+        Some(status) if !status.is_empty() && status != "." => status,
+        _ => UNRESOLVED_ALLELE_FILTER,
+    }
+}
+
 /// The table columns of `annotate`.
 pub const ANNOT_COLS: [&str; 13] = [
     "chrom",
@@ -530,7 +556,9 @@ pub fn annotate(
             _ => Vec::new(),
         };
         let pos = int(&r[1])?;
-        for (k, alt) in r[4].split(',').enumerate() {
+        let alts = r[4].split(',');
+        let n_alt = alts.clone().count();
+        for (k, alt) in alts.enumerate() {
             let key = min_allele(pos, &r[3], alt);
             let [cid, sig, rev, dn] = cv
                 .get(pos, &r[3], alt)
@@ -545,7 +573,7 @@ pub fn annotate(
                 key.0.to_string(),
                 key.1,
                 key.2,
-                r[6].clone(),
+                allele_filter(&r[6], &r[7], k, n_alt).to_owned(),
                 afs.get(k).map_or_else(dot, |s| (*s).to_owned()),
                 cid,
                 sig,

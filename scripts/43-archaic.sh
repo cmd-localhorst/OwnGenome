@@ -32,6 +32,9 @@ GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 THREADS=${THREADS:-4}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/companion-input.sh
+. "$(dirname "$0")/lib/companion-input.sh"
+trap cleanup_input_validation EXIT
 validate_sample "$SAMPLE"
 require_image OG_IMAGE IBDMIX_IMAGE
 
@@ -50,6 +53,11 @@ fi
 case "$POP" in ALL|AFR|AMR|EAS|EUR|SAS) ;; *) echo "ERROR: ARCHAIC_POP must be ALL, AFR, AMR, EAS, EUR or SAS, got '${POP}'" >&2; exit 2 ;; esac
 [ -f "$VCF" ] || { echo "ERROR: File not found: ${VCF}" >&2; exit 1; }
 [ -f "$GVCF" ] || { echo "ERROR: File not found: ${GVCF}. Step 43 reads the gVCF of step 3 beside the VCF (a variant-only VCF cannot tell a reference match from a site without reads)." >&2; exit 1; }
+[ -f "${REF_FASTA}.fai" ] || { echo "ERROR: File not found: ${REF_FASTA}.fai" >&2; exit 1; }
+mkdir -p "$OUT"
+prepare_variant_inputs "$VCF" "$GVCF" required "$OUT"
+GVCF=$CHECKED_GVCF
+VCF=$CHECKED_VCF
 D=$(cpath "$DATA")
 
 echo "============================================"
@@ -68,8 +76,8 @@ W=$(cpath "$WORK")
 
 echo "[1/3] Writing IBDmix's genotype files (your VCF and gVCF, the archaic genomes, the stand-ins)..."
 run_in --cpus 1 --memory 4g -v "${PGP_ROOT}/bin:/pgp-bin:ro" "$OG_IMAGE" \
-  /pgp-bin/og archaic genotypes --table-dir "$D" --vcf "/genome/${SAMPLE}/vcf/${SAMPLE}.vcf.gz" \
-    --gvcf "/genome/${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz" --pop "$POP" --out-dir "${W}/gt"
+  /pgp-bin/og archaic genotypes --table-dir "$D" --vcf "$(cpath "$VCF")" \
+    --gvcf "$(cpath "$GVCF")" --pop "$POP" --out-dir "${W}/gt"
 
 # One IBDmix run per chromosome and archaic genome, THREADS at a time, with the
 # options of Chen et al. 2020 (their j.cell.2020.01.012-workflow/config.yaml),

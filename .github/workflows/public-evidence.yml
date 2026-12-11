@@ -288,21 +288,26 @@ jobs:
           # claim outside them, so the gVCF is one block per benchmark
           # interval of the part's chromosomes (the VCF gives the variants).
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 -o "${EV}/truth.bed" "${GIAB_HG002}_noinconsistent.bed"
-          FAI="${G}/reference/GRCh38_no_alt_analysis_set.fasta.fai"
+          bcf() { docker run --rm -u "$(id -u):$(id -g)" -v "${EV}:/e" -v "${G}:/g" "$BCFTOOLS_IMAGE" bcftools "$@"; }
+          VCF=/g/HG002/vcf/HG002.vcf.gz
+          GVCF=/g/HG002/vcf/HG002.g.vcf.gz
           {
             printf '##fileformat=VCFv4.2\n'
-            for c in $CHROMS; do awk -F'\t' -v c="chr${c}" '$1 == c {printf "##contig=<ID=%s,length=%s>\n", $1, $2}' "$FAI"; done
+            bcf view -h "$VCF" | grep '^##contig='
             printf '##ALT=<ID=*,Description="Any other allele">\n'
             printf '##INFO=<ID=END,Number=1,Type=Integer,Description="End of the block">\n'
             printf '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
-            printf '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tHG002\n'
+            printf '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t%s\n' "$(bcf query -l "$VCF")"
             for c in $CHROMS; do
               awk -F'\t' -v c="chr${c}" 'BEGIN {OFS = "\t"} $1 == c {print c, $2 + 1, ".", "N", "<*>", ".", ".", "END=" $3, "GT", "0/0"}' \
                 "${EV}/truth.bed" | sort -k2,2n
             done
           } > "${EV}/HG002.g.vcf"
-          docker run --rm -u "$(id -u):$(id -g)" -v "${EV}:/e" -v "${G}:/g" "$BCFTOOLS_IMAGE" \
-            bcftools view -Oz -o /g/HG002/vcf/HG002.g.vcf.gz /e/HG002.g.vcf
+          bcf view -Oz -o "$GVCF" --write-index=tbi /e/HG002.g.vcf
+          docker run --rm -v "${G}:/g:ro" -v "$PWD/scripts/lib/input-validation.sh:/validate.sh:ro" \
+            "$BCFTOOLS_IMAGE" bash /validate.sh bind-pair /g/reference/GRCh38_no_alt_analysis_set.fasta.fai \
+            synthetic "giab-archaic/${PART}" "GIAB HG002 variants paired with synthetic blocks over the public benchmark intervals" \
+            "$VCF" "${VCF}.tbi" "$GVCF" "${GVCF}.tbi" > "${G}/HG002/vcf/HG002.g.vcf.gz.pair.tsv"
           echo "gVCF: $(grep -vc '^#' "${EV}/HG002.g.vcf") reference blocks"
           for pop in ALL EUR; do
             if ! ARCHAIC_POP=$pop GENOME_DIR="$G" scripts/43-archaic.sh HG002 2>&1 | tee "${OUT}/step43-${pop}.log"; then
@@ -454,7 +459,9 @@ jobs:
           # ALT calls, and the sites with no call, which step 43 reads as
           # unknown (a VCF record wins over the gVCF's reference block).
           pull() {
-            local label=$1 url=$2 pat=$3 c parts=""
+            local label=$1 url=$2 pat=$3 c parts="" vcf gvcf
+            vcf="/g/${SAMPLE}${label}/vcf/${SAMPLE}${label}.vcf.gz"
+            gvcf="/g/${SAMPLE}${label}/vcf/${SAMPLE}${label}.g.vcf.gz"
             mkdir -p "${G}/${SAMPLE}${label}/vcf"
             for c in $LIST; do
               f="${pat//@/${c}}"
@@ -473,10 +480,21 @@ jobs:
               parts="${parts} /e/${label}.chr${c}.vcf.gz"
             done
             # shellcheck disable=SC2086
-            docker run --rm -u "$(id -u):$(id -g)" -v "${EV}:/e" -v "${G}:/g" "$BCFTOOLS_IMAGE" \
-              bcftools concat -Oz -o "/g/${SAMPLE}${label}/vcf/${SAMPLE}${label}.vcf.gz" $parts
-            docker run --rm -u "$(id -u):$(id -g)" -v "${G}:/g" "$BCFTOOLS_IMAGE" \
-              bcftools index -t -f "/g/${SAMPLE}${label}/vcf/${SAMPLE}${label}.vcf.gz"
+            bcf concat -Oz -o "/e/${label}.combined.vcf.gz" $parts
+            # Preserve and check any source lengths for the selected contigs.
+            # These public GRCh38 panels may omit lengths in their headers.
+            bcf view -h "/e/${label}.combined.vcf.gz" | awk '
+              NR == FNR {len[$1] = $2; next}
+              /^##contig=</ && match($0, /[<,]ID=[^,>]+/) {
+                id = substr($0, RSTART + 4, RLENGTH - 4)
+                if (id in len && match($0, /[<,]length=[0-9]+/)) {
+                  n = substr($0, RSTART + 8, RLENGTH - 8)
+                  if (n + 0 != len[id] + 0) {print "Reference length mismatch for " id > "/dev/stderr"; exit 1}
+                }
+              }' "${EV}/selected.fai" -
+            bcf reheader -f /e/selected.fai -o "$vcf" "/e/${label}.combined.vcf.gz"
+            bcf index -t -f "$vcf"
+            rm -f "${EV}/${label}.combined.vcf.gz"
             rm -f "${EV}/${label}".chr*.vcf.gz
             # How many records, how many of them with no call, and how many of
             # those at a table site (the sites step 43 reads as unknown).
@@ -494,19 +512,26 @@ jobs:
             # 43 needed a gVCF, and a site with no call stays unknown.
             {
               printf '##fileformat=VCFv4.2\n'
-              for c in $LIST; do awk -F'\t' -v c="chr${c}" '$1 == c {printf "##contig=<ID=%s,length=%s>\n", $1, $2}' "$FAI"; done
+              bcf view -h "$vcf" | grep '^##contig='
               printf '##ALT=<ID=*,Description="Any other allele">\n'
               printf '##INFO=<ID=END,Number=1,Type=Integer,Description="End of the block">\n'
               printf '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
-              printf '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t%s\n' "${SAMPLE}${label}"
+              printf '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t%s\n' "$(bcf query -l "$vcf")"
               for c in $LIST; do
                 awk -F'\t' -v c="chr${c}" 'BEGIN {OFS = "\t"} $1 == c {print c, 1, ".", "N", "<*>", ".", ".", "END=" $2, "GT", "0/0"}' "$FAI"
               done
             } > "${EV}/${label}.g.vcf"
-            docker run --rm -u "$(id -u):$(id -g)" -v "${EV}:/e" -v "${G}:/g" "$BCFTOOLS_IMAGE" \
-              bcftools view -Oz -o "/g/${SAMPLE}${label}/vcf/${SAMPLE}${label}.g.vcf.gz" "/e/${label}.g.vcf"
+            bcf view -Oz -o "$gvcf" --write-index=tbi "/e/${label}.g.vcf"
+            docker run --rm -v "${G}:/g:ro" -v "$PWD/scripts/lib/input-validation.sh:/validate.sh:ro" \
+              "$BCFTOOLS_IMAGE" bash /validate.sh bind-pair /g/reference/GRCh38_no_alt_analysis_set.fasta.fai \
+              synthetic "public-archaic/${SAMPLE}/${label}" "The selected public panel sample and its synthetic whole-chromosome reference masks" \
+              "$vcf" "${vcf}.tbi" "$gvcf" "${gvcf}.tbi" > "${G}/${SAMPLE}${label}/vcf/${SAMPLE}${label}.g.vcf.gz.pair.tsv"
           }
           FAI="${G}/reference/GRCh38_no_alt_analysis_set.fasta.fai"
+          bcf() { docker run --rm -u "$(id -u):$(id -g)" -v "${EV}:/e" -v "${G}:/g" "$BCFTOOLS_IMAGE" bcftools "$@"; }
+          awk -v list="$LIST" 'BEGIN {n = split(list, a, " "); for (i=1; i<=n; i++) keep["chr" a[i]] = 1} $1 in keep' \
+            "$FAI" > "${EV}/selected.fai"
+          test -s "${EV}/selected.fai"
           pull hc "$HC_URL" '1kGP_high_coverage_Illumina.chr@.filtered.SNV_INDEL_SV_phased_panel.vcf.gz'
           pull lc "$LC_URL" 'ALL.chr@.shapeit2_integrated_snvindels_v2a_27022019.GRCh38.phased.vcf.gz'
           args=()
@@ -769,9 +794,17 @@ jobs:
           /usr/bin/time -v -o "${M}/gvcf.time" bin/og dev evidence hg002-gvcf "${EV}/truth.vcf.gz" "${EV}/truth.bed" \
             "${G}/reference/GRCh38_no_alt_analysis_set.fasta" "${PANEL}/sites_grch38.tsv" "${EV}/hg002.unsorted.vcf"
           grep -E 'Maximum resident|Elapsed' "${M}/gvcf.time"
-          docker run --rm -u "$(id -u):$(id -g)" -v "${EV}:/ev" -v "${G}:/g" "$BCFTOOLS_IMAGE" bash -euo pipefail -c '
-            bcftools sort -m 2G -T /ev/sort -Oz -o /g/HG002/vcf/HG002.g.vcf.gz /ev/hg002.unsorted.vcf
-            bcftools index -t /g/HG002/vcf/HG002.g.vcf.gz'
+          mv "${EV}/truth.vcf.gz" "${G}/HG002/vcf/HG002.vcf.gz"
+          docker run --rm -u "$(id -u):$(id -g)" -v "${EV}:/ev" -v "${G}:/g" \
+            -v "$PWD/scripts/lib/input-validation.sh:/validate.sh:ro" "$BCFTOOLS_IMAGE" bash -euo pipefail -c '
+            VCF=/g/HG002/vcf/HG002.vcf.gz
+            GVCF=/g/HG002/vcf/HG002.g.vcf.gz
+            bcftools sort -m 2G -T /ev/sort -Oz -o "$GVCF" /ev/hg002.unsorted.vcf
+            bcftools index -t "$VCF"
+            bcftools index -t "$GVCF"
+            bash /validate.sh bind-pair /g/reference/GRCh38_no_alt_analysis_set.fasta.fai \
+              synthetic giab-ancient/HG002 "GIAB variants and the same variants plus synthetic benchmark reference records" \
+              "$VCF" "${VCF}.tbi" "$GVCF" "${GVCF}.tbi" > "${GVCF}.pair.tsv"'
           rm -f "${EV}/hg002.unsorted.vcf"
 
           timed step44 scripts/44-ancient.sh HG002

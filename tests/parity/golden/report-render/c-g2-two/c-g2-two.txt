@@ -35,8 +35,8 @@
   x (X rs1): A/A. r (PMID p)
   Each reading is what the cited studies found on average in the people they studied, not a diagnosis. A row marked ancestry reads differently in other populations; its note says how. Notes per row: traits/S_traits.tsv
   Genotype rules (several sites read together; traits/S_genotype_rules.tsv):
-    kidney (APOL1 rs1): G1/G1. r (PMID 1)
-      With G2 (rs71785313): not read. G2 (rs71785313) not read: more than one record calls the G2 deletion. The G1 result above stands on its own.
+    kidney (APOL1 rs1): 2 G1 copies. r (PMID 1)
+      With G2 (rs71785313): not read. G2 (rs71785313) not read: more than one record calls the G2 deletion. 2 G1 copies detected. The combined APOL1 genotype is unresolved.
 
 ## Steps Not Run
 ---

@@ -159,16 +159,20 @@ BASECALL_MODEL=dna_r10.4.1_e8.2_400bps_sup@v5.0.0 PLATFORM=ont ./scripts/02b-ali
 
 ### Step 3: Variant Calling (SNPs + Indels)
 
-You have two options:
+Choose Clair3 or DeepVariant. Set `SEX=male` for a known XY complement or `SEX=female` for a known XX complement. The male setting applies haploid handling outside GRCh38's pseudoautosomal regions on X and Y. These settings assume typical chromosome complements.
+
+If the chromosome complement is unknown, set `SEX=""`. DeepVariant then uses diploid X and Y settings. Clair3 uses a sex declaration recorded for the sample by `run-all.sh` if available and otherwise uses diploid settings too. Treat non-PAR X and Y zygosity from a diploid default run as unresolved until you check chromosome copy number and rerun with the appropriate setting.
 
 #### Option A: Clair3 (recommended for long reads)
 
 ```bash
+SEX=male   # Use female for a known XX complement.
+
 # For ONT
-PLATFORM=ont ./scripts/03e-clair3.sh your_sample
+PLATFORM=ont ./scripts/03e-clair3.sh your_sample "$SEX"
 
 # For PacBio HiFi
-PLATFORM=hifi ./scripts/03e-clair3.sh your_sample
+PLATFORM=hifi ./scripts/03e-clair3.sh your_sample "$SEX"
 ```
 
 Output: `${GENOME_DIR}/your_sample/vcf_clair3/your_sample.vcf.gz`
@@ -191,26 +195,19 @@ The pinned image holds the R10.4.1 SUP models v4.1.0, v5.0.0 and v5.2.0 and the 
 
 #### Option B: DeepVariant (long-read mode)
 
-DeepVariant 1.10.0+ also supports long reads with dedicated models:
+Use the DeepVariant wrapper with the model for your reads.
 
 ```bash
-source versions.env   # from the repository root
-REF_FASTA=reference/GRCh38_no_alt_analysis_set.fasta   # see 00-reference-setup.md#the-reference-path-on-every-page
-SAMPLE=your_sample
+SEX=male   # Use female for a known XX complement.
 
-docker run --rm \
-  --cpus 8 --memory 32g \
-  -v "${GENOME_DIR}:/genome" \
-  "${DEEPVARIANT_IMAGE}" \
-  /opt/deepvariant/bin/run_deepvariant \
-    --model_type=ONT_R104 \
-    --ref="/genome/${REF_FASTA}" \
-    --reads="/genome/${SAMPLE}/aligned_longread/${SAMPLE}_sorted.bam" \
-    --output_vcf="/genome/${SAMPLE}/vcf/${SAMPLE}.vcf.gz" \
-    --num_shards=8
+# For ONT R10.4
+MODEL_TYPE=ONT_R104 ALIGN_DIR=aligned_longread ./scripts/03-deepvariant.sh your_sample "$SEX"
 
-# For PacBio, use --model_type=PACBIO instead of ONT_R104
+# For PacBio HiFi
+MODEL_TYPE=PACBIO ALIGN_DIR=aligned_longread ./scripts/03-deepvariant.sh your_sample "$SEX"
 ```
+
+The wrapper writes the indexed VCF and gVCF in the sample's `vcf/` directory. These files share their paths with the short-read results. To keep both callsets, set `VCF_OUT_DIR=vcf_longread` and use that directory for downstream VCF steps.
 
 **Clair3 vs DeepVariant for long reads:**
 
@@ -252,10 +249,12 @@ That is one 10 Mb window at low depth, not a genome-wide benchmark. For Sniffles
 
 ### Step 5: Continue with Standard Pipeline Steps
 
-After alignment and variant calling, most downstream steps work normally. Point them at the long-read outputs:
+Run indexcov on the long-read BAM to measure X and Y copy number. A measured X copy count helps interpret non-PAR calls in genes such as ABCD1. A sex argument selects the caller's ploidy settings and checks the indexcov estimate. The measurement still comes from the BAM index. Without a usable X measurement, a possible hemizygous ABCD1 variant can remain visible for review in ClinVar, while the report withholds a definite hemizygous finding.
 
 ```bash
 SAMPLE=your_sample
+SEX=male   # Use female for a known XX complement, or "" for a measurement without comparison.
+ALIGN_DIR=aligned_longread ./scripts/16-indexcov.sh "$SAMPLE" "$SEX"
 
 # ClinVar screen (uses VCF from Clair3)
 VCF_DIR=vcf_clair3 ./scripts/06-clinvar-screen.sh "$SAMPLE"
@@ -266,7 +265,7 @@ VCF_DIR=vcf_clair3 ./scripts/06-clinvar-screen.sh "$SAMPLE"
 mkdir -p "${GENOME_DIR}/${SAMPLE}/vcf"
 ln -sf "../vcf_clair3/${SAMPLE}.vcf.gz" "${GENOME_DIR}/${SAMPLE}/vcf/${SAMPLE}.vcf.gz"
 ln -sf "../vcf_clair3/${SAMPLE}.vcf.gz.tbi" "${GENOME_DIR}/${SAMPLE}/vcf/${SAMPLE}.vcf.gz.tbi"
-./scripts/07-pharmacogenomics.sh "$SAMPLE"
+COMPANION_GVCF=none ./scripts/07-pharmacogenomics.sh "$SAMPLE"
 
 # VEP annotation (uses VCF from Clair3)
 VCF_DIR=vcf_clair3 ./scripts/13-vep-annotation.sh "$SAMPLE"
@@ -274,6 +273,8 @@ VCF_DIR=vcf_clair3 ./scripts/13-vep-annotation.sh "$SAMPLE"
 # Annotate Sniffles2 SVs
 SV_VCF="${GENOME_DIR}/${SAMPLE}/sv_sniffles/${SAMPLE}_sv.vcf.gz" ./scripts/05-annotsv.sh "$SAMPLE"
 ```
+
+`COMPANION_GVCF=none` tells step 07 to skip `vcf/${SAMPLE}.g.vcf.gz`. PharmCAT treats positions omitted from the variant VCF as missing. If that path has a verified companion for the same sample and caller run, omit the setting to use its reference calls.
 
 ---
 
@@ -380,9 +381,8 @@ Step 3e stopped before Clair3 ran, because it could not match a model to the rea
 
 ### "DeepVariant long-read model fails"
 
-- Use `--model_type=ONT_R104` for ONT (not `ONT` alone)
-- Use `--model_type=PACBIO` for PacBio HiFi
-- DeepVariant 1.10.0 requires the exact model type string — check the DeepVariant release notes for your version
+- Set `MODEL_TYPE=ONT_R104` for ONT R10.4 or `MODEL_TYPE=PACBIO` for PacBio HiFi.
+- Set `ALIGN_DIR=aligned_longread` to use the BAM from step 2b.
 
 ### "VCF downstream steps fail on Clair3 output"
 

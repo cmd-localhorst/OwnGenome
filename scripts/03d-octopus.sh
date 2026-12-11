@@ -65,6 +65,10 @@ done
 OUT="${OUTPUT_DIR}/${SAMPLE}.vcf.gz"
 RUN_FILE="${OUTPUT_DIR}/${SAMPLE}.run"
 RUN_DESC="INTERVALS=${INTERVALS:-}$([ "$SEX" != male ] || echo ' sex=male') bam=${BAM} reference=${REF_FASTA} image=${OCTOPUS_IMAGE}"
+# Recall bounded non-male runs made before both paths used the same coordinates.
+if [[ "$SEX" != male && "${INTERVALS:-}" == *:* ]]; then
+  RUN_DESC+=" interval_coordinates=1-based-inclusive"
+fi
 BAM_STAMP=$(input_stamp "$BAM")
 RUN_KEY="${RUN_DESC}
 ${BAM_STAMP}"
@@ -81,14 +85,19 @@ mkdir -p "$OUTPUT_DIR"
 # The index of an older VCF must never sit beside the new one.
 rm -f "$RUN_FILE" "${OUT}.tbi"
 
-# run_octopus OUT_C ARG...: Octopus in germline mode (default) on the BAM, into
-# the container path OUT_C. Flags: -R reference FASTA, -I input BAM, -o output
-# VCF, --threads worker threads, then ARG... (regions, ploidies).
+# run_octopus OUT_C BED ARG...: call the BAM in germline mode and write OUT_C.
+# An empty BED uses Octopus' default regions. Otherwise write the BED's
+# zero-based half-open bounds in the region-file syntax Octopus reads.
 # -w: Octopus makes its octopus-temp directory in the working directory, and
 # the image sets none, so it would try / as an unprivileged user.
 run_octopus() {
-  local out=$1
-  shift
+  local out=$1 bed=$2
+  shift 2
+  if [ -n "$bed" ]; then
+    local regions="${bed%.bed}.regions"
+    awk -F'\t' '{ print $1 ":" $2 "-" $3 }' "$bed" > "$regions"
+    set -- --regions-file "$(cpath "$regions")" "$@"
+  fi
   run_in -w "/genome/${SAMPLE}/vcf_octopus" --cpus "${THREADS}" --memory 16g \
     "${OCTOPUS_IMAGE}" \
     octopus \
@@ -99,36 +108,25 @@ run_octopus() {
       "$@"
 }
 
+# Both paths interpret INTERVALS as 1-based inclusive. Male calls also need
+# the BED for a whole-genome run, so ploidy_units can split at the PARs.
+UNITS_DIR="${OUTPUT_DIR}/ploidy"
+CALL_BED=
+if [ "$SEX" = male ] || [ -n "${INTERVALS:-}" ]; then
+  CALL_BED=$(SCATTER=false scatter_beds "$UNITS_DIR" "${INTERVALS:-}") || exit 1
+fi
+
 echo "Running Octopus (this takes 2-4 hours for 30X WGS)..."
 if [ "$SEX" != male ]; then
-  # Restrict to specific regions if INTERVALS is set (e.g., INTERVALS=chr22 for testing).
-  # Expanded as ${REGION_ARGS[@]+...}: bash before 4.4 calls an empty array
-  # unbound under set -u.
-  REGION_ARGS=()
-  if [ -n "${INTERVALS:-}" ]; then
-    echo "Restricting to region: ${INTERVALS}"
-    # One word per region: Octopus takes --regions as a list of words and
-    # refuses "chr1:1-100 chr2" as one region.
-    read -r -a IV <<< "${INTERVALS}"
-    REGION_ARGS=(--regions "${IV[@]}")
-  fi
-  run_octopus "/genome/${SAMPLE}/vcf_octopus/${SAMPLE}.vcf.gz" ${REGION_ARGS[@]+"${REGION_ARGS[@]}"}
+  run_octopus "/genome/${SAMPLE}/vcf_octopus/${SAMPLE}.vcf.gz" "$CALL_BED"
 else
-  # Two runs: the regions to call (INTERVALS, or every contig of the
-  # reference; scatter_beds checks them) cut at the PARs by ploidy_units. The
-  # haploid parts of chrX and chrY run with chrX=1 chrY=1; the rest with
-  # MT=1 chrM=1, Octopus' default without its chrY=1, so chrY's PARs are
-  # diploid like chrX's, as in step 03. The region files hold chrom:begin-end
-  # with the BED's zero-based begin, which is how Octopus reads them.
-  UNITS_DIR="${OUTPUT_DIR}/ploidy"
-  mapfile -t UNITS < <(SCATTER=false scatter_beds "$UNITS_DIR" "${INTERVALS:-}")
-  [ "${#UNITS[@]}" -gt 0 ] || { echo "ERROR: no calling regions (INTERVALS='${INTERVALS:-}')" >&2; exit 1; }
-  SPLIT=$(ploidy_units male "${UNITS[@]}") || { echo "ERROR: could not cut the calling regions at ${PAR_BED}." >&2; exit 1; }
+  # Run haploid non-PAR regions with chrX=1 chrY=1. For the other regions,
+  # set MT=1 chrM=1 so both X and Y PARs are diploid, as in step 03.
+  SPLIT=$(ploidy_units male "$CALL_BED") || { echo "ERROR: could not cut the calling regions at ${PAR_BED}." >&2; exit 1; }
   [ -n "$SPLIT" ] || { echo "ERROR: no calling regions after the ploidy split" >&2; exit 1; }
   mapfile -t UNITS <<< "$SPLIT"
   PARTS=()
   for u in "${UNITS[@]}"; do
-    awk -F'\t' '{ print $1 ":" $2 "-" $3 }' "$u" > "${u%.bed}.regions"
     if [[ "$u" == *.hap.bed ]]; then
       echo "  haploid run: $(wc -l < "$u" | tr -d ' ') region(s) of chrX and chrY outside the PARs"
       PLOIDIES=(--contig-ploidies chrX=1 chrY=1)
@@ -136,7 +134,7 @@ else
       echo "  diploid run: $(wc -l < "$u" | tr -d ' ') region(s)"
       PLOIDIES=(--contig-ploidies MT=1 chrM=1)
     fi
-    run_octopus "$(cpath "${u%.bed}.vcf.gz")" --regions-file "$(cpath "${u%.bed}.regions")" "${PLOIDIES[@]}"
+    run_octopus "$(cpath "${u%.bed}.vcf.gz")" "$u" "${PLOIDIES[@]}"
     if ! have_output "${u%.bed}.vcf.gz"; then
       echo "ERROR: Octopus finished without a complete ${u%.bed}.vcf.gz." >&2
       exit 1
@@ -153,6 +151,8 @@ else
       bcftools concat -a -D -Oz -o "$(cpath "${OUT}.tmp")" "${PARTS[@]}"
     mv -f "${OUT}.tmp" "$OUT"
   fi
+fi
+if [ -n "$CALL_BED" ]; then
   rm -rf "$UNITS_DIR"
 fi
 

@@ -240,6 +240,7 @@ file	{sample}/traits/{sample}_traits.tsv	42	TRAITS	both	tsv	stable	-	-
 file	{sample}/traits/{sample}_traits_genotypes.tsv	42	TRAITS_SITES	both	tsv	stable	-	-
 file	{sample}/vcf/{sample}.g.vcf.gz	03	DEEPVARIANT	both	vcf	stable	bash	-
 file	{sample}/vcf/{sample}.g.vcf.gz.tbi	03	DEEPVARIANT	both	index	stable	bash	-
+file	{sample}/vcf/{sample}.g.vcf.gz.pair.tsv	03	DEEPVARIANT	both	text	experimental	-	-
 file	{sample}/vcf/{sample}.report.html	07	-	bash	html	stable	bash	-
 file	{sample}/vcf/{sample}.report.json	07	-	bash	json	stable	bash	-
 file	{sample}/vcf/{sample}.vcf.gz	03	DEEPVARIANT	both	vcf	stable	bash	FORMAT/GT,FORMAT/GQ,FORMAT/DP
@@ -338,6 +339,7 @@ param	hpo	-	-	-	-	experimental	-	-
 param	exomiser_data	-	-	-	-	experimental	-	-
 param	pedigree	-	-	-	-	experimental	-	-
 param	family_name	-	-	-	-	experimental	-	-
+param	glnexus_preset	-	-	-	-	experimental	-	-
 param	exomiser_proband	-	-	-	-	experimental	-	-
 param	exomiser_assembly	-	-	-	-	experimental	-	-
 param	medications	-	-	-	-	experimental	-	-

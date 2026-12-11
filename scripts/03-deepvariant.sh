@@ -85,6 +85,12 @@ for f in "$BAM" "${BAM}.bai" "$REF" "$PAR_BED"; do
   fi
 done
 
+dict_c=""
+if [ -s "$REF_DICT" ]; then dict_c=$(cpath "$REF_DICT"); fi
+run_in --cpus 1 --memory 2g -v "${PGP_ROOT}/scripts/lib/input-validation.sh:/pgp-input-validation.sh:ro" \
+  "$SAMTOOLS_IMAGE" bash /pgp-input-validation.sh alignment "$(cpath "$BAM")" \
+  "$REF_FASTA_C" "${REF_FASTA_C}.fai" "$dict_c"
+
 mkdir -p "$OUTPUT_DIR"
 cleanup() { rm -rf "$TMP_DIR" "${PART}".*; }
 cleanup
@@ -121,13 +127,19 @@ for f in "${PART}.vcf.gz" "${PART}.g.vcf.gz"; do
     exit 1
   fi
 done
+bash "${PGP_ROOT}/scripts/lib/input-validation.sh" record-pair DeepVariant \
+  "step03-$(date -u +%Y%m%dT%H%M%SZ)-$$" "Both outputs from this step 03 invocation ($MODEL_TYPE)" \
+  "${PART}.vcf.gz" "${PART}.vcf.gz.tbi" "${PART}.g.vcf.gz" "${PART}.g.vcf.gz.tbi" \
+  > "${PART}.g.vcf.gz.pair.tsv"
+
 # The old indexes go first, so an index never sits next to a file it was not
 # built from. The gVCF goes before the VCF: run-all.sh takes a VCF with its
 # index as a finished call, so the VCF pair is the last thing to appear.
-rm -f "${VCF}.tbi" "${GVCF}.tbi"
+rm -f "${VCF}.tbi" "${GVCF}.tbi" "${GVCF}.pair.tsv"
 mv -f "${PART}.g.vcf.gz" "$GVCF"
 mv -f "${PART}.g.vcf.gz.tbi" "${GVCF}.tbi"
 mv -f "${PART}.vcf.gz" "$VCF"
+mv -f "${PART}.g.vcf.gz.pair.tsv" "${GVCF}.pair.tsv"
 mv -f "${PART}.vcf.gz.tbi" "${VCF}.tbi"
 
 echo "=== DeepVariant complete ==="

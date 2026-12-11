@@ -27,7 +27,7 @@
                 },
                 "allow_unfiltered": {
                     "type": "boolean",
-                    "description": "Accept a VCF that has no FILTER=PASS record by treating FILTER '.' as PASS. Without it such a VCF stops the run, because every PASS-only step would report zero hits.",
+                    "description": "Treat FILTER '.' as PASS in a working copy of a VCF with no PASS records. Automatic array review requires all FILTER values to be '.' and the header line ##source=OwnGenome-chip-to-vcf. Enable this option to include those calls in PharmCAT and PyPGx.",
                     "default": false,
                     "fa_icon": "fas fa-filter"
                 },
@@ -391,6 +391,12 @@
                     "pattern": "^[a-zA-Z0-9._][a-zA-Z0-9._-]*$",
                     "description": "With --pedigree: the family to run when the file is a families file (a pedigree with a leading family column, assets/families.example.tsv) that holds more than one family, and the family's folder under --outdir. Without it the folder is family/.",
                     "fa_icon": "fas fa-users"
+                },
+                "glnexus_preset": {
+                    "type": "string",
+                    "enum": ["DeepVariantWGS", "DeepVariantWES"],
+                    "description": "GLnexus preset for the family joint call. Required when any family member has a supplied gVCF or the run uses --intervals. Use DeepVariantWES for exome or targeted capture inputs and DeepVariantWGS for WGS inputs. Otherwise the preset follows --model_type.",
+                    "fa_icon": "fas fa-sliders-h"
                 },
                 "exomiser_proband": {
                     "type": "string",

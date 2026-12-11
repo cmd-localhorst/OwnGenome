@@ -28,11 +28,28 @@ for f in "$VCF" "${VCF}.tbi"; do
   fi
 done
 
-# Auto-detect chip data: if FORMAT/PL is absent, use -G30 (genotype-only mode)
-HAS_PL=$(run_in \
+# The ROH report belongs to one individual. The VCF sample ID can differ from
+# the run name, but a joint VCF would put multiple individuals in one report.
+if ! VCF_HEADER=$(run_in \
   -v "${GENOME_DIR}/${SAMPLE}/vcf:/data" \
   "${BCFTOOLS_IMAGE}" \
-  bcftools view -h "/data/${SAMPLE}.vcf.gz" | grep -c '##FORMAT=<ID=PL' || true)
+  bcftools view -h "/data/${SAMPLE}.vcf.gz"); then
+  printf 'ERROR: Could not read the VCF header in %s. Check that it is a readable VCF.\n' "$VCF" >&2
+  exit 1
+fi
+SAMPLE_COUNT=$(awk -F '\t' '$1 == "#CHROM" {print (NF > 9 ? NF - 9 : 0); exit}' <<< "$VCF_HEADER")
+SAMPLE_COUNT=${SAMPLE_COUNT:-0}
+if [ "$SAMPLE_COUNT" -ne 1 ]; then
+  printf 'ERROR: %s contains %s samples. Step 11 requires a VCF with exactly one sample.\n' "$VCF" "$SAMPLE_COUNT" >&2
+  if [ "$SAMPLE_COUNT" -gt 1 ]; then
+    printf '%s\n' 'Extract the intended sample with bcftools view -s <sample> -Oz and index it with bcftools index -t.' >&2
+  fi
+  printf '%s\n' 'Put the resulting indexed single-sample VCF at the path above and rerun step 11.' >&2
+  exit 1
+fi
+
+# Auto-detect chip data: if FORMAT/PL is absent, use -G30 (genotype-only mode)
+HAS_PL=$(grep -c '##FORMAT=<ID=PL' <<< "$VCF_HEADER" || true)
 
 # The allele frequencies. With the panel: its global AF (column 4), or the AF
 # of one continental group when step 26 gives that group a probability of
@@ -44,7 +61,13 @@ HAS_PL=$(run_in \
 # way. Without the panel: 0.4 at every site, whatever the record's INFO says.
 AF_DESC="0.4 at every site (--AF-dflt 0.4)"
 AF_LINE=""
-if [ -s "$PANEL" ] && [ -s "${PANEL}.tbi" ]; then
+ROH_LOCKED=false
+if [ -d "${PANEL%/*}" ]; then
+  exec 9<"${PANEL%/*}"
+  og_setup lock-roh "${PANEL%/*}" <&9 >&2
+  ROH_LOCKED=true
+fi
+if "$ROH_LOCKED" && [ -s "$PANEL" ] && [ -s "${PANEL}.tbi" ]; then
   GROUP=$( [ ! -s "$ANCESTRY" ] || awk -F'\t' '$1 ~ /^probability_(AFR|AMR|EAS|EUR|SAS)$/ && $2 + 0 >= 0.8 {print substr($1, 13), $2}' "$ANCESTRY")
   if [ -z "$GROUP" ]; then
     ROH_FLAGS=(--AF-file "/genome/roh_af/${PANEL##*/}")
@@ -86,6 +109,7 @@ run_in \
   -v "${GENOME_DIR}/${SAMPLE}/vcf:/data" \
   "${BCFTOOLS_IMAGE}" \
   bash -euo pipefail -c "bcftools view -f PASS,. -Ou /data/${SAMPLE}.vcf.gz | bcftools roh ${ROH_FLAGS[*]} -o /data/${SAMPLE}_roh.txt -"
+if "$ROH_LOCKED"; then exec 9<&-; fi
 rm -f "$GROUP_AF" "${GROUP_AF}.tbi"
 # The table names the frequencies it was found with, when they came from the
 # panel (bcftools roh's own header gives its command line).

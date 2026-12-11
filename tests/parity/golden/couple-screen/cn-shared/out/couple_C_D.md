@@ -4,9 +4,9 @@ C (female) and D (sex unknown), partners in the pedigree. The screen covers 3292
 
 This is a screen, not a diagnosis, and not medical advice. Before acting on a result, or on its absence, see a genetic counsellor: a clinical carrier test confirms a finding, and the counsellor can say what a negative screen leaves out for your ancestry.
 
-## Shared risk: both partners carry a change in the same gene
+## Shared findings in non-X-linked genes
 
-No gene of the list where both partners carry a change in the gene table; read depth (step 35) adds a possible shared risk, below.
+No listed non-X-linked gene has findings in both partners in the gene table. See the read-depth candidates below.
 
 Possible shared risk from read depth (step 35's carrier deletion alleles, not in the gene table):
 
@@ -17,14 +17,14 @@ Possible shared risk from read depth (step 35's carrier deletion alleles, not in
 
 No change in an X-linked gene of the list.
 
-## Genes where only one partner carries a change
+## Genes with findings in one partner
 
-- **HBB** (Sickle cell disease and beta-thalassemia; ACMG,ACOG): none shared
+- **HBB** (Condition-specific review; ACMG,ACOG): condition-specific review
   - D: chr11:5227429 A>G het, Pathogenic, 2 stars, ClinVar 90000
-  - Only D carries a change in HBB (Sickle cell disease and beta-thalassemia, autosomal recessive). A child can be a carrier like D, not affected, unless C carries a change this screen does not see.
-- **UGT1A1** (Crigler-Najjar syndrome type 1; and 1 other; Orphanet): none shared
+  - Review the HBB findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
+- **UGT1A1** (Condition-specific review; Orphanet): condition-specific review
   - C: chr2:233766787 A>G het, Pathogenic, 2 stars, ClinVar 90000
-  - Only C carries a change in UGT1A1 (Crigler-Najjar syndrome type 1; and 1 other, autosomal recessive). A child can be a carrier like C, not affected, unless D carries a change this screen does not see.
+  - Review the UGT1A1 findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
 ## Carrier deletion alleles and AZF regions (read depth, step 35)
 
@@ -72,4 +72,4 @@ Deletions shorter than 50 bp are left to the small-variant caller. Common deleti
 - With AnnotSV's benign set, a deletion that matches a common one there (1% or more, 50% reciprocal overlap) is not counted: a rare pathogenic deletion at the same place as a common one is missed.
 - Low-level mosaicism, and whether two changes of one person in one gene sit on the same copy.
 
-A screen that finds no shared gene lowers the chance of a child with one of these conditions; it does not remove it.
+A result without shared findings leaves residual risk for the screened conditions.

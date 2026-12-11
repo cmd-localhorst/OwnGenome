@@ -26,10 +26,9 @@ name: E2E
 #                  into one table and is red unless every picked case passed
 #                  once. Runs on pull requests that touch the pipeline, on
 #                  main after every merge that does, monthly, on dispatch.
-#                  Every pull request starts this workflow, so main can
-#                  require the e2e check: on a pull request that touches none
-#                  of the pipeline paths the legs are skipped and e2e passes
-#                  without running anything.
+#                  Every main push and pull request starts this workflow. When
+#                  no pipeline path changed, the legs are skipped and e2e
+#                  records that the change is out of scope.
 #   settle-doubts  answers questions a code review could not answer without
 #                  running the tools. Not a gate: it prints a table.
 #   prs-memory     on dispatch only: the memory of PRS_PREPARE and pgsc_calc's
@@ -48,36 +47,6 @@ on:
     # there would put a skipped e2e job, which counts as passed, on the same
     # commit as the pull request's required e2e check.
     branches: [main]
-    # The e2e scope, the same paths e2e-scope checks on a pull request
-    # (`scripts/ci/e2e-scope.sh scope`; e2e-plan fails when the two lists
-    # differ), so a docs-only merge starts no run.
-    paths:
-      - 'scripts/**'
-      - 'modules/**'
-      - 'workflows/**'
-      - 'bin/**'
-      - 'conf/**'
-      - 'assets/**'
-      - 'rust/**'
-      - 'tests/e2e/**'
-      - 'tests/fixtures/VERSION'
-      - 'main.nf'
-      - 'nextflow.config'
-      - 'nextflow_schema.json'
-      - 'versions.env'
-      - '.github/workflows/e2e.yml'
-      - '.github/actions/**'
-      - 'tests/fixtures/annotsv/class45.sh'
-      - 'tests/fixtures/consumer_export/sites.tsv.gz'
-      - 'tests/fixtures/families/stub_families.tsv'
-      - 'tests/fixtures/pharmcat/refblocks.g.vcf'
-      - 'tests/fixtures/sv/cnvpytor.vcf.in'
-      - 'tests/fixtures/sv/consensus-review-*.vcf.in'
-      - 'tests/fixtures/sv/delly.vcf.in'
-      - 'tests/fixtures/sv/manta.vcf.in'
-      - 'tests/fixtures/vcf/combined_allele_clinvar.vcf'
-      - 'tests/fixtures/vcf/combined_allele_sample.vcf'
-      - 'tests/fixtures/vcf/grch37_no_contigs.vcf'
   pull_request:
     branches: [main]
   schedule:
@@ -126,21 +95,23 @@ env:
   E2E_SECONDS: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.trace && 'prs-3-panel-measure=2900' || '' }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  # Never cancel a run on main half way; pull request runs may be
-  # replaced (build-fixture publishes MANIFEST.txt last, so a cancelled
-  # upload is rebuilt by the next run). A push run waits for the running
-  # one, and GitHub keeps one waiting run per group: a newer merge replaces
-  # the waiting one, so the next run on main tests every merge since the
-  # last one.
+  # A later main push cannot supersede an earlier push's release evidence.
+  # Pull request runs may be replaced as before.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-fixture:
+    needs: e2e-scope
     if: >-
-      github.event_name == 'push' || github.event_name == 'pull_request' ||
-      (github.event_name == 'workflow_dispatch' && inputs.job == 'build-fixture')
+      !cancelled() &&
+      ((github.event_name == 'push' && needs.e2e-scope.result == 'success' && needs.e2e-scope.outputs.run == 'true') ||
+       github.event_name == 'pull_request' ||
+       (github.event_name == 'workflow_dispatch' && inputs.job == 'build-fixture'))
     runs-on: ubuntu-latest
+    # Main-push runs can overlap, but fixture uploads are serialized.
+    concurrency:
+      group: e2e-fixture-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
     # VEP --database answers at Ensembl's pace: 20 to 60 minutes so far.
     timeout-minutes: 150
     permissions:
@@ -282,9 +253,9 @@ jobs:
   # it changes no path in the e2e scope, every case when it changes shared
   # wiring or carries the label e2e-full, else the smoke cases plus the cases
   # whose files, table rows or paths (scripts/ci/e2e-case-paths.tsv) it
-  # changed and the cases those need. Every case on a push, on schedule and
-  # on dispatch. Red when a case has no paths row; a red or missing answer
-  # turns e2e red, so a broken scope job never skips the gate.
+  # changed and the cases those need. On a push every case runs only if a
+  # pipeline path changed. Every case also runs on schedule or e2e dispatch.
+  # A missing case row or scope answer turns e2e red.
   e2e-scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -297,7 +268,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '0' || '1' }}
           persist-credentials: false
 
       - name: Every case has a paths row
@@ -310,12 +281,25 @@ jobs:
         id: scope
         env:
           EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          DISPATCH_JOB: ${{ inputs.job }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
+          if [ "$EVENT" = push ]; then
+            scope=$(scripts/ci/e2e-scope.sh scope)
+            mapfile -t paths <<< "$scope"
+            run=$(scripts/ci/push-paths.sh "$BEFORE" "${paths[@]}")
+            printf 'run=%s\nselect=all\n' "$run" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = workflow_dispatch ] && [ "$DISPATCH_JOB" != e2e ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$EVENT" != pull_request ]; then
             echo "A ${EVENT} run: every case runs." | tee -a "$GITHUB_STEP_SUMMARY"
             { echo "run=true"; echo "select=all"; } >> "$GITHUB_OUTPUT"
@@ -371,21 +355,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # The push paths filter is the scope a second time, because a filter
-      # cannot read env. A path in one list and not the other would start e2e
-      # on a pull request and never on main after the merge, or the reverse.
-      - name: The push paths are the e2e scope
-        run: |
-          want=$(scripts/ci/e2e-scope.sh scope)
-          have=$(awk '/^  push:/ {p = 1; next} p && /^  [a-z_]+:/ {exit}
-                      p && /^      - / {sub(/^      - /, ""); gsub(/\047/, ""); print}' .github/workflows/e2e.yml | LC_ALL=C sort)
-          if [ "$want" != "$have" ]; then
-            echo "::error::The push paths of e2e.yml differ from the scope of scripts/ci/e2e-scope.sh (< scope, > push paths):"
-            diff <(echo "$want") <(echo "$have") || true
-            exit 1
-          fi
-          echo "Push paths match the e2e scope: $(wc -l <<< "$have") entries."
 
       # Seconds, no network: a planted registry 500 must be tried again, and a
       # missing tag or a rate limit must not.
@@ -1244,12 +1213,7 @@ jobs:
   # A cancelled check blocks a merge as a red one does.
   e2e:
     needs: [e2e-scope, e2e-plan, og, e2e-base, e2e-shards]
-    if: >-
-      ${{ !cancelled() && (
-        github.event_name == 'pull_request' ||
-        github.event_name == 'push' ||
-        github.event_name == 'schedule' ||
-        (github.event_name == 'workflow_dispatch' && inputs.job == 'e2e')) }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1266,10 +1230,17 @@ jobs:
             echo "::error::e2e-scope ended ${SCOPE:-unknown}: no answer to which cases run, so e2e cannot pass."
             exit 1
           fi
-          if [ "$RUN" = false ]; then
-            echo "Nothing the e2e cases exercise changed: e2e passes without running." | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+          case "$RUN" in
+            true) ;;
+            false)
+              echo "No e2e cases are in scope for this run." | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::e2e-scope did not report whether to run the cases."
+              exit 1
+              ;;
+          esac
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.scope.outputs.skip != 'true'
@@ -1353,11 +1324,12 @@ jobs:
           if-no-files-found: ignore
 
   settle-doubts:
-    needs: build-fixture
+    needs: [build-fixture, e2e-scope]
     if: >-
       always() &&
       (needs.build-fixture.result == 'success' || needs.build-fixture.result == 'skipped') &&
-      (github.event_name == 'push' || github.event_name == 'pull_request' ||
+      ((github.event_name == 'push' && needs.e2e-scope.outputs.run == 'true') ||
+       github.event_name == 'pull_request' ||
        (github.event_name == 'workflow_dispatch' && inputs.job == 'settle-doubts'))
     runs-on: ubuntu-latest
     timeout-minutes: 120

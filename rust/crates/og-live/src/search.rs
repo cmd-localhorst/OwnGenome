@@ -19,14 +19,16 @@ type Stamp = (i128, u64);
 pub(crate) struct Sidecars(Mutex<HashMap<PathBuf, (Stamp, bool)>>);
 
 impl Sidecars {
-    fn allows(&self, path: &Path, stamp: Stamp, read: impl FnOnce() -> bool) -> bool {
+    fn allows(&self, path: &Path, stamp: Stamp, read: impl FnOnce() -> Option<bool>) -> bool {
         let mut cache = crate::state::lock(&self.0);
         if let Some(&(cached_stamp, allowed)) = cache.get(path)
             && cached_stamp == stamp
         {
             return allowed;
         }
-        let allowed = read();
+        let Some(allowed) = read() else {
+            return false;
+        };
         cache.insert(path.to_owned(), (stamp, allowed));
         allowed
     }
@@ -61,7 +63,7 @@ pub(crate) fn cached_file_state(
         && let Some(stamp) = crate::state::file_stamp(&p)
         && (show_secondary
             || cache.allows(&p, stamp, || {
-                std::fs::read(&p).is_ok_and(|body| filtered_json(&body))
+                std::fs::read(&p).ok().map(|body| filtered_json(&body))
             }))
     {
         o.insert("file".to_owned(), Value::Str(name));
@@ -70,10 +72,11 @@ pub(crate) fn cached_file_state(
     Value::Object(o)
 }
 
+/// Check the markers on the exact legacy sidecar bytes being considered.
 pub(crate) fn filtered_json(body: &[u8]) -> bool {
     pycompat::json::loads(&String::from_utf8_lossy(body))
         .as_ref()
-        .is_ok_and(og_summary::secondary_findings::filtered)
+        .is_ok_and(og_summary::secondary_findings::annotsv_spans_filtered)
 }
 
 /// `plugins.search` of `state.json`: `{file, mtime}` of the run's
@@ -90,9 +93,10 @@ mod tests {
     fn sidecar_marker_is_read_once_per_file_version() {
         let cache = Sidecars::default();
         let path = Path::new("S/S_search_index.json");
-        assert!(!cache.allows(path, (1, 10), || false));
+        assert!(!cache.allows(path, (1, 10), || None));
+        assert!(!cache.allows(path, (1, 10), || Some(false)));
         assert!(!cache.allows(path, (1, 10), || panic!("unchanged file was read")));
-        assert!(cache.allows(path, (2, 10), || true));
+        assert!(cache.allows(path, (2, 10), || Some(true)));
         assert!(cache.allows(path, (2, 10), || panic!("unchanged replacement was read")));
     }
 

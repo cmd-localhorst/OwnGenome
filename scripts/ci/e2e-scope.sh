@@ -10,8 +10,7 @@
 #            e2e-case-paths.tsv, every row names a case, a base case's row is
 #            "-" and every glob matches a tracked file, and only files inside
 #            the e2e scope. It names each fault.
-#   scope    prints the e2e scope as the push paths of e2e.yml are written
-#            (a directory as DIR/**, then the single files), sorted.
+#   scope    prints the e2e push path globs and single files, sorted.
 #   rows     reads `git diff -U0` output of the two case tables
 #            (e2e-case-paths.tsv, e2e-case-times.tsv) on stdin and prints the
 #            case of every added or removed row, once each.
@@ -44,7 +43,7 @@ TIMES=${E2E_TIMES:-${REPO}/scripts/ci/e2e-case-times.tsv}
 export LC_ALL=C
 
 # The paths the e2e cases exercise. A pull request that changes none of them
-# runs no case. The push paths of e2e.yml are the same list (e2e-plan checks).
+# runs no case. On a main push, e2e.yml passes these globs to push-paths.sh.
 SCOPE_DIRS=(scripts modules workflows bin conf assets rust tests/e2e .github/actions)
 SCOPE_FILES=(tests/fixtures/VERSION main.nf nextflow.config nextflow_schema.json versions.env .github/workflows/e2e.yml
   # The committed fixtures the cases read (their rows name them too).

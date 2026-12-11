@@ -2,7 +2,8 @@
 # Step 39 and the Nextflow COUPLE_CARRIER wiring with AnnotSV's benign loss
 # set, on synthetic Delly calls of two partners, CSV_A (female) and CSV_B
 # (male), in a GENOME_DIR of their own. Coordinates are the real spans of
-# assets/carrier_genes.tsv; the exons are 100 bp at each gene's middle.
+# assets/carrier_genes.tsv; the exons are 100 bp at each gene's middle and
+# name their gene in column four, as the GENCODE exon BED does.
 #   - CSV_A: a 30 bp deletion over an ASPA exon, a 5 kb deletion over HEXA
 #     that matches a common deletion of the benign set (breakpoints 100 to 200
 #     bp off), and a 5 kb deletion over SMPD1 with no common match. CSV_B: the
@@ -11,8 +12,8 @@
 #   - with the benign set under GENOME_DIR/annotsv_annotations (where setup.sh
 #     puts it), step 39 reports SMPD1 as CSV_A's only, and neither ASPA (too
 #     short) nor HEXA (common); the report counts both and says the filter ran;
-#   - red control: without the set, HEXA is shared (1 in 2 per pregnancy, the
-#     false risk the filter removes), ASPA still is not reported, and the
+#   - red control: without the set, HEXA is shared (listed for review, the
+#     false finding the filter removes), ASPA still is not reported, and the
 #     report says common deletions were not filtered;
 #   - a stub run of the pipeline with --pedigree, clinvar and delly stages the
 #     benign set into COUPLE_CARRIER when --annotsv_annotations holds it, and
@@ -35,8 +36,8 @@ read -r H_C H_M <<< "$(mid HEXA)"
 read -r S_C S_M <<< "$(mid SMPD1)"
 check "ASPA, HEXA and SMPD1 are in the carrier list" test -n "${A_M:-}" -a -n "${H_M:-}" -a -n "${S_M:-}"
 
-printf '%s\t%s\t%s\n' "$A_C" $((A_M - 50)) $((A_M + 50)) "$H_C" $((H_M - 50)) $((H_M + 50)) \
-  "$S_C" $((S_M - 50)) $((S_M + 50)) | sort -k1,1 -k2,2n > "${C}/reference/exons.bed"
+printf '%s\t%s\t%s\t%s\n' "$A_C" $((A_M - 50)) $((A_M + 50)) ASPA "$H_C" $((H_M - 50)) $((H_M + 50)) HEXA \
+  "$S_C" $((S_M - 50)) $((S_M + 50)) SMPD1 | sort -k1,1 -k2,2n > "${C}/reference/exons.bed"
 
 # del CHROM POS END GT RDCN: a PASS Delly 2.x deletion record
 del() { printf '%s\t%s\t.\tN\t<DEL>\t60\tPASS\tIMPRECISE;SVTYPE=DEL;END=%s\tGT:FT:RDCN\t%s:PASS:%s\n' "$@"; }
@@ -76,7 +77,7 @@ cat "$T" 2>/dev/null | cut -f1,5,6,8,10
 check "step 39 found the benign set where setup.sh puts it" grep -q "Common deletions: ${BEN}" "$STEP_LOG"
 check_eq "with the benign set: SMPD1 is CSV_A's only, nothing else" "$(genes_of "$T")" SMPD1:one_partner
 check "SMPD1: the 5 kb deletion with read depth and no common match" \
-  has '^deletion chr11:[0-9]+-[0-9]+ \(5\.0 kb\) het, 1 exon of the gene \(Delly\)$' "$(col "$T" SMPD1 findings_a)"
+  has '^deletion chr11:[0-9]+-[0-9]+ \(5\.0 kb\) het, 1 exon of the gene \(Delly candidate\)$' "$(col "$T" SMPD1 findings_a)"
 check "the report counts the short and the common deletion of CSV_A, and the common one of CSV_B" \
   sh -c "grep -qF '| CSV_A | 0 / 0 | 1 over exons of listed genes; 1 shorter than 50 bp set aside; 1 set aside as common deletions |' '$MD' &&
          grep -qF '| CSV_B | 0 / 0 | 0 over exons of listed genes; 1 set aside as common deletions |' '$MD'"
@@ -89,7 +90,7 @@ CARRIER_BENIGN_SV="${C}/reference/none.bed" run_step 39-couple.sh couple "${C}/p
 check_step_exit 39-couple.sh
 cat "$T" 2>/dev/null | cut -f1,5,6,8,10
 check_eq "red: without the set, HEXA (the common deletion in both) is shared" "$(col "$T" HEXA result)" shared
-check_eq "red: and reported as a risk, 1 in 2 per pregnancy" "$(col "$T" HEXA offspring_risk)" "1 in 2 per pregnancy"
+check_eq "red: and listed for review, though the filter would have removed it" "$(col "$T" HEXA offspring_risk)" "condition-specific review"
 check "the 30 bp ASPA deletion is still not reported" test -z "$(col "$T" ASPA result)"
 check "the report says common deletions were not filtered, for each partner" \
   sh -c "grep -q 'Common deletions: not filtered, no benign SV set was given' '$MD' &&

@@ -154,4 +154,102 @@ done
 check "control: the comparison sees a difference" bash -c '! cmp -s "$1" "$2"' _ \
   "${G}/${U}/chip/${U}_chip.tsv" "${NF_OUT}/${N}/chip/${N}_chip.tsv"
 
+# Keep these resources local to the case. The other runs above exercise
+# step 49 without a germline resource or a contamination estimate.
+chip_contamination() {
+  local GENOME_DIR="$T/contamination" mix=chipmix
+  export GENOME_DIR
+  local S="$GENOME_DIR" C="$GENOME_DIR/somatic"
+  local common=small_exac_common_3.hg38.vcf.gz germline=af-only-gnomad.hg38.vcf.gz
+  local P="$mix/chip/${mix}_chip" chrom pos ref alt
+  local slices="$REPO/tests/e2e/data/chip-contamination"
+  mkdir -p "$C" "$S/reference/ensembl" "$S/$mix/aligned"
+  rm -f "$C/$common" "$C/$common.tbi"
+  ln -f "$REF" "${REF}.fai" "${REF%.fasta}.dict" "$S/reference/" || return 1
+  ln -f "$GFF" "$S/reference/ensembl/" || return 1
+
+  # Verify the public slices before building indexes or generating reads.
+  (cd "$slices" && sha256sum --quiet -c SHA256SUMS) || return 1
+  bcf view -Oz -o "somatic/$germline" --write-index=tbi - < "$slices/${germline%.gz}" || return 1
+  # Hold ExAC away from the path step 49 detects until run two.
+  bcf view -Oz -o somatic/held.vcf.gz --write-index=tbi - < "$slices/${common%.gz}" || return 1
+  bcf query -f '%CHROM\t%POS\t%REF\t%ALT\t%INFO/AF\n' somatic/held.vcf.gz > "$C/markers.tsv" || return 1
+  read -r chrom pos ref alt < <(bcf query -f '%CHROM\t%POS\t%REF\t%ALT\n' "somatic/$germline") || return 1
+  awk '$4 == "ASXL1"' "$T/chip.bed" > "$C/asxl1.bed"
+
+  # Generate an aligned read pileup on the public reference. At each common
+  # site the background is hom-ref and 20% of the reads are drawn from a
+  # mixture with the resource's allele frequency. The focal SNP instead
+  # models a heterozygous contaminant, with 10 ALT reads out of 100.
+  awk -v OFS='\t' '{print $1, $2, $3, $4, int(20 * $5 + 0.5)}' "$C/markers.tsv" > "$C/mix.tsv"
+  printf '%s\t%s\t%s\t%s\t10\n' "$chrom" "$pos" "$ref" "$alt" >> "$C/mix.tsv"
+  # Seed high-confidence calls away from the focal SNP so FilterMutectCalls
+  # can learn a threshold even after it classifies the focal SNP as contamination.
+  awk -v OFS='\t' -v focal="$pos" '
+    { for (p = $2 + 150; p < $3 - 150 && count < 3; p += 400) {
+        if (p >= focal - 400 && p <= focal + 400) continue
+        print $1, p, ".", ".", 25
+        count++
+      }
+    }' "$C/asxl1.bed" >> "$C/mix.tsv"
+  awk '{print $1 ":" ($2 - 120) "-" ($2 + 150)}' "$C/mix.tsv" > "$C/windows.txt"
+  dk "$SAMTOOLS_IMAGE" samtools faidx -n 0 -r "$C/windows.txt" "$REF" > "$C/bases.fa" || return 1
+  {
+    printf '@HD\tVN:1.6\tSO:unsorted\n'
+    awk -v OFS='\t' '{ print "@SQ", "SN:" $1, "LN:" $2 }' "${REF}.fai"
+    printf '@RG\tID:mix\tSM:%s\tPL:ILLUMINA\n' "$mix"
+    awk -v OFS='\t' '
+      FNR == NR {
+        key = $1 ":" ($2 - 120) "-" ($2 + 150)
+        chr[key] = $1; pos[key] = $2; ref[key] = $3; alt[key] = $4; n[key] = $5
+        next
+      }
+      /^>/ { key = substr($0, 2); next }
+      {
+        seq = toupper($0)
+        center = substr(seq, 121, 1)
+        if (length(seq) != 271 || center !~ /^[ACGT]$/) exit 1
+        if (ref[key] == ".") alt[key] = (center == "A" ? "C" : "A")
+        else if (center != ref[key]) exit 1
+        qual = sprintf("%150s", ""); gsub(/ /, "I", qual)
+        for (i = 0; i < 100; i++) {
+          offset = 121 - i
+          read_bases = substr(seq, i + 1, 150)
+          if ((i * 37) % 100 < n[key])
+            read_bases = substr(read_bases, 1, offset - 1) alt[key] substr(read_bases, offset + 1)
+          print "read" FNR "_" i, (i % 2 ? 16 : 0), chr[key], pos[key] - 120 + i, 60, "150M", "*", 0, 0, read_bases, qual, "RG:Z:mix"
+        }
+      }' "$C/mix.tsv" "$C/bases.fa" || return 1
+  } > "$C/mix.sam"
+  dk "$SAMTOOLS_IMAGE" samtools sort -o "$S/$mix/aligned/${mix}_sorted.bam" "$C/mix.sam" \
+    && dk "$SAMTOOLS_IMAGE" samtools index "$S/$mix/aligned/${mix}_sorted.bam" || return 1
+
+  # Same reads and germline resource in both runs. Turning on common sites
+  # must be what turns a passing focal call into a contamination call.
+  run_step 49-chip.sh "$mix"
+  check_step_exit "49-chip.sh (gnomAD only)"
+  focal_filter() {
+    bcf query -r "$chrom:$pos-$pos" -f '%REF\t%ALT\t%FILTER\n' "${P}_filtered.vcf.gz" \
+      | awk -v r="$ref" -v a="$alt" '$1 == r && $2 == a { print $3 }'
+  }
+  check_eq "the focal SNP passes with gnomAD alone" "$(focal_filter)" PASS
+  mv -f "$C/held.vcf.gz" "$C/$common"
+  mv -f "$C/held.vcf.gz.tbi" "$C/$common.tbi"
+  run_step 49-chip.sh "$mix"
+  check_step_exit "49-chip.sh (gnomAD and common sites)"
+  # shellcheck disable=SC2016  # awk program
+  check "the estimated contamination is near the planted 20%" \
+    awk -v sample="$mix" '$1 == sample && $2 >= 0.15 && $2 <= 0.25 { good = 1 } END { exit !good }' \
+      "$S/${P}_contamination.table"
+  local header
+  header=$(bcf view -h "${P}_filtered.vcf.gz") || return 1
+  check "Mutect2 used the gnomAD germline resource" \
+    has '^##GATKCommandLine=<ID=Mutect2,.*--germline-resource /genome/somatic/af-only-gnomad\.hg38\.vcf\.gz([[:space:]]|")' "$header"
+  check "FilterMutectCalls used the calculated contamination table" \
+    has "^##GATKCommandLine=<ID=FilterMutectCalls,.*--contamination-table /genome/${P}_contamination\\.table([[:space:]]|\")" "$header"
+  check "the focal SNP is filtered for contamination when both resources are installed" \
+    has '(^|;)contamination(;|$)' "$(focal_filter)"
+}
+chip_contamination || fail "could not prepare the CHIP contamination case"
+
 finish

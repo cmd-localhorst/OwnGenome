@@ -22,7 +22,7 @@ mounts=(-v "$PGP_ROOT/bin:/pgp-bin:ro" -v "$sample_dir:$target")
 args=()
 [ "$#" -eq 0 ] || args+=("$1")
 if [ "$command" = finish ]; then
-  args+=("$2")
+  args=("$@")
 elif [ "$#" -eq 2 ]; then
   mounts+=(-v "$2:/staging:ro")
   args+=(/staging)

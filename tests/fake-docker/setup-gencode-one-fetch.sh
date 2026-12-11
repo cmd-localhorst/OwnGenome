@@ -27,11 +27,13 @@ EXONS="${GENOME_DIR}/reference/gencode.v${REL}.basic.exons.bed"
 SERVED="${CASE_WORK}/served"
 mkdir -p "$SERVED"
 # Two genes on two contigs; the first gene's exon 1 is listed by two
-# transcripts, so it must come out once.
+# transcripts, so it must come out once. Only GENEB's exons come from a
+# protein-coding transcript. One of its exon rows has no gene name.
 {
   printf 'chr2\tHAVANA\tgene\t1001\t5000\t.\t+\t.\tgene_name "GENEB";\n'
-  printf 'chr2\tHAVANA\texon\t4001\t5000\t.\t+\t.\tgene_name "GENEB";\n'
-  printf 'chr2\tHAVANA\texon\t1001\t1200\t.\t+\t.\tgene_name "GENEB";\n'
+  printf 'chr2\tHAVANA\texon\t4001\t5000\t.\t+\t.\tgene_name "GENEB"; transcript_type "protein_coding";\n'
+  printf 'chr2\tHAVANA\texon\t1001\t1200\t.\t+\t.\tgene_name "GENEB"; transcript_type "protein_coding";\n'
+  printf 'chr2\tHAVANA\texon\t1501\t1600\t.\t+\t.\ttranscript_type "protein_coding";\n'
   printf 'chr1\tHAVANA\tgene\t101\t900\t.\t+\t.\tgene_name "GENEA";\n'
   printf 'chr1\tHAVANA\ttranscript\t101\t900\t.\t+\t.\tgene_name "GENEA";\n'
   printf 'chr1\tHAVANA\texon\t101\t300\t.\t+\t.\tgene_name "GENEA";\n'
@@ -49,8 +51,8 @@ FAKE_DOWNLOAD_DIR="$SERVED" run_expect 3 setup "${SCRIPTS}/setup.sh" "$GENOME_DI
 [ -s "$EXONS" ] || fail "setup.sh wrote no ${EXONS}"
 [ "$(cut -f3 "$GENES" | sort -u | tr '\n' ' ')" = "gene " ] || fail "the gene file holds other lines: $(cut -f3 "$GENES" | sort -u | tr '\n' ' ')"
 [ "$(wc -l < "$GENES" | tr -d ' ')" -eq 2 ] || fail "the gene file has $(wc -l < "$GENES") lines, expected 2"
-want=$(printf 'chr1\t100\t300\nchr1\t700\t900\nchr2\t1000\t1200\nchr2\t4000\t5000')
-[ "$(cat "$EXONS")" = "$want" ] || fail "the exon BED is not each exon once, 0-based and sorted: $(tr '\n\t' '| ' < "$EXONS")"
+want=$(printf 'chr1\t100\t300\tnoncoding\nchr1\t700\t900\tnoncoding\nchr2\t1000\t1200\tGENEB\nchr2\t1500\t1600\t.\nchr2\t4000\t5000\tGENEB')
+[ "$(cat "$EXONS")" = "$want" ] || fail "the exon BED is not each exon once, 0-based, sorted and named by its protein-coding gene: $(tr '\n\t' '| ' < "$EXONS")"
 [ -s "${GENOME_DIR}/downloads/${GTF}" ] || fail "setup.sh did not keep the GTF download in the downloads folder"
 output_has setup "\[OK\] GENCODE ${REL} gene coordinates \(step 08\): "
 output_has setup "\[OK\] GENCODE ${REL} exons \(steps 06 and 17\) already present\."

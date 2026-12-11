@@ -36,6 +36,12 @@ fn smn1_pair(summary: &Summary) -> &Value {
     val(data(summary, "paralogs"), "smn1")
 }
 
+const COUPLE_RERUN: &str = "Rerun step 39 for a condition-specific assessment.";
+
+fn current_couple_assessment(row: &Value) -> bool {
+    matches!(string(row, "genotype_model"), "." | "ar_het_cross")
+}
+
 pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
     let mut out = Adapter::default();
     match id {
@@ -87,11 +93,12 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                     "not checked".into()
                 };
                 let version = text_or(val(sf, "version"), "ACMG SF");
+                let (clinvar, suffix) = acmg_sf::clinvar_count(&record)?;
                 out.fact(
                     format!("{version}: ClinVar P/LP in its genes"),
-                    list(val(sf, "clinvar_hits")).len().to_string(),
+                    format!("{clinvar}{suffix}"),
                 );
-                out.fact("High-impact rare variants in its genes", high);
+                out.fact("Rare HIGH-impact predictions for review", high);
                 out.attention = ["clinvar_hits", "high_impact", "structural", "not_reported"]
                     .iter()
                     .any(|k| truthy(val(sf, k)));
@@ -214,8 +221,18 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                                 "condition",
                             ],
                         );
-                        let mut result = og_summary::collect::phase::interpretation(c)
-                            .map_or_else(|| ".".to_owned(), |(meaning, _)| meaning.to_owned());
+                        let held = str_val(val(c, "call_evidence"));
+                        let meaning = carrier_interpretation(c).map(|(meaning, _)| meaning);
+                        let mut result = match (meaning, held) {
+                            (Some(meaning), "") => meaning.to_owned(),
+                            (None, "") => ".".to_owned(),
+                            (Some(meaning), held)
+                                if meaning.trim_end_matches('.') != held.trim_end_matches('.') =>
+                            {
+                                format!("{}. {held}", meaning.trim_end_matches('.'))
+                            }
+                            (_, held) => held.to_owned(),
+                        };
                         let notes = two_hits::evidence_notes(&D::new(c, "carrier"))?;
                         if !notes.is_empty() {
                             result.push_str(&format!(" ({notes})"));
@@ -263,25 +280,33 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
             out.fact("Partner", cell(val(d, "partner")));
             let shared = array(d, "shared")?;
             let x_linked = array(d, "x_linked")?;
-            out.fact("Genes where both carry a change", shared.len().to_string());
+            out.fact("Shared-gene findings", shared.len().to_string());
             out.fact("X-linked findings", x_linked.len().to_string());
             out.fact(
-                "Genes where only one partner carries a change",
-                format!(
-                    "{}, unless the other partner carries something the screen does not see",
-                    default(d, "one_partner", "0")
-                ),
+                "Genes with findings in one partner",
+                default(d, "one_partner", "0"),
             );
-            let rows = [("Both carry", shared), ("X-linked", x_linked)]
+            let rows = [("Both have findings", shared), ("X-linked", x_linked)]
                 .into_iter()
                 .flat_map(|(label, items)| {
                     items.iter().map(move |x| {
-                        let mut r = vec![label.to_owned()];
-                        r.extend(row(
-                            x,
-                            &["gene", "condition", "risk", "own", "partner_findings"],
-                        ));
-                        r
+                        let current = current_couple_assessment(x);
+                        vec![
+                            label.to_owned(),
+                            cell(val(x, "gene")),
+                            if current {
+                                cell(val(x, "condition"))
+                            } else {
+                                ".".to_owned()
+                            },
+                            if current {
+                                cell(val(x, "risk"))
+                            } else {
+                                COUPLE_RERUN.to_owned()
+                            },
+                            cell(val(x, "own")),
+                            cell(val(x, "partner_findings")),
+                        ]
                     })
                 })
                 .collect();
@@ -290,7 +315,7 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                     "Result",
                     "Gene",
                     "Condition",
-                    "Chance for a child",
+                    "Reproductive assessment",
                     "This person",
                     "Partner",
                 ],
@@ -359,19 +384,27 @@ pub(super) fn clinical_findings(summary: &Summary, found: &mut Vec<Finding>) {
             .zip(counted)
             .map(|(r, counted)| {
                 let condition = acmg_sf::listed_condition(sf_record, &r.0)?;
-                Ok((acmg_sf::lede(&r.0, condition.as_deref(), counted), r))
+                Ok((
+                    acmg_sf::lede(&r.0, condition.as_deref(), counted),
+                    counted,
+                    r,
+                ))
             })
             .collect::<Read<Vec<_>>>()
     };
     match selection_error.cloned().map_or_else(displayed, Err) {
         Ok(rows) => {
-            for (lede, (gene, variant, genotype, why)) in rows {
+            for (lede, counted, (gene, variant, genotype, why)) in rows {
                 found.push(
                     Finding::new(
-                        Level::Act,
+                        if counted { Level::Act } else { Level::Review },
                         "clinical-filter",
                         &["sf", &gene, &variant],
-                        format!("Secondary finding in {gene}"),
+                        if counted {
+                            format!("Secondary finding in {gene}")
+                        } else {
+                            format!("Variant to review in {gene}")
+                        },
                         lede,
                     )
                     .gene(&s(&gene))
@@ -384,7 +417,14 @@ pub(super) fn clinical_findings(summary: &Summary, found: &mut Vec<Finding>) {
                     .evidence("Variant", &s(&variant))
                     .evidence("Genotype", &s(&genotype))
                     .evidence("Reporting list", &s(&sf_list))
-                    .evidence("Why it is reported", &s(&why)),
+                    .evidence(
+                        if counted {
+                            "Why it is reported"
+                        } else {
+                            "Evidence to review"
+                        },
+                        &s(&why),
+                    ),
                 );
             }
         }
@@ -396,7 +436,27 @@ pub(super) fn clinical_findings(summary: &Summary, found: &mut Vec<Finding>) {
         )),
     }
     for row in rows(val(sf, "not_reported")) {
-        if let Some((meaning, _)) = og_summary::collect::phase::interpretation(row) {
+        if matches!(
+            str_val(val(row, "severity")),
+            "hypomorph" | "pseudodeficiency"
+        ) {
+            continue;
+        }
+        let rule_condition = str_val(val(row, "rule_condition"));
+        let saved = str_val(val(row, "reason"));
+        let held = match get(row, "call_evidence") {
+            Some(Value::Str(held)) => Some(held.as_str()),
+            _ => None,
+        };
+        let reason_is_hold =
+            held.is_some_and(|held| held.trim_end_matches('.') == saved.trim_end_matches('.'));
+        let reason = if !rule_condition.is_empty() {
+            Some(rule_condition)
+        } else if !reason_is_hold
+            && (truthy(val(row, "condition_not_acmg")) || (held.is_some() && !saved.is_empty()))
+        {
+            Some(saved).filter(|text| !text.is_empty())
+        } else if let Some(reason) = held {
             let gene = val(row, "gene");
             let g = text_or_null(gene);
             let variant = text_or_null(val(row, "variant"));
@@ -405,37 +465,58 @@ pub(super) fn clinical_findings(summary: &Summary, found: &mut Vec<Finding>) {
                     Level::Review,
                     "clinical-filter",
                     &["sf-apart", &g, &variant],
-                    format!("{g}: {meaning}"),
-                    format!("{g} {variant}: {meaning}."),
+                    format!("Unconfirmed variant in {g}"),
+                    format!("{g} {variant}. {reason}."),
                 )
                 .gene(gene)
                 .variant(VariantKey::parse(&variant))
-                .event_if_none(EventKey::parse(&variant))
-                .evidence("Variant", &s(&variant))
-                .evidence("Evidence gaps", val(row, "evidence_notes")),
+                .evidence("Call", &s(reason)),
             );
+            continue;
+        } else {
+            og_summary::collect::phase::interpretation(row).map(|(meaning, _)| meaning)
+        };
+        if let Some(meaning) = reason {
+            let gene = val(row, "gene");
+            let g = text_or_null(gene);
+            let variant = text_or_null(val(row, "variant"));
+            let mut text = format!("{g} {variant}: {}.", meaning.trim_end_matches('.'));
+            // Keep the confirmation hold beside a distinct gene-rule reason.
+            if let Some(held) =
+                held.filter(|held| held.trim_end_matches('.') != meaning.trim_end_matches('.'))
+            {
+                text.push_str(&format!(" {}.", held.trim_end_matches('.')));
+            }
+            let mut finding = Finding::new(
+                Level::Review,
+                "clinical-filter",
+                &["sf-apart", &g, &variant],
+                format!("{g}: {meaning}"),
+                text,
+            )
+            .gene(gene)
+            .variant(VariantKey::parse(&variant))
+            .event_if_none(EventKey::parse(&variant))
+            .evidence("Variant", &s(&variant))
+            .evidence("Evidence gaps", val(row, "evidence_notes"));
+            if let Some(held) = held {
+                finding = finding.evidence("Call", &s(held));
+            }
+            found.push(finding);
         }
     }
-    for x in rows(val(data(summary, "cpsr"), "plp")) {
-        add_row(found, "cpsr", Level::Act, || {
+    let cpsr_rows = rows(val(data(summary, "cpsr"), "plp"));
+    for x in cpsr_rows {
+        add_row(found, "cpsr", Level::Review, || {
             object_row(x)?;
-            let gene = val(x, "gene");
-            let variant = val(x, "variant");
-            Ok(Some(Finding::new(Level::Act, "cpsr", &["cpsr", &text_or_null(gene), &text_or_null(variant)],
-                format!("Cancer predisposition ({})", text(gene)),
-                format!("CPSR grades this change in {} as {}: it can raise the risk of some cancers. It is not a diagnosis of cancer.",
-                    text(gene), text(val(x, "final")))).gene(gene)
-                .variant(VariantKey::parse(&text_or_null(variant)))
-                .detail(format!("{} {}", text(gene), text(variant)))
-                .evidence_fields(x, &[("Class", "final"), ("ClinVar", "clinvar")])
-                .evidence("Call", &if truthy(val(x, "low_confidence")) { s("low confidence") } else { Value::Null })))
+            Ok(Some(cpsr_finding(x, cpsr_rows)))
         });
     }
     for gene in two_hit {
         // The alleles the carrier list reads in the gene: their ClinVar rows
         // are these two hits, not findings of their own.
         let alleles = carrier_rows(car)
-            .filter(|c| str_val(val(c, "gene")) == gene)
+            .filter(|c| str_val(val(c, "gene")) == gene && get(c, "call_evidence").is_none())
             .chain(
                 rows(val(val(car, "two_hits"), "genes"))
                     .iter()
@@ -445,11 +526,11 @@ pub(super) fn clinical_findings(summary: &Summary, found: &mut Vec<Finding>) {
             .collect();
         found.push(
             Finding::new(
-                Level::Act,
+                Level::Review,
                 "carrier-list",
                 &["two-hits", gene],
-                format!("Two changes in {gene}"),
-                format!("{gene}: {}.", og_summary::collect::phase::UNPHASED),
+                format!("Deletion and sequence finding in {gene}"),
+                format!("{gene}: {}.", og_summary::collect::phase::UNCLEAR),
             )
             .gene(&s(gene))
             .absorbs(alleles),
@@ -457,12 +538,167 @@ pub(super) fn clinical_findings(summary: &Summary, found: &mut Vec<Finding>) {
     }
 }
 
+fn cpsr_finding(row: &Value, rows: &[Value]) -> Finding {
+    use og_summary::collect::cpsr::{classifications_disagree, is_pathogenic_class};
+
+    const COMPARE_CLASSES: &str = "Compare the classifications before drawing a conclusion.";
+
+    let gene = val(row, "gene");
+    let variant = val(row, "variant");
+    let gene_name = text_or_null(gene);
+    let variant_label = text_or_null(variant);
+    let final_class = str_val(val(row, "final"));
+    let final_plp = is_pathogenic_class(final_class);
+    let clinvar = str_val(val(row, "clinvar"));
+    let cpsr = str_val(val(row, "cpsr"));
+    let disagreement = classifications_disagree(clinvar, cpsr)
+        || classifications_disagree(clinvar, final_class)
+        || classifications_disagree(cpsr, final_class);
+    let recessive = str_val(val(row, "inheritance")).eq_ignore_ascii_case("AR");
+    let heterozygous = matches!(
+        str_val(val(row, "genotype")).to_ascii_lowercase().as_str(),
+        "heterozygous" | "het" | "0/1" | "1/0" | "0|1" | "1|0"
+    );
+    let low_confidence = truthy(val(row, "low_confidence"));
+    let flagged_reads = str_val(val(val(row, "cdna"), "check")) == "flagged";
+    let authority = str_val(val(row, "authority"));
+    let held = match get(row, "call_evidence") {
+        Some(Value::Str(reason)) => Some(reason.as_str()),
+        _ => None,
+    };
+    let mut description = if let Some(reason) = held {
+        format!(
+            "{gene_name} {variant_label}. {}.",
+            reason.trim_end_matches('.')
+        )
+    } else if authority.is_empty() {
+        format!("CPSR reports {gene_name} as {final_class}.")
+    } else {
+        format!(
+            "CPSR reports {gene_name} as {final_class}, with {authority} as the classification source."
+        )
+    };
+    let (level, title) = if held.is_some() {
+        (
+            Level::Review,
+            format!("Unconfirmed CPSR match in {gene_name}"),
+        )
+    } else if disagreement || !final_plp {
+        description.push(' ');
+        description.push_str(COMPARE_CLASSES);
+        (
+            Level::Review,
+            format!("CPSR classification review ({gene_name})"),
+        )
+    } else if low_confidence || flagged_reads {
+        description.push_str(" This call needs confirmation.");
+        (Level::Review, format!("CPSR call for review ({gene_name})"))
+    } else if recessive {
+        let mut other_pathogenic_calls = rows.iter().filter(|other| {
+            val(other, "gene") == gene
+                && val(other, "variant") != variant
+                && is_pathogenic_class(str_val(val(other, "final")))
+        });
+        let held_partner = other_pathogenic_calls
+            .clone()
+            .any(|other| matches!(get(other, "call_evidence"), Some(Value::Str(_))));
+        if heterozygous && other_pathogenic_calls.next().is_none() {
+            description.push_str(
+                " CPSR found one heterozygous variant of this class in this recessive gene. \
+                 This is compatible with carrier status.",
+            );
+            (
+                Level::Carrier,
+                format!("Possible carrier finding ({gene_name})"),
+            )
+        } else {
+            if heterozygous && held_partner {
+                description.push_str(concat!(
+                    " Another variant of this class in the same gene needs confirmation.",
+                    " Review the combined genotype after confirmation."
+                ));
+            } else {
+                description
+                    .push_str(" The genotype and phase need review for this recessive condition.");
+            }
+            (
+                Level::Review,
+                format!("CPSR recessive finding ({gene_name})"),
+            )
+        }
+    } else {
+        description.push_str(
+            " This is a variant classification. Personal cancer risk depends on the \
+             associated condition, the genotype, and other clinical evidence.",
+        );
+        (Level::Act, format!("Cancer predisposition ({gene_name})"))
+    };
+    let (key, detail) = if held.is_some() {
+        ("cpsr-array", String::new())
+    } else {
+        ("cpsr", format!("{gene_name} {variant_label}"))
+    };
+    let mut finding = Finding::new(
+        level,
+        "cpsr",
+        &[key, &gene_name, &variant_label],
+        title,
+        description,
+    )
+    .gene(gene)
+    .variant(VariantKey::parse(&variant_label))
+    .detail(detail)
+    .evidence_fields(
+        row,
+        &[
+            ("Class", "final"),
+            ("Classification source", "authority"),
+            ("ClinVar", "clinvar"),
+            ("CPSR's own class", "cpsr"),
+            ("Genotype", "genotype"),
+            ("Inheritance", "inheritance"),
+        ],
+    )
+    .evidence(
+        "Call",
+        &if let Some(reason) = held {
+            s(reason)
+        } else if low_confidence {
+            s("low confidence")
+        } else {
+            Value::Null
+        },
+    );
+    // The comparison stays with the evidence when another source presents the allele.
+    if held.is_some() && disagreement {
+        finding = finding.evidence("CPSR classification conflict", &s(COMPARE_CLASSES));
+    }
+    finding.close_with_act = true;
+    finding
+}
+
+fn definitive_carrier_assessment(meaning: &str) -> bool {
+    matches!(
+        meaning,
+        og_summary::collect::phase::TWO | og_summary::collect::phase::HEMI
+    )
+}
+
+fn carrier_interpretation(row: &Value) -> Option<(&'static str, Vec<&str>)> {
+    carrier::interpretation(row).filter(|(meaning, _)| {
+        !matches!(get(row, "call_evidence"), Some(Value::Str(_)))
+            || !definitive_carrier_assessment(meaning)
+    })
+}
+
 fn is_dominant_carrier_only(c: &Value) -> bool {
     let gt = text_or(val(c, "genotype"), "");
     if matches!(gt.as_str(), "hom" | "hemizygous") {
         return false;
     }
-    if og_summary::collect::phase::interpretation(c).is_some() {
+    if matches!(get(c, "call_evidence"), Some(Value::Str(_)))
+        || carrier::interpretation(c).is_some()
+    {
         return false;
     }
     let pair = text_or(val(c, "pair"), "");
@@ -485,7 +721,7 @@ pub(super) fn family_findings(summary: &Summary, found: &mut Vec<Finding>) {
         add_row(found, "carrier-list", Level::Act, || {
             object_row(c)?;
             let gene = val(c, "gene");
-            if paired.contains(&gene) {
+            if paired.contains(&gene) && get(c, "call_evidence").is_none() {
                 return Ok(None);
             }
             let g = text(gene);
@@ -498,18 +734,30 @@ pub(super) fn family_findings(summary: &Summary, found: &mut Vec<Finding>) {
                 ("Stars", "stars"),
                 ("Inheritance", "inheritance"),
             ];
-            let result = og_summary::collect::phase::interpretation(c);
+            const DMD_FOLLOW_UP: &str = "Ask a clinician about confirmation, cardiac assessment and how the variant can be passed on.";
+            let result = carrier_interpretation(c);
             let name = text_or(condition, &g);
             let (level, title, lede) = if let Some((meaning, _)) = &result {
-                let level = if *meaning == og_summary::collect::phase::TWO {
+                let level = if definitive_carrier_assessment(meaning) {
                     Level::Act
                 } else {
                     Level::Review
                 };
+                let lede = if g == "DMD"
+                    && gt == "het"
+                    && *meaning == og_summary::collect::phase::UNCLEAR
+                    && matches!(str_val(val(c, "inheritance")), "XL" | "XLR")
+                {
+                    format!("{name}: {meaning}. {DMD_FOLLOW_UP}")
+                } else {
+                    format!("{name}: {meaning}.")
+                };
+                (level, format!("{g}: {meaning}"), lede)
+            } else if let Some(Value::Str(reason)) = get(c, "call_evidence") {
                 (
-                    level,
-                    format!("{g}: {meaning}"),
-                    format!("{name}: {meaning}."),
+                    Level::Review,
+                    format!("Unconfirmed variant in {g}"),
+                    format!("{g}. {reason}."),
                 )
             } else {
                 let of = || {
@@ -551,6 +799,19 @@ pub(super) fn family_findings(summary: &Summary, found: &mut Vec<Finding>) {
                             of()
                         ),
                     )
+                } else if matches!(str_val(val(c, "inheritance")), "XL" | "XLR") {
+                    let follow_up = if g == "DMD" {
+                        DMD_FOLLOW_UP
+                    } else {
+                        "Ask a clinician about confirmation, health implications and how the variant can be passed on."
+                    };
+                    (
+                        Level::Review,
+                        format!("{g}: X-linked finding"),
+                        format!(
+                            "This sample has one changed copy of {g}. People with one changed copy can have signs of an X-linked condition. {follow_up}"
+                        ),
+                    )
                 } else {
                     (
                         Level::Carrier,
@@ -562,7 +823,9 @@ pub(super) fn family_findings(summary: &Summary, found: &mut Vec<Finding>) {
             let finding = Finding::new(level, "carrier-list", &key, title, lede)
                 .detail(format!("{g} {} {gt}", text_or(variant, "")))
                 .evidence("Genotype", &s(&gt));
-            let call = if truthy(val(c, "low_confidence")) {
+            let call = if let Some(reason) = get(c, "call_evidence") {
+                reason.clone()
+            } else if truthy(val(c, "low_confidence")) {
                 s("low confidence: check the reads")
             } else {
                 Value::Null
@@ -610,25 +873,39 @@ pub(super) fn family_findings(summary: &Summary, found: &mut Vec<Finding>) {
                 let gene = val(x, "gene");
                 let g = text(gene);
                 let label = if key == "shared" {
-                    format!("Both partners carry {g}")
+                    format!("Both partners have findings in {g}")
                 } else {
                     format!("X-linked finding in {g}")
                 };
+                let current = current_couple_assessment(x);
+                let risk = if current {
+                    val(x, "risk")
+                } else {
+                    &Value::Null
+                };
+                let interpretation = if current {
+                    val(x, "explanation")
+                } else {
+                    &Value::Null
+                };
                 Ok(Some(
                     Finding::new(
-                        Level::Carrier,
+                        Level::Review,
                         "couple",
                         &["couple", key, &text_or_null(gene)],
                         label,
-                        format!(
-                            "{}: {} for each pregnancy, with {}.",
-                            text_or(val(x, "condition"), &g),
-                            text_or(val(x, "risk"), "see the couple screen"),
-                            text(val(cp, "partner"))
-                        ),
+                        text_or(risk, COUPLE_RERUN),
                     )
                     .gene(gene)
-                    .evidence("Chance for a child", val(x, "risk"))
+                    .evidence(
+                        "Condition",
+                        if current {
+                            val(x, "condition")
+                        } else {
+                            &Value::Null
+                        },
+                    )
+                    .evidence("Interpretation", interpretation)
                     .evidence("Partner", val(cp, "partner")),
                 ))
             });
@@ -676,6 +953,294 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn an_unclear_dmd_carrier_keeps_the_cardiac_follow_up() {
+        let summary = parse(
+            r#""carrier":{"state":"ok","data":{"uncertain":[
+              {"gene":"DMD","variant":"chrX:32000001 A>C","genotype":"het",
+               "inheritance":"XL","condition":"Duchenne muscular dystrophy",
+               "clinical_assessment":{"version":4,"outcome":"unclear","witness":[]}}
+            ]}}"#,
+        );
+        let mut found = Vec::new();
+        family_findings(&summary, &mut found);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text.contains("result unclear"));
+        assert!(found[0].text.contains("cardiac assessment"));
+        assert!(matches!(found[0].level, Level::Review));
+    }
+
+    #[test]
+    fn the_carrier_card_shows_the_confirmation_hold_in_its_table() {
+        let summary = parse(
+            r#""carrier":{"state":"ok","data":{
+                "carriers":[{"gene":"DEMO","variant":"chr1:110 A>G","genotype":"het",
+                    "clinical_assessment":{"version":4,"outcome":"unclear","witness":[]}}],
+                "uncertain":[{"gene":"DEMO","variant":"chr1:120 A>T","genotype":"het",
+                    "call_evidence":"Confirm the synthetic call"}]
+            }}"#,
+        );
+        let table = card("carrier-list", &summary).unwrap().table.unwrap();
+        let items = rows(val(&table, "rows"));
+        assert_eq!(list(&items[0])[7], s(og_summary::collect::phase::UNCLEAR));
+        assert_eq!(list(&items[1])[7], s("Confirm the synthetic call"));
+    }
+
+    #[test]
+    fn held_clinical_carrier_table_keeps_mismatch_and_hold_once() {
+        let (mismatch, _) =
+            carrier::interpretation(&obj([("carrier_condition_mismatch", Value::Bool(true))]))
+                .unwrap();
+        let summary = parse(&format!(
+            r#""carrier":{{"state":"ok","data":{{
+                "carriers":[
+                    {{"variant":"chr1:110 A>G","carrier_condition_mismatch":true}},
+                    {{"variant":"chr1:111 A>G"}}
+                ],
+                "uncertain":[
+                    {{"variant":"chr1:120 A>T","carrier_condition_mismatch":true,
+                      "call_evidence":"Confirm the synthetic call"}},
+                    {{"variant":"chr1:121 A>T","carrier_condition_mismatch":true,
+                      "call_evidence":"{mismatch}."}}
+                ]
+            }}}}"#
+        ));
+        let table = card("carrier-list", &summary).unwrap().table.unwrap();
+        let interpretations: Vec<_> = rows(val(&table, "rows"))
+            .iter()
+            .map(|row| str_val(&list(row)[7]))
+            .collect();
+        assert_eq!(
+            interpretations,
+            [
+                mismatch.to_owned(),
+                ".".to_owned(),
+                format!("{mismatch}. Confirm the synthetic call"),
+                format!("{mismatch}."),
+            ]
+        );
+    }
+
+    #[test]
+    fn held_saved_carrier_assessments_withhold_definitive_wording() {
+        use og_summary::collect::phase::{HEMI, TWO};
+
+        let hold = "Confirm the synthetic call";
+        let (mismatch, _) =
+            carrier::interpretation(&obj([("carrier_condition_mismatch", Value::Bool(true))]))
+                .unwrap();
+        let summary = parse(&format!(
+            r#""carrier":{{"state":"ok","data":{{"uncertain":[
+              {{"gene":"DEMO","variant":"chr1:110 A>G","genotype":"het","call_evidence":"{hold}",
+                "clinical_assessment":{{"version":7,"outcome":"trans",
+                    "witness":["chr1:110 A>G","chr1:111 C>T"]}}}},
+              {{"gene":"ABCD1","variant":"chrX:120 A>G","genotype":"hemi","call_evidence":"{hold}",
+                "clinical_assessment":{{"version":4,"outcome":"hemi","witness":["chrX:120 A>G"]}}}},
+              {{"gene":"DEMO","variant":"chr1:115 A>C","genotype":"hom","call_evidence":"{hold}",
+                "carrier_condition_mismatch":true,
+                "clinical_assessment":{{"version":4,"outcome":"hom","witness":["chr1:115 A>C"]}}}},
+              {{"gene":"DEMO","variant":"chr1:116 A>G","genotype":"hom",
+                "clinical_assessment":{{"version":4,"outcome":"hom","witness":["chr1:116 A>G"]}}}},
+              {{"gene":"ABCD1","variant":"chrX:121 C>T","genotype":"hemi",
+                "clinical_assessment":{{"version":4,"outcome":"hemi","witness":["chrX:121 C>T"]}}}}
+            ]}}}}"#
+        ));
+        let mut found = Vec::new();
+        family_findings(&summary, &mut found);
+        assert_eq!(found.len(), 5);
+        for (finding, definitive) in found[..2].iter().zip([TWO, HEMI]) {
+            assert_eq!(finding.level, Level::Review);
+            assert!(finding.text.contains(hold));
+            assert!(!finding.title.contains(definitive));
+            assert!(!finding.text.contains(definitive));
+            let evidence = evidence_of(finding);
+            assert!(evidence.contains(&format!("Call: {hold}")));
+            assert!(
+                !evidence
+                    .iter()
+                    .any(|line| line.starts_with("Interpretation:"))
+            );
+            assert!(
+                !evidence
+                    .iter()
+                    .any(|line| line.starts_with("Supporting variants:"))
+            );
+        }
+        assert_eq!(found[2].level, Level::Review);
+        let evidence = evidence_of(&found[2]);
+        assert!(evidence.contains(&format!("Call: {hold}")));
+        assert!(evidence.contains(&format!("Interpretation: {mismatch}")));
+        for (finding, definitive) in found[3..].iter().zip([TWO, HEMI]) {
+            assert_eq!(finding.level, Level::Act);
+            assert!(finding.text.contains(definitive));
+        }
+
+        let table = card("carrier-list", &summary).unwrap().table.unwrap();
+        let interpretations: Vec<_> = rows(val(&table, "rows"))
+            .iter()
+            .map(|row| str_val(&list(row)[7]))
+            .collect();
+        let both = format!("{mismatch}. {hold}");
+        assert_eq!(interpretations, [hold, hold, &both, TWO, HEMI]);
+    }
+
+    #[test]
+    fn couple_card_withholds_stale_assessments_and_keeps_current_evidence() {
+        let summary = parse(
+            r#""couple":{"state":"ok","data":{"partner":"B","shared":[
+               {"gene":"GJB2","condition":"old condition","risk":"1 in 4 per pregnancy",
+                "own":"a finding","partner_findings":"another finding"},
+               {"gene":"CYP21A2","condition":"Condition-specific review",
+                "genotype_model":".","risk":"condition-specific review"}
+            ],"x_linked":[
+               {"gene":"FMR1","condition":"Fragile X syndrome","genotype_model":".",
+                "risk":"expanded allele transmission, conditional"}
+            ],"one_partner":0}}"#,
+        );
+        let adapter = card("couple", &summary).unwrap();
+        let table = adapter.table.unwrap();
+        let items = rows(val(&table, "rows"));
+        assert_eq!(list(&items[0])[2], s("."));
+        assert_eq!(list(&items[0])[3], s(COUPLE_RERUN));
+        assert_eq!(list(&items[0])[4], s("a finding"));
+        assert_eq!(list(&items[1])[3], s("condition-specific review"));
+        assert_eq!(
+            list(&items[2])[3],
+            s("expanded allele transmission, conditional")
+        );
+    }
+
+    #[test]
+    fn cpsr_keeps_disagreement_and_recessive_carrier_separate_from_cancer_risk() {
+        let summary = parse(
+            r#""cpsr":{"state":"ok","data":{"plp":[
+              {"gene":"APC","variant":"5:100 A>G","final":"Benign","authority":"ClinVar",
+               "clinvar":"Benign","cpsr":"Pathogenic","genotype":"heterozygous","inheritance":"AD"},
+              {"gene":"BRCA1","variant":"17:100 A>G","final":"Likely_Pathogenic","authority":"ClinVar",
+               "clinvar":"Likely_Pathogenic","cpsr":"Likely Benign","genotype":"heterozygous","inheritance":"AD"},
+              {"gene":"MUTYH","variant":"1:100 A>G","final":"Pathogenic","authority":"ClinVar",
+               "clinvar":"Pathogenic","cpsr":"Pathogenic","genotype":"heterozygous","inheritance":"AR"},
+              {"gene":"MLH1","variant":"3:100 A>G","final":"Pathogenic","authority":"ClinVar",
+               "clinvar":"Pathogenic","cpsr":"VUS","genotype":"heterozygous","inheritance":"AD"},
+              {"gene":"APC","variant":"5:101 G>A","final":"Pathogenic","authority":"ClinVar",
+               "clinvar":"Pathogenic","cpsr":"Likely_Pathogenic","genotype":"heterozygous","inheritance":"AD"}
+            ]}}"#,
+        );
+        let mut found = Vec::new();
+        clinical_findings(&summary, &mut found);
+        assert_eq!(found.len(), 5);
+        assert!(found[0].level == Level::Review);
+        assert!(found[0].text.contains("Benign"));
+        assert!(!found[0].text.contains("cancer risk"));
+        assert!(found[1].level == Level::Review);
+        assert!(
+            found[1]
+                .text
+                .contains("ClinVar as the classification source")
+        );
+        assert!(found[2].level == Level::Carrier);
+        assert!(found[2].text.contains("compatible with carrier status"));
+        assert!(evidence_of(&found[2]).contains(&"Genotype: heterozygous".to_owned()));
+        assert!(found[3].level == Level::Review);
+        assert!(found[3].text.contains("reports MLH1 as Pathogenic"));
+        assert!(
+            evidence_of(&found[3])
+                .iter()
+                .any(|line| line.contains("VUS"))
+        );
+        assert!(found[4].level == Level::Act);
+    }
+
+    #[test]
+    fn held_clinical_cpsr_conflict_keeps_evidence_after_merging() {
+        let summary = parse(
+            r#""cpsr":{"state":"ok","data":{"plp":[{
+                "gene":"DEMO","variant":"chr1:120 A>G","final":"Pathogenic",
+                "authority":"ClinVar","clinvar":"Pathogenic","cpsr":"Benign",
+                "genotype":"het","inheritance":"AD","low_confidence":true,
+                "call_evidence":"Confirm the synthetic call"
+            }]}}"#,
+        );
+        let mut found = Vec::new();
+        clinical_findings(&summary, &mut found);
+        assert_eq!(found.len(), 1);
+        let held = found.pop().unwrap();
+        assert_eq!(held.level, Level::Review);
+        assert_eq!(held.title, "Unconfirmed CPSR match in DEMO");
+        assert!(held.close_with_act);
+        assert!(held.text.contains("Confirm the synthetic call"));
+        let evidence = evidence_of(&held);
+        for expected in [
+            "Class: Pathogenic",
+            "Classification source: ClinVar",
+            "ClinVar: Pathogenic",
+            "CPSR's own class: Benign",
+            "Genotype: het",
+            "Inheritance: AD",
+            "Call: Confirm the synthetic call",
+            "CPSR classification conflict: Compare the classifications before drawing a conclusion.",
+        ] {
+            assert_eq!(
+                evidence
+                    .iter()
+                    .filter(|line| line.as_str() == expected)
+                    .count(),
+                1,
+                "{expected}: {evidence:?}"
+            );
+        }
+
+        let independent = Finding::new(
+            Level::Act,
+            "clinvar",
+            &["independent"],
+            "Supported variant",
+            "",
+        )
+        .variant(VariantKey::parse("chr1:120 A>G"));
+        let merged = resolve_group(
+            &summary,
+            None,
+            vec![independent, held],
+            &mut HashSet::new(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(merged.level, Level::Act);
+        assert!(merged.close_with_act);
+        let evidence = evidence_of(&merged);
+        for expected in [
+            "CPSR's own class: Benign",
+            "CPSR call: Confirm the synthetic call",
+            "CPSR classification conflict: Compare the classifications before drawing a conclusion.",
+        ] {
+            assert_eq!(
+                evidence
+                    .iter()
+                    .filter(|line| line.as_str() == expected)
+                    .count(),
+                1,
+                "{expected}: {evidence:?}"
+            );
+        }
+        let mut repeated = Vec::new();
+        clinical_findings(&summary, &mut repeated);
+        clinical_findings(&summary, &mut repeated);
+        let repeated = resolve_group(&summary, None, repeated, &mut HashSet::new(), true).unwrap();
+        let comparison = "CPSR classification conflict: Compare the classifications before drawing a conclusion.";
+        let evidence = evidence_of(&repeated);
+        assert_eq!(
+            evidence
+                .iter()
+                .filter(|line| line
+                    .contains("Compare the classifications before drawing a conclusion."))
+                .count(),
+            1,
+            "{evidence:?}"
+        );
+        assert!(evidence.iter().any(|line| line == comparison));
+    }
+
     /// A ClinVar hit in BRCA1 on the SF card: one ClinVar P/LP hit whose
     /// condition step 6 copied, so it carries the disease ACMG lists.
     const BRCA1: &str = r#""clinical": {"state": "ok", "data": {"variants": 1, "acmg_sf": {
@@ -685,6 +1250,140 @@ mod tests {
           "clinvar_condition": "Hereditary breast ovarian cancer syndrome", "clinvar_condition_ids": [],
           "acmg_phenotype": "hereditary breast and ovarian cancer", "condition_not_acmg": false,
           "rule": "All P and LP", "rule_note": null, "severity": null}]}}}"#;
+
+    #[test]
+    fn array_secondary_and_cancer_matches_are_review_cards() {
+        let summary = parse(
+            r#""acmg_sf": {"state": "ok", "data": {
+            "version": "ACMG SF v3.3", "clinvar_hits": [], "high_impact": [], "structural": [],
+            "not_reported": [{"gene": "BRCA1", "variant": "chr17:43000001 G>A",
+              "call_evidence": "Genotyping array call. Confirm with clinical testing"}]}},
+            "cpsr": {"state": "ok", "data": {"plp": [{"gene": "BRCA1",
+              "variant": "chr17:43000001 G>A",
+              "call_evidence": "Genotyping array call. Confirm with clinical testing"}]}}"#,
+        );
+        let mut found = Vec::new();
+        clinical_findings(&summary, &mut found);
+        let review = found
+            .iter()
+            .filter(|item| item.title.starts_with("Unconfirmed"));
+        assert_eq!(review.clone().count(), 2);
+        assert!(review.clone().all(|item| item.level == Level::Review));
+        assert!(
+            review
+                .clone()
+                .all(|item| item.text.contains("Confirm with clinical testing"))
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|item| item.title.starts_with("Secondary finding in"))
+        );
+    }
+
+    #[test]
+    fn merged_clinvar_high_and_cpsr_call_without_quality_stays_review() {
+        use og_summary::collect::{Group, Input, group_b};
+        use std::path::Path;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let sample = std::env::temp_dir().join(format!("og-live-untyped-{}", std::process::id()));
+        for folder in ["vcf", "clinvar", "clinical", "cpsr"] {
+            std::fs::create_dir_all(sample.join(folder)).unwrap();
+        }
+        let source = "##fileformat=VCFv4.2\n##source=DeepVariant\n";
+        let header = "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n";
+        let site = "chr17\t43000001\t.\tG\tA\t.\tPASS";
+        let high_only = "chr17\t43000002\t.\tG\tT\t.\tPASS";
+        let btd =
+            "chr3\t15645186\t.\tG\tC\t.\tPASS\tGENEINFO=BTD:1122;CLNSIG=Pathogenic\tGT\t0/1\n";
+        std::fs::write(
+            sample.join("vcf/S.vcf"),
+            format!(
+                "{source}{header}{site}\t.\tGT:AD\t0/1:18,17\n{high_only}\t.\tGT:AD\t0/1:18,17\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            sample.join("clinvar/S_clinvar_hits.vcf"),
+            format!("{source}{header}{site}\tGENEINFO=BRCA1:672;CLNSIG=Pathogenic;CLNREVSTAT=reviewed_by_expert_panel\tGT:AD\t0/1:18,17\n{btd}"),
+        ).unwrap();
+        std::fs::write(
+            sample.join("clinical/S_clinical.vcf.gz"),
+            format!("{source}##INFO=<ID=CSQ,Number=.,Type=String,Description=\"Format: Allele|IMPACT|SYMBOL|Consequence|gnomADe_AF\">\n{header}{site}\tCSQ=A|HIGH|BRCA1|stop_gained|0.0001\tGT:AD\t0/1:18,17\n{high_only}\tCSQ=T|HIGH|BRCA1|stop_gained|0.0001\tGT:AD\t0/1:18,17\n"),
+        ).unwrap();
+        std::fs::write(
+            sample.join("cpsr/S.cpsr.grch38.classification.tsv.gz"),
+            "VAR_ID\tSYMBOL\tCLASSIFICATION\tDP_CONTROL\n17_43000001_G_A\tBRCA1\tPathogenic\t35\n17_43000001_G_C\tBRCA1\tPathogenic\t35\n17_43000002_G_T\tBRCA1\tLikely_pathogenic\t35\n",
+        ).unwrap();
+        let summary = group_b::collect(&Input {
+            sample: "S".into(),
+            sample_dir: sample.display().to_string(),
+            declared_sex: None,
+            assets: root.join("assets").display().to_string(),
+            group: Group::B,
+            tables: root.join("bin").display().to_string(),
+        })
+        .unwrap()
+        .to_json();
+        std::fs::remove_dir_all(&sample).unwrap();
+        let acmg = val(val(val(&summary, "sections"), "acmg_sf"), "data");
+        let apart = rows(val(acmg, "not_reported"));
+        for source in ["ClinVar", "HIGH impact"] {
+            assert!(apart.iter().any(|row| {
+                str_val(val(row, "source")) == source
+                    && str_val(val(row, "call_evidence"))
+                        .contains("No genotype quality or read depth")
+            }));
+        }
+        let hypo = apart
+            .iter()
+            .find(|row| str_val(val(row, "gene")) == "BTD")
+            .unwrap();
+        assert_eq!(str_val(val(hypo, "severity")), "hypomorph");
+        assert!(str_val(val(hypo, "reason")).contains("p.Asp444His"));
+        assert!(str_val(val(hypo, "call_evidence")).contains("No genotype quality or read depth"));
+        assert!(
+            !apart
+                .iter()
+                .any(|row| str_val(val(row, "source")) == "ClinVar"
+                    && str_val(val(row, "variant")).contains("43000002"))
+        );
+        let sources = crate::results::findings(&summary).unwrap();
+        assert!(
+            !sources
+                .iter()
+                .any(|row| row.section == "clinical-filter" && row.gene.as_deref() == Some("BTD"))
+        );
+        assert!(sources.iter().any(|row| row.section == "cpsr"
+            && row.level == "review"
+            && row.text.contains("43000002 G>T")));
+        for section in ["clinvar", "clinical-filter", "cpsr"] {
+            assert!(
+                sources
+                    .iter()
+                    .any(|row| row.section == section && row.level == "review"),
+                "{section}: {sources:?}"
+            );
+        }
+        let page = crate::results::build("S", &summary, None).unwrap();
+        let merged = rows(val(&page, "findings"));
+        let held: Vec<_> = merged
+            .iter()
+            .filter(|row| {
+                str_val(val(row, "gene")) == "BRCA1"
+                    && text(val(row, "text")).contains("No genotype quality or read depth")
+            })
+            .collect();
+        assert_eq!(held.len(), 2, "{merged:?}");
+        assert!(
+            held.iter()
+                .all(|row| str_val(val(row, "level")) == "review")
+        );
+        assert!(sources.iter().any(|r| r.section == "cpsr"
+            && r.level == "act"
+            && r.detail.as_ref().is_some_and(|d| d.contains("G>C"))));
+    }
 
     /// The SF finding opens in plain words: the gene is one doctors report
     /// even unasked, the disease it is listed for, and that this is no
@@ -750,7 +1449,7 @@ mod tests {
         assert!(
             ev("GENE2")
                 .iter()
-                .any(|e| e.contains(og_summary::collect::phase::UNPHASED))
+                .any(|e| e.contains(og_summary::collect::phase::UNCLEAR))
         );
         assert!(
             !ev("GENE3")
@@ -810,7 +1509,7 @@ mod tests {
         assert_eq!(pair.len(), 2);
         for finding in pair {
             assert!(finding.level == Level::Review, "{}", finding.title);
-            assert!(finding.text.contains(og_summary::collect::phase::UNPHASED));
+            assert!(finding.text.contains(og_summary::collect::phase::UNCLEAR));
             assert!(!finding.text.contains("both copies are hit"));
         }
     }
@@ -849,17 +1548,15 @@ mod tests {
         for finding in &found {
             assert!(finding.level == Level::Review, "{}", finding.title);
             assert!(
-                finding.text.contains(og_summary::collect::phase::UNPHASED),
+                finding.text.contains(og_summary::collect::phase::UNCLEAR),
                 "{}",
                 finding.text
             );
         }
     }
 
-    /// A ClinVar hit with a low-confidence call, and a HIGH-impact row the
-    /// card lists apart (a weak call, a call with no GQ, DP or AD, unknown
-    /// frequency), are not said to be counted by the gene's rule; a sound
-    /// call is.
+    /// Predictions and open clinical evidence remain at Review, even if
+    /// an older summary listed them with its positive findings.
     #[test]
     fn an_sf_row_listed_apart_is_not_said_to_count() {
         let row = |gene: &str, marks: &str| {
@@ -885,29 +1582,42 @@ mod tests {
                   {{"gene": "BRCA2", "variant": "chr13:100 C>T", "genotype": "het",
                     "significance": "Pathogenic", "low_confidence": true}},
                   {{"gene": "BRCA1", "variant": "chr17:100 C>T", "genotype": "het",
-                    "significance": "Pathogenic", "low_confidence": false}}],
-                "high_impact": [{high}], "high_impact_checked": true}}}}}}"#
+                    "significance": "Pathogenic", "low_confidence": false}},
+                  {{"gene": "APC", "variant": "chr5:100 C>T", "genotype": "unknown",
+                    "significance": "Pathogenic", "low_confidence": false}},
+                  {{"gene": "TTN", "variant": "chr2:178600000 C>T", "genotype": "het",
+                    "significance": "Pathogenic", "low_confidence": false,
+                    "rule_condition": "TTN truncation has not been established"}}],
+                "high_impact": [{high}], "high_impact_checked": true,
+                "not_reported": [
+                  {{"gene": "LMNA", "variant": "chr1:156130000 C>T",
+                    "rule_condition": "LMNA cardiac case evidence is unavailable"}}]}}}}}}"#
         ));
         let mut found = Vec::new();
         clinical_findings(&summary, &mut found);
-        let text = |gene: &str| {
-            found
+        for gene in ["BRCA2", "APC", "MSH2", "MYBPC3", "PKP2", "MLH1", "TTN"] {
+            let finding = found
                 .iter()
-                .find(|f| f.title == format!("Secondary finding in {gene}"))
-                .map(|f| f.text.clone())
-                .expect("the SF finding")
-        };
-        for gene in ["BRCA2", "MSH2", "MYBPC3", "PKP2"] {
-            let t = text(gene);
-            assert!(!t.contains("reporting rule counts"), "{gene}: {t}");
-            assert!(t.contains("needs checking first"), "{gene}: {t}");
+                .find(|f| f.title == format!("Variant to review in {gene}"))
+                .expect("the review finding");
+            assert!(finding.level == Level::Review, "{gene}");
+            assert!(finding.text.contains("needs checking first"), "{gene}");
         }
-        for gene in ["BRCA1", "MLH1"] {
-            assert!(
-                text(gene).contains("the gene's reporting rule counts"),
-                "{gene}"
-            );
-        }
+        let positive = found
+            .iter()
+            .find(|f| f.title == "Secondary finding in BRCA1")
+            .expect("the positive control");
+        assert!(positive.level == Level::Act);
+        assert!(positive.text.contains("the gene's reporting rule counts"));
+        let lmna = found
+            .iter()
+            .find(|f| f.gene == s("LMNA"))
+            .expect("the set-aside LMNA row is still visible");
+        assert!(lmna.level == Level::Review);
+        assert!(
+            lmna.text
+                .contains("LMNA cardiac case evidence is unavailable")
+        );
     }
     /// A pair whose trans proof needs a low-confidence call does have a
     /// phase: the row says so, asks to confirm the call, and never claims
@@ -937,7 +1647,7 @@ mod tests {
         for finding in &found {
             assert!(finding.level == Level::Review, "{}", finding.title);
             assert!(
-                finding.text.contains(og_summary::collect::phase::UNPHASED),
+                finding.text.contains(og_summary::collect::phase::UNCLEAR),
                 "{}",
                 finding.text
             );

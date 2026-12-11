@@ -484,9 +484,26 @@ fn case3_what_passes_nothing() {
         r.log
     );
     let r = c.run(
-        &(background()
-            + &rec(1555, "A", "C", Some(0.3), "weak_evidence", "chrM")
-            + &rec(955, "AC", "A", Some(0.2), "weak_evidence", "chrM")),
+        &(background() + &rec(1555, "A", "C", Some(0.3), "weak_evidence", "chrM")),
+        &Run {
+            depth: Some(&[]),
+            ..Run::default()
+        },
+    );
+    assert!(
+        r.mt().is_empty(),
+        "3: a filtered unnamed change at m.1555 with sufficient depth: no MT-RNR1 line: {}",
+        r.log
+    );
+    assert!(
+        r.log.contains(
+            "unnamed MT-RNR1 change (chrM:1555 A>C AF 0.300) is filtered (weak_evidence)"
+        ),
+        "3: the log identifies the filtered alternate: {}",
+        r.log
+    );
+    let r = c.run(
+        &(background() + &rec(955, "AC", "A", Some(0.2), "weak_evidence", "chrM")),
         &Run {
             depth: Some(&[]),
             ..Run::default()
@@ -495,7 +512,7 @@ fn case3_what_passes_nothing() {
     assert_eq!(
         r.mt(),
         ["Reference"],
-        "3: a filtered unnamed change and a filtered deletion near m.961 hold nothing back: {}",
+        "3: a filtered deletion near m.961 still permits Reference: {}",
         r.log
     );
 }

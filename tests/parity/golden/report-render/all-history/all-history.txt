@@ -55,10 +55,11 @@
 ## ClinVar Pathogenic Screen
 ---
   [New since 2021-01-01 00:00 UTC]
-  Pathogenic/Likely Pathogenic hits: 8
+  Pathogenic/Likely Pathogenic hits: 5
+  Calls needing confirmation, listed separately: 3
   Low-confidence calls (GQ below 20 or DP below 8), listed but not counted above: 2
   ClinVar file date: 2021-03-01
-  By review status: 4 stars 0, 3 stars 2, 2 stars 3, 1 star 1, 0 stars 2
+  By review status: 4 stars 0, 3 stars 2, 2 stars 3, 1 star 0, 0 stars 0
   cDNA read check (alt reads clipped at exon edges): 1 flagged
   gnomAD AF from vep/S_vep.vcf.gz: 2 hit(s) above 1%
 
@@ -88,12 +89,15 @@
                reads: not checked: not in the read-check table
     BTD        chr3:15645186 G>C  het  Pathogenic/Likely pathogenic [criteria provided, conflicting classifications] 1*
                frequency: gnomAD AF unknown
+               call: No genotype quality or read depth. Confirm with clinical testing
                reads: not checked: not in the read-check table
     .          chr2:100 A>G  het  . [.] 0*
                frequency: gnomAD AF unknown
+               call: No genotype quality or read depth. Confirm with clinical testing
                reads: not checked: not in the read-check table
     GLA        chrX:101398000 C>T  1  Pathogenic [no assertion criteria provided] 0*  (possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record)
                frequency: gnomAD AF unknown
+               call: No genotype quality or read depth. Confirm with clinical testing
                reads: not checked: not in the read-check table
   cDNA scan of every exon: 1 loci with reads across two or more exon junctions (2 genes with spliced reads)
     chr1:100-200: 2 junctions, 5 reads
@@ -110,16 +114,17 @@
   By impact: . 1, HIGH 3, MODERATE 1
   Frequency unknown (not counted as rare): 1
   Weak genotype calls (check the reads): 2
-  Secondary-findings genes (ACMG SF v3.3, 84 genes): 2 ClinVar P/LP, 1 rare HIGH impact (listed apart: 1 weak call(s), 1 with no GQ, DP or AD to judge the call), 0 class 4/5 SV(s), 4 not reported by the gene's rule
-    BRCA1    chr17:43057100 C>T  unknown  ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-    GLA      chrX:101398000 C>T  unknown  ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-    MUTYH    chr1:45332000 G>A  het  stop_gained; two variants found, phase not determined; confirm with clinical testing
-    MYBPC3   chr11:47332000 G>A  unknown  splice_donor_variant,intron_variant; no GQ, DP or AD to judge the call, not counted as rare; two variants found, phase not determined; confirm with clinical testing
-    MSH2     chr2:47414000 A>AT  unknown  frameshift_variant; weak call (alt reads 0.07 of the depth on a heterozygote): check the reads; A deletion of the 3' end of EPCAM silences MSH2 and counts as an MSH2 finding.; two variants found, phase not determined; confirm with clinical testing
-    MUTYH chr1:45331556 C>T unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing
-    HFE chr6:26092913 G>A unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing
-    BTD chr3:15645186 G>C unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing
-    HFE chr6:26093000 C>T unknown (HIGH impact): not reported, two variants found, phase not determined; confirm with clinical testing
+  Secondary-findings genes (ACMG SF v3.3, 84 genes): 0 ClinVar P/LP, 1 findings need review, 1 rare HIGH-impact predictions for review (listed apart: 2 weak call(s), 1 of unknown frequency, 1 with neither genotype quality nor read depth), 5 listed separately for review
+    BRCA1    chr17:43057100 C>T  unknown  ClinVar Pathogenic; result unclear; confirm with clinical testing
+    MUTYH    chr1:45332000 G>A  het  VEP prediction for review: stop_gained
+    MSH2     chr2:47414000 A>AT  het  VEP prediction for review: frameshift_variant; weak call (alt reads 0.07 of the depth on a heterozygote): check the reads
+    HFE      chr6:26093000 C>T  hom  VEP prediction for review: stop_gained; frequency unknown, not counted as rare; weak call (GQ 12 < 20; DP 5 < 8; alt reads 0.57 of the depth on a homozygous call): check the reads
+    Step 5's table lacks source filter or gene disruption evidence. Rerun step 5 with source VCF FILTER values and a readable transcript BED, then verify the checked table contains Source_filter and Disrupted_genes.
+    MUTYH chr1:45331556 C>T unknown (ClinVar): not reported, result unclear; confirm with clinical testing
+    HFE chr6:26092913 G>A unknown (ClinVar): not reported, result unclear; confirm with clinical testing
+    BTD chr3:15645186 G>C unknown (ClinVar): not reported, p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency: hypomorph allele; No genotype quality or read depth. Confirm with clinical testing
+    GLA chrX:101398000 C>T unknown (ClinVar): not reported, No genotype quality or read depth. Confirm with clinical testing
+    MYBPC3 chr11:47332000 G>A het (HIGH impact): not reported, No genotype quality or read depth. Confirm with clinical testing
     A list to review with a clinician, not a diagnosis. Each gene's ACMG SF v3.3 reporting rule (assets/acmg_sf.tsv) is applied: one variant in a dominant gene; two in a recessive gene such as MUTYH, BTD or ATP7B, even when their phase is unknown; HFE only as homozygous p.C282Y. A variant the rule does not report is listed apart with the reason. A rare HIGH-impact record is not a ClinVar classification.
 
 ## Cancer Predisposition Screening (CPSR)
@@ -228,17 +233,20 @@
   Insertions called: 3 (ALU 2, L1 1)
   FKTN SVA (Fukuyama; AR): callable (depth 30, not seen)
   TAF1 SVA (XDP; XL): not assessed (depth 2)
-  Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. Most are common and harmless; the catalog rows are insertions known to cause disease. Not assessed: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA's edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/<sample>_mei.tsv.
+  Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. The catalog names known disease alleles. A nearby call records an insertion in that window. Identifying the catalog allele requires matching the breakpoint and inserted sequence. Not assessed: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA's edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/<sample>_mei.tsv.
 
 ## Repeat Expansions (ExpansionHunter)
 ---
   [New since 2021-01-01 00:00 UTC]
   Loci in output: 9
-  Outside the normal range (Stranger): 2
-    FMR1     58  premutation
+  Repeat results to review: 3
+    FMR1     58  clinical significance uncertain (Stranger: premutation)
+      The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://doi.org/10.1038/s41436-021-01115-y)
       FMR1 motif count: interrupted: AGG
     RFC1     >=400/>=500  full_mutation
       RFC1 motif count: pathogenic: AAGGG dominant
+    ATXN1    30/37  clinical significance uncertain (Stranger: normal)
+      The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://www.ncbi.nlm.nih.gov/books/NBK1184/)
   Not graded (no thresholds in the catalog): 1 (EXTRA1: no published range)
   Not graded: the repeat catalog gives these loci no thresholds (for MUC1, CEL, TYMS and PLIN4 the reference repeat is longer than 300 bases, so no short read spans it), so Stranger gives them no status. Not graded is not normal (docs/09-str-expansions.md).
   CFTR intron 9 (legacy IVS8) TG and poly-T tract: TG11/TG12 5T/7T
@@ -252,9 +260,9 @@
   Every locus (key loci first): repeat count, Stranger status, notes
     DMPK     not in output -
     HTT      17/20      normal,normal  normal max 26
-    FMR1     58         premutation  low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 55-60; normal max 44; FMR1 motif count: interrupted: AGG
-    C9ORF72  .          -  no call
-    ATXN1    30/37      not sized  size not determined (flanking reads only), interval 30-30/35-40; normal max 35
+    FMR1     58         clinical significance uncertain (Stranger: premutation)  low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 55-60; Stranger normal max 44; The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://doi.org/10.1038/s41436-021-01115-y); FMR1 motif count: interrupted: AGG
+    C9ORF72  .          no call  no call
+    ATXN1    30/37      clinical significance uncertain (Stranger: normal)  size not determined (flanking reads only), interval 30-30/35-40; Stranger normal max 35; The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://www.ncbi.nlm.nih.gov/books/NBK1184/)
     CFTR_T   5/7        -
     CFTR_TG  11/12      -
     EXTRA1   8/9        not graded  low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 8-8/9-9; no thresholds in the catalog (no published range)
@@ -287,9 +295,9 @@
     chrM:3243 A>G  AF 0.40  ClinVar Pathogenic (criteria; MELAS)  gnomAD AF hom 0, het 0
     chrM:302 A>AC  AF 0.3  not in ClinVar  not in gnomAD  poly-C tract; origin edge
     chrM:500 C>T  AF 0.99  ClinVar Uncertain_significance (.; .)  not in gnomAD  origin edge
-  Confirmed disease variants (assets/mito_confirmed.tsv): 3
+  Confirmed disease variants (assets/mito_confirmed.tsv): 2
     m.3243A>G (MT-TL1)  AF 0.40  filter PASS  MELAS (mitochondrial encephalomyopathy, lactic acidosis and stroke-like episodes); maternally inherited diabetes and deafness; ClinVar 9589; PMID 2102678. Usually heteroplasmic; the level differs between tissues and is often lower in blood than in muscle or urine.
-    m.8344A>G (MT-TK)  AF 0.30  filter weak_evidence  MERRF (myoclonic epilepsy with ragged-red fibres); ClinVar 9579; PMID 2112427. Usually heteroplasmic; the level differs between tissues.
+    m.8344A>G (MT-TK)  AF 0.30  filter weak_evidence  MERRF (myoclonic epilepsy with ragged-red fibres); ClinVar 9579; PMID 2112427. Usually heteroplasmic; the level differs between tissues. Call failed the allele filter.
     m.11778G>A (MT-ND4)  AF 0.99  filter PASS  Leber hereditary optic neuropathy (LHON); ClinVar 9708; PMID 3201231. Usually homoplasmic; not everyone who carries it loses vision.
   Large deletions (eKLIPse): 3, of them 1 named in assets/mito_confirmed.tsv; listed: named ones and any at 1.0% or more
     m.8470_13446del (4977 bp)  level 0.5%  The common 4977 bp deletion, between two 13 bp direct repeats: Kearns-Sayre syndrome, chronic progressive external ophthalmoplegia (CPEO), Pearson syndrome; ClinVar 430680 (m.8483_13459del); PMID 2711184, 2541333, 20301382
@@ -299,7 +307,7 @@
   Length heteroplasmy in the D-loop poly-C tracts is found in most people and is usually technical; it is listed here and not counted as heteroplasmy.
   ClinVar and gnomAD v3.1 (chrM sites) annotate the calls in step 20. MITOMAP (mitomap.org) has the curated disease status of mtDNA variants; it is a manual lookup, as it refuses scripted requests.
 
-## Lp(a): LPA KIV-2 Repeat Count and Risk Variants
+## Lp(a): LPA KIV-2 Repeat Count and LPA Markers
 ---
   [New since 2021-01-01 00:00 UTC]
   KIV-2 repeats (both chromosomes): 35 (95% interval 30 to 40), low
@@ -308,8 +316,8 @@
     .
     A null allele lowers the Lp(a) made from the copies it sits on; the Lp(a) blood test is the measure.
   rs10455872: A/G (1 risk allele)
-  rs3798220: T|C (1 risk allele)
-  Genetic signs of a high Lp(a): 2 risk alleles at rs10455872 and rs3798220 and a low KIV-2 repeat count. Measure Lp(a) in blood.
+  rs3798220: T|C. The association of rs3798220 C with Lp(a) differs across study populations (PMID 27831500).
+  Associated with higher Lp(a) in studies: 1 G copy at rs10455872 and a low total KIV-2 repeat count. A blood test measures your Lp(a) level.
   .
   The KIV-2 repeat count from read depth is a research estimate, not an Lp(a) level: the level is a blood test, and the count explains only part of the difference between people.
 
@@ -345,15 +353,15 @@
 ---
   [New since 2021-01-01 00:00 UTC]
   Carrier list (3292 genes): 0 finding(s), 8 requiring confirmation, 1 set aside
-  MUTYH (MUTYH-related polyposis; AR): chr1:45331556 C>T unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  HFE (Symptomatic form of HFE-related hemochromatosis; AR): chr6:26092913 G>A unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  CFTR (Cystic fibrosis; AR): chr7:117559590 ATCT>A unknown, ClinVar Pathogenic; low-confidence call: check the reads; two variants found, phase not determined; confirm with clinical testing
-  GJB2 (Nonsyndromic hearing loss, recessive (DFNB1A); AR): chr13:20189473 C>T unknown, ClinVar Likely pathogenic; low-confidence call: check the reads; two variants found, phase not determined; confirm with clinical testing
-  BRCA1 (Fanconi anemia; AR): chr17:43057100 C>T unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  GLA (Fabry disease; XL): chrX:101398000 C>T unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  HBA1 (Alpha-thalassemia; AR): chr16:176700 G>A unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  SMN1 (Spinal muscular atrophy; AR): chr5:70951946 C>T unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  Set aside: BTD chr3:15645186 G>C unknown: p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency is a hypomorph allele, shown separately; two variants found, phase not determined; confirm with clinical testing
+  MUTYH (MUTYH-related polyposis; AR): chr1:45331556 C>T unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  HFE (Symptomatic form of HFE-related hemochromatosis; AR): chr6:26092913 G>A unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  CFTR (Cystic fibrosis; AR): chr7:117559590 ATCT>A unknown, ClinVar Pathogenic; low-confidence call: check the reads; result unclear; confirm with clinical testing
+  GJB2 (Nonsyndromic hearing loss, recessive (DFNB1A); AR): chr13:20189473 C>T unknown, ClinVar Likely pathogenic; low-confidence call: check the reads; result unclear; confirm with clinical testing
+  BRCA1 (Fanconi anemia; AR): chr17:43057100 C>T unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  GLA (Fabry disease; XL): chrX:101398000 C>T unknown, ClinVar Pathogenic (No genotype quality or read depth. Confirm with clinical testing)
+  HBA1 (Alpha-thalassemia; AR): chr16:176700 G>A unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  SMN1 (Spinal muscular atrophy; AR): chr5:70951946 C>T unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  Set aside: BTD chr3:15645186 G>C unknown: p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency is a hypomorph allele, shown separately (No genotype quality or read depth. Confirm with clinical testing)
   Deletion and sequence findings across callers: none found; deletions read from AnnotSV class 4 and 5 deletions (step 05); step 35's interval table (read depth); step 35's HBA1/HBA2 count; Parascopy's SMN1 count (step 35)
   Carrier list: the ClinVar P/LP hits of this sample in the genes of assets/carrier_genes.tsv (autosomal recessive and X-linked conditions), one person, no partner needed. A carrier of one recessive change is usually healthy; the result matters for a child when a partner carries a change in the same gene (step 39). A hypomorph or pseudodeficiency allele is set aside.
 
@@ -361,8 +369,8 @@
 ---
   [New since 2021-01-01 00:00 UTC]
   Partner: P2. Genes where both carry a change: 1; X-linked findings: 1; genes where only one partner carries a change: 2
-  Shared: CFTR (Cystic fibrosis): 1 in 4. This sample: c.1521_1523del (P). P2: c.350G>A (LP)
-  X-linked: DMD (Duchenne): 1 in 4 sons. This sample: c.10G>T (P). P2: .
+  Shared: CFTR (Cystic fibrosis): assessment needs update. This sample: c.1521_1523del (P). P2: c.350G>A (LP). Rerun step 39 for a condition-specific assessment.
+  X-linked: DMD (Duchenne): assessment needs update. This sample: c.10G>T (P). P2: .. Rerun step 39 for a condition-specific assessment.
   A screen, not a diagnosis: the couple report (couple_<a>_<b>.md in the family folder) lists the genes, variant types and repeats it does not see. These counts are of its gene table: a carrier deletion allele from read depth (step 35), and a possible shared risk it adds, is in that report only. See a genetic counsellor before acting on a result, or on its absence (docs/39-couple.md).
 
 ## Paralog Genes (Paraphase, PacBio HiFi)
@@ -464,8 +472,8 @@
     HFE      HFE*001 (quality 20) [T1K sequence allele, not the HFE C282Y/H63D genotype: that genotype comes from the variant calls (ClinVar section)]
   Coeliac DQ: DQ2.5 present, likely cis (DRB1*03 present); DQ2.2 present; DQ8 absent
   DQB1*02 copies: 2
+  C*06:02 uncertain: psoriasis (Nair 2006, Am J Hum Genet)
   A*31:01 absent: carbamazepine hypersensitivity reactions in Europeans (McCormack 2011, N Engl J Med)
-  C*06:02 absent: psoriasis (Nair 2006, Am J Hum Genet)
   DQB1*06:02 absent: narcolepsy with cataplexy (Mignot 2001, Am J Hum Genet)
   DRB1*15:01 absent: multiple sclerosis (Barcellos 2003, Am J Hum Genet)
   DRB1*01:01 absent: rheumatoid arthritis, shared epitope allele (Gregersen 1987, Arthritis Rheum)

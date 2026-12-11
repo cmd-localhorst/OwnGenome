@@ -174,13 +174,21 @@ mod tests {
         let s02 = steps.iter().find(|s| s.step == "02").unwrap();
         assert_eq!(
             s02.processes,
-            ["MINIMAP2_INDEX", "ALIGN_MINIMAP2", "CRAM_TO_BAM"]
+            [
+                "MINIMAP2_INDEX",
+                "ALIGN_MINIMAP2",
+                "CRAM_TO_BAM",
+                "ALIGNMENT_PRECHECK",
+            ]
         );
         assert_eq!(s02.upstream, ["01b"]);
         assert_eq!(s02.hours, Some(5.4));
         assert_eq!(s02.hours_from, "measured");
+        let owners = process_steps(&steps);
+        assert_eq!(owners["ALIGNMENT_PRECHECK"], "02");
+        assert_eq!(owners["GVCF_PRECHECK"], "03");
         // PRS is listed by steps 25 and 26: the first owns it.
-        assert_eq!(process_steps(&steps)["PRS"], "25");
+        assert_eq!(owners["PRS"], "25");
         // DeepVariant's 13.5 h makes it 27 h.
         assert_eq!(stale_after(&steps), 27.0 * 3600.0);
     }

@@ -35,6 +35,8 @@ bcf index -f -t "${S2}/vcf/${S2}.vcf.gz"
 # copy gets the same gVCF with the same header line.
 bcf annotate --no-version -h intake/lowdp.hdr -Oz -o "${S2}/vcf/${S2}.g.vcf.gz" "${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz"
 bcf index -f -t "${S2}/vcf/${S2}.g.vcf.gz"
+check "the matching header edits produce a validated companion pair" \
+  bind_fixture_pair "$S2" "The same synthetic LowDP header added to both call files from step 03"
 check_eq "the gVCF copy's header carries the escaped quotes" \
   "$(bcf view -h "${S2}/vcf/${S2}.g.vcf.gz" | grep -c 'GT!=\\"0/0\\"' || true)" 1
 check_eq "the copy's header carries the escaped quotes" \

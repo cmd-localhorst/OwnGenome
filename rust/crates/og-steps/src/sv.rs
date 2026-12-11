@@ -113,11 +113,12 @@ impl Rdcn {
 
 /// Whether a Delly DEL or DUP of `len` bp has a read depth that does not
 /// show the change: not below the normal copies for a DEL, not above them
-/// for a DUP. The normal is 1 on a male's chrX or chrY outside the PARs and
-/// 2 elsewhere; with no sex, either 1 or 2 there, so only an RDCN at or
-/// past both is held against the call. A call of [`DEPTH_MIN_SIZE`] bp or
-/// less, or with no RDCN field, is never contradicted; an RDCN that says
-/// nothing ([`Rdcn::NoEvidence`]) always is.
+/// for a DUP. The normal is 1 on a male's chrX or chrY when both breakpoints
+/// are outside the PARs and 2 elsewhere. With no sex, either 1 or 2 is
+/// plausible if both breakpoints are outside the PARs. An RDCN cannot
+/// support a chrY call with a female sex declaration. A call of
+/// [`DEPTH_MIN_SIZE`] bp or less, or with no RDCN field, is never
+/// contradicted. [`Rdcn::NoEvidence`] always contradicts a longer call.
 pub fn depth_contradicts(
     kind: SvKind,
     chrom: &str,
@@ -134,7 +135,10 @@ pub fn depth_contradicts(
         Rdcn::NoEvidence => return true,
         Rdcn::Copies(n) => n,
     };
-    let sex_chrom = matches!(chrom, "chrX" | "chrY") && !in_par;
+    if is_y(chrom) && sex == Sex::Female {
+        return true;
+    }
+    let sex_chrom = (chrom_key(chrom).eq_ignore_ascii_case("X") || is_y(chrom)) && !in_par;
     let (low, high) = match (sex_chrom, sex) {
         (true, Sex::Male) => (1, 1),
         (true, Sex::Unknown) => (1, 2),
@@ -145,6 +149,28 @@ pub fn depth_contradicts(
     } else {
         cn <= low
     }
+}
+
+/// Whether either DEL/DUP breakpoint uses PAR ploidy in Delly 2.8.
+///
+/// Delly selects the larger endpoint ploidy. Its VCF writer emits its
+/// internal breakpoint offsets directly as POS and END for these SVs.
+/// PAR membership takes a 1-based base position, hence one is added.
+pub fn delly_par(chrom: &str, pos: i64, end: i64, contains: impl Fn(&str, i64) -> bool) -> bool {
+    let key = chrom_key(chrom);
+    let canonical = if key.eq_ignore_ascii_case("X") {
+        "chrX"
+    } else if key.eq_ignore_ascii_case("Y") {
+        "chrY"
+    } else {
+        return false;
+    };
+    contains(canonical, pos.saturating_add(1)) || contains(canonical, end.saturating_add(1))
+}
+
+/// Whether this is a chrY alias.
+pub fn is_y(chrom: &str) -> bool {
+    chrom_key(chrom).eq_ignore_ascii_case("Y")
 }
 
 /// The GT of a record's first sample (`./.` when there is none).
@@ -161,10 +187,9 @@ pub fn first_gt<'a>(fields: &[&'a str]) -> &'a str {
     }
 }
 
-/// Whether a record is a call this sample carries: FILTER `PASS` or `.`,
-/// and in the first sample an allele other than `0` or `.`. A record
-/// Manta filtered or genotyped as reference or no-call is not; a
-/// sites-only record (`n_samples` 0) has no genotype and is.
+/// Whether a record has FILTER `PASS` or `.` and its first sample
+/// has a called alternate allele and no failing FT. Sites-only records
+/// (`n_samples` 0) have no sample filter or genotype to check.
 pub fn call_holds(fields: &[&str], n_samples: usize) -> bool {
     if !matches!(fields.get(6).copied(), Some("PASS" | ".")) {
         return false;
@@ -172,9 +197,19 @@ pub fn call_holds(fields: &[&str], n_samples: usize) -> bool {
     if n_samples == 0 {
         return true;
     }
-    first_gt(fields)
-        .split(['/', '|'])
-        .any(|a| !matches!(a, "0" | "." | ""))
+    let ft = fields
+        .get(8)
+        .and_then(|fmt| fmt.split(':').position(|k| k == "FT"))
+        .and_then(|i| fields.get(9)?.split(':').nth(i));
+    sample_call_holds(first_gt(fields), ft.unwrap_or_default())
+}
+
+/// A called ALT and no failing sample filter.
+pub fn sample_call_holds(gt: &str, ft: &str) -> bool {
+    matches!(ft, "" | "." | "PASS")
+        && gt.split(['/', '|']).any(|allele| {
+            allele.bytes().all(|b| b.is_ascii_digit()) && allele.bytes().any(|b| b != b'0')
+        })
 }
 
 /// Calls by contig and type, for the reciprocal-overlap check: each group
@@ -237,6 +272,80 @@ pub fn info_value<'a>(info: &'a str, key: &str) -> &'a str {
             (k == key).then_some(v)
         })
         .unwrap_or("")
+}
+
+/// GRCh38's centromeres and heterochromatin: the acen, gvar and stalk rows
+/// of UCSC's cytoBand.hg38.txt (the file setup.sh installs as
+/// reference/cytoBand.hg38.txt), neighbouring rows merged, as (chrom,
+/// 0-based start, exclusive end). Reads there map badly, so a run of
+/// homozygosity or a copy number call over them is mostly an artefact.
+/// Regenerate with
+///   gzip -cd cytoBand.txt.gz | awk '$1 ~ /^chr([0-9]+|X|Y)$/ && $5 ~ /^(acen|gvar|stalk)$/' \
+///     | sort -k1,1V -k2,2n | awk '{ if ($1 == c && $2 == e) e = $3; else { if (c != "") printf "%s:%d-%d ", c, s, e;
+///       c = $1; s = $2; e = $3 } } END { print c ":" s "-" e }'
+pub const MASKED_BANDS: [(&str, i128, i128); 25] = [
+    ("chr1", 121_700_000, 143_200_000),
+    ("chr2", 91_800_000, 96_000_000),
+    ("chr3", 87_800_000, 98_600_000),
+    ("chr4", 48_200_000, 51_800_000),
+    ("chr5", 46_100_000, 51_400_000),
+    ("chr6", 58_500_000, 62_600_000),
+    ("chr7", 58_100_000, 62_100_000),
+    ("chr8", 43_200_000, 47_200_000),
+    ("chr9", 42_200_000, 61_500_000),
+    ("chr10", 38_000_000, 41_600_000),
+    ("chr11", 51_000_000, 55_800_000),
+    ("chr12", 33_200_000, 37_800_000),
+    ("chr13", 0, 18_900_000),
+    ("chr14", 0, 18_200_000),
+    ("chr15", 0, 20_500_000),
+    ("chr16", 35_300_000, 47_000_000),
+    ("chr17", 22_700_000, 27_400_000),
+    ("chr18", 15_400_000, 21_500_000),
+    ("chr19", 19_900_000, 31_900_000),
+    ("chr20", 25_700_000, 30_400_000),
+    ("chr21", 0, 13_000_000),
+    ("chr22", 0, 17_400_000),
+    ("chrX", 58_100_000, 63_800_000),
+    ("chrY", 10_300_000, 10_600_000),
+    ("chrY", 26_600_000, 57_227_415),
+];
+
+/// Why a CNVpytor call is unsuitable for clinical review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CnvExclusion {
+    Gap,
+    MaskedBand,
+    FemaleY,
+}
+
+/// The reference-gap limit used by both the CNVpytor summary and step 05.
+pub fn cnvpytor_exclusion(
+    chrom: &str,
+    start: i128,
+    end: i128,
+    pn: Option<f64>,
+    sex: Sex,
+) -> Option<CnvExclusion> {
+    if pn.is_some_and(|fraction| fraction >= 0.5) {
+        Some(CnvExclusion::Gap)
+    } else if masked_overlap(chrom, start, end) > 0 {
+        Some(CnvExclusion::MaskedBand)
+    } else if sex == Sex::Female && is_y(chrom) {
+        Some(CnvExclusion::FemaleY)
+    } else {
+        None
+    }
+}
+
+/// Bases of the 1-based, inclusive span inside the GRCh38 masked bands.
+pub fn masked_overlap(chrom: &str, start: i128, end: i128) -> i128 {
+    let key = chrom_key(chrom);
+    MASKED_BANDS
+        .iter()
+        .filter(|(c, ..)| c[3..].eq_ignore_ascii_case(key))
+        .map(|(_, a, b)| (end.min(*b) - start.saturating_sub(1).max(*a)).max(0))
+        .sum()
 }
 
 #[cfg(test)]

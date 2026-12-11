@@ -8,13 +8,14 @@
 //! `RefCall`, with GQ 5 at CYP2C19 rs4244285 (the *2 position) passed through
 //! as 0/0, and PharmCAT read the sample as confidently not *2. Now every
 //! reference call (GT all 0) below the floor, or without a GQ, is left out
-//! of the stream, so PharmCAT reads the position as missing. A variant call
-//! passes whatever its GQ: the floor is for reference calls only.
+//! of the stream, so PharmCAT reads the position as missing. Alternate calls
+//! below the floor or failing FILTER are also left out.
 
 use og_filters::refblock::{MIN_GQ, Outcome, run};
 
 const HEADER: &str = "##fileformat=VCFv4.2\n\
 ##INFO=<ID=END,Number=1,Type=Integer,Description=\"End position\">\n\
+##FILTER=<ID=LowQual,Description=\"Failed call\">\n\
 ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n\
 ##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">\n\
 ##FORMAT=<ID=MIN_DP,Number=1,Type=Integer,Description=\"Minimum DP\">\n\
@@ -166,14 +167,21 @@ fn other_reference_calls_without_confidence_are_left_out() {
 }
 
 #[test]
-fn variant_calls_and_no_sample_lines_pass_whatever_the_gq() {
-    for sample in ["0/1:5:3", "1/1:3:3", "1:2:3"] {
-        let stream = format!("{RS4244285}\t.\tG\tA\t10\tPASS\t.\tGT:GQ:MIN_DP\t{sample}\n");
-        let r = fill("", &stream, MIN_GQ);
+fn alternate_calls_follow_filter_and_the_supplied_gq() {
+    for (filter, sample, kept) in [
+        ("LowQual", "0/1:50:24", false),
+        ("PASS", "0/1:5:24", false),
+        ("PASS", "1/1:3:24", false),
+        (".", "1:2:24", false),
+        ("PASS", "0/1:20:24", true),
+        (".", "0/1:.:24", true),
+    ] {
+        let stream = format!("{RS4244285}\t.\tG\tA\t10\t{filter}\t.\tGT:GQ:MIN_DP\t{sample}\n");
+        let r = fill(&stream, &stream, MIN_GQ);
         assert_eq!(
             at_rs4244285(&r.out).as_deref(),
-            Some(stream.trim_end()),
-            "a variant call {sample} passes unchanged"
+            kept.then_some(stream.trim_end()),
+            "FILTER {filter}, sample {sample}"
         );
     }
 }

@@ -9,7 +9,7 @@
 
       FAMILY_PREPARE  check the pedigree and each gVCF's sample name, pick
                       the family of a families file, write family_plan.tsv
-      GLNEXUS         joint call of the gVCFs (GLnexus, DeepVariantWGS)
+      GLNEXUS         joint call of the gVCFs with the selected DeepVariant preset
       GLNEXUS_VCF     the joint VCF, family.vcf.gz
       FAMILY_RELATE   somalier extract on each gVCF, relate over the family
       FAMILY_CHECK    declared against measured relatedness: stops the run
@@ -61,6 +61,7 @@ workflow FAMILY {
     ch_exons          // channel: val(path) — GENCODE exons BED (--gencode_exons), or []
     ch_ibd_panel      // channel: val(path) — step 26b's panel folder (--ancestry_fine_panel); empty without it,
                       //   and then no shared-segment task runs
+    ch_glnexus_preset // channel: val(string) — the preset for the family joint call
 
     main:
     // One list of the members, sorted by id, so every task sees them in
@@ -74,7 +75,7 @@ workflow FAMILY {
     FAMILY_PREPARE(ch_pedigree, ch_ids, ch_sexes, ch_files, ch_clinvar_ids)
     // The family's own rows (one family of a families file), for the steps after
     ch_family_ped = FAMILY_PREPARE.out.pedigree
-    GLNEXUS(ch_ids, ch_files, FAMILY_PREPARE.out.members)
+    GLNEXUS(ch_ids, ch_files, FAMILY_PREPARE.out.members, ch_glnexus_preset)
     GLNEXUS_VCF(GLNEXUS.out.bcf)
     FAMILY_RELATE(ch_ids, ch_files, ch_indexes, ch_sites, ch_reference, ch_reference_fai, FAMILY_PREPARE.out.ped)
     FAMILY_CHECK(FAMILY_PREPARE.out.members, FAMILY_RELATE.out.pairs)

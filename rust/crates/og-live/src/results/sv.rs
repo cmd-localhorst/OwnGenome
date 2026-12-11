@@ -1,8 +1,8 @@
 use super::clinvar::text_or_null;
 use super::*;
-use crate::widgets;
+use crate::{state::mito_origin_needs_review, widgets};
 use og_render::sections::{
-    annotsv, chip, clinvar::D, lpa, mito, mocha, sex_loss, smn1, str as repeats, vntyper,
+    annotsv, chip, clinvar::D, lpa, mei, mito, mocha, sex_loss, smn1, str as repeats, vntyper,
 };
 use pycompat::fmt::fixed;
 
@@ -41,6 +41,9 @@ fn annotsv_support(summary: &Summary, x: &D<'_>) -> Read<String> {
 }
 
 fn repeat_status(locus: &Value) -> Read<&str> {
+    if string(locus, "sizing") == "no_call" {
+        return Ok("");
+    }
     let status = val(locus, "status");
     if !truthy(status) {
         return Ok("");
@@ -55,6 +58,39 @@ fn repeat_flags(status: &str) -> impl Iterator<Item = &str> {
     status
         .split(',')
         .filter(|x| !x.is_empty() && *x != "normal")
+}
+
+fn benign_rfc1(locus: &Value) -> bool {
+    string(locus, "locus") == "RFC1"
+        && string(val(locus, "rfc1_motif"), "verdict") == "benign_motif"
+}
+
+/// Count independently supported expansion-sized alleles. An estimated lower
+/// bound can support an expansion without determining its exact size.
+fn supported_expansions(locus: &Value) -> usize {
+    let Ok(min) = string(locus, "pathologic_min").parse::<u64>() else {
+        return 0;
+    };
+    let intervals: Vec<_> = string(locus, "ci").split('/').collect();
+    string(locus, "repeat_count")
+        .split('/')
+        .zip(string(locus, "allele_sizing").split('/'))
+        .enumerate()
+        .filter(|&(i, (count, sizing))| {
+            let ci = if intervals.len() == 1 {
+                intervals[0]
+            } else {
+                intervals.get(i).copied().unwrap_or("")
+            };
+            matches!(sizing, "sized" | "in_repeat")
+                && count.parse::<u64>().is_ok_and(|n| n >= min)
+                && ci
+                    .split('-')
+                    .next()
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .is_some_and(|n| n >= min)
+        })
+        .count()
 }
 
 pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
@@ -153,26 +189,38 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
             out.fact("By element", text_or(&s(&elements), "none"));
             // The call MEGAnE made at the site, so "call filtered out (LC)"
             // names the flagged call as the report does.
-            out.fields_table(
+            let cells = sites
+                .iter()
+                .map(|site| {
+                    let mut cells = row(
+                        site,
+                        &[
+                            "gene",
+                            "element",
+                            "condition",
+                            "inheritance",
+                            "status",
+                            "mean_depth",
+                            "call",
+                        ],
+                    );
+                    if mei::taf1_candidate(site) {
+                        cells[4] = mei::TAF1_CANDIDATE.to_owned();
+                    }
+                    cells
+                })
+                .collect();
+            out.table(
                 &[
                     "Gene",
                     "Element",
                     "Condition",
                     "Inheritance",
-                    "Known site",
+                    "Window status",
                     "Depth",
                     "Call",
                 ],
-                sites,
-                &[
-                    "gene",
-                    "element",
-                    "condition",
-                    "inheritance",
-                    "status",
-                    "mean_depth",
-                    "call",
-                ],
+                cells,
             );
             out.attention = sites
                 .iter()
@@ -186,20 +234,40 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
             let mut penetrance = Vec::new();
             for l in array(d, "loci")? {
                 object_row(l)?;
-                let flagged = repeat_flags(repeat_status(l)?).next().is_some();
+                let taf1 = repeats::taf1_reference_repeat(l)?;
+                let flagged = !taf1 && repeat_flags(repeat_status(l)?).next().is_some();
                 outside += usize::from(flagged);
                 let zone = val(l, "zone");
-                out.attention |= flagged || truthy(zone);
-                let status = repeats::status(l)?;
+                let clinical = repeats::clinical_status(l)?;
+                let withheld = repeats::withheld_in_saved_summary(d, l)?;
+                let no_call = string(l, "sizing") == "no_call";
+                out.attention |= !no_call
+                    && !benign_rfc1(l)
+                    && !withheld
+                    && !matches!(clinical.as_str(), "normal" | "not_graded")
+                    && (flagged || truthy(zone) || !clinical.is_empty());
+                let status = if no_call {
+                    "no call".to_owned()
+                } else {
+                    repeats::reading_status(d, l)?
+                };
                 let shown = match status.as_str() {
                     "" => "not graded".to_owned(),
-                    "not graded" | "not sized" => status.clone(),
+                    "not graded" | "not sized" | "no call" => status.clone(),
                     _ => format!("\"{status}\""),
                 };
                 // Stranger reads a count of reduced penetrance as a plain full
                 // mutation: the range says what it is.
-                let shown = match repeats::penetrance_text(l)? {
+                let note = if withheld && !taf1 {
+                    None
+                } else {
+                    repeats::clinical_text(l)?.or(repeats::penetrance_text(l)?)
+                };
+                let shown = match note {
                     Some(p) => format!("{shown}; {p}"),
+                    None if benign_rfc1(l) => {
+                        "Motif evidence does not support the RFC1 size flag".to_owned()
+                    }
                     None => shown,
                 };
                 let count = if matches!(val(l, "repeat_count"), Value::Str(_)) {
@@ -208,15 +276,22 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                     cell(val(l, "repeat_count"))
                 };
                 let mut r = vec![cell(val(l, "locus")), cell(&s(&count)), shown];
-                r.extend(row(l, &["normal_max", "pathologic_min", "ci", "sizing"]));
+                if taf1 {
+                    r.extend([".".to_owned(), ".".to_owned()]);
+                } else {
+                    r.extend(row(l, &["normal_max", "pathologic_min"]));
+                }
+                r.extend(row(l, &["ci", "sizing"]));
                 r.push(if truthy(zone) {
                     format!("{} ({})", text(val(l, "zone_label")), text(zone))
                 } else {
                     ".".into()
                 });
                 rows.push(r);
-                gauge.push((l.clone(), status));
-                penetrance.push(val(l, "penetrance").clone());
+                if !taf1 {
+                    gauge.push((l.clone(), status));
+                    penetrance.push(val(l, "penetrance").clone());
+                }
             }
             out.fact("Loci tested", cell(val(d, "records")));
             out.fact(
@@ -242,9 +317,9 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                 &[
                     "Locus",
                     "Repeats",
-                    "Stranger status",
-                    "Normal up to",
-                    "Pathologic from",
+                    "Report interpretation",
+                    "Catalog normal max",
+                    "Catalog upper cutoff",
                     "95% interval",
                     "Sizing",
                     "Intermediate zone",
@@ -294,6 +369,11 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
             if let Some(n) = get(a, "clinvar_plp") {
                 out.fact("ClinVar pathogenic or likely pathogenic", cell(n));
             }
+            let unresolved_filter = get(a, "clinvar_plp_unresolved_filter")
+                .filter(|n| num(Some(n)).is_some_and(|n| n > 0.0));
+            if let Some(n) = unresolved_filter {
+                out.fact(mito::UNRESOLVED_PLP_LABEL, cell(n));
+            }
             let sites = array(d, "heteroplasmic_sites")?;
             let flagged = |x: &Value, key: &str| truthy(val(x, key));
             let has_flags = sites
@@ -332,8 +412,12 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                 out.table(&["Site", "Allele fraction"], rows);
             }
             out.lines = mito::mito_lines(&sec)?;
-            out.attention =
-                num(get(a, "clinvar_plp")).is_some_and(|n| n > 0.0) || truthy(val(d, "confirmed"));
+            out.attention = num(get(a, "clinvar_plp")).is_some_and(|n| n > 0.0)
+                || array(d, "confirmed")?
+                    .iter()
+                    .any(mito::confirmed_sample_call)
+                || mito_origin_needs_review(d)
+                || unresolved_filter.is_some();
         }
         "lpa" => {
             let sec = summary.section("lpa");
@@ -361,7 +445,7 @@ pub(super) fn card(id: &str, summary: &Summary) -> Read<Adapter> {
                 );
             }
             out.lines = lpa::lines(&sec)?;
-            out.attention = string(d, "flag") == "high";
+            out.attention = og_summary::lpa::evidence(d).has_signal();
             let mut widget = widgets::lpa(d);
             // The whisker's label says what the interval covers (step 46's
             // message); person.js reads it, a widget without it keeps "95%
@@ -467,6 +551,14 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
             let genes = all.join(", ");
             let kind = text_or(val(x, "type"), "structural change");
             let class = val(x, "acmg_class");
+            let gt = val(x, "gt");
+            let depth_only = str_val(val(x, "caller")) == "cnvpytor"
+                && matches!(str_val(gt), "" | "." | "./." | ".|.");
+            let genotype = if depth_only {
+                s("unresolved (read-depth evidence)")
+            } else {
+                gt.clone()
+            };
             let sv = val(x, "sv");
             let length = num(get(x, "length"))
                 .or_else(|| string(x, "length").trim().parse().ok())
@@ -475,7 +567,7 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
                 .abs() as i128;
             let length = pycompat::fmt::int_grouped(length);
             let summary_genes = if genes.is_empty() { "no gene" } else { &genes };
-            Ok(Some(Finding::new(if text(class) == "5" { Level::Act } else { Level::Review },
+            Ok(Some(Finding::new(if text(class) == "5" && !depth_only { Level::Act } else { Level::Review },
                 "structural-variants", &["sv", &text_or_null(sv)], format!("Large {kind} over {summary_genes}"),
                 format!("A {kind} of {length} bases that AnnotSV ranks class {}. Short reads can misplace large changes: confirm it.", text(class)))
                 .gene(gene)
@@ -483,26 +575,36 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
                 .detail(text_or(sv, ""))
                 .event(EventKey::from_parts(str_val(val(x, "type")), str_val(sv)))
                 .evidence("Class", class).evidence("Callers", &s(&annotsv_support(summary, &D::new(x, "AnnotSV row"))?))
-                .evidence("Genotype", val(x, "gt"))
+                .evidence("Genotype", &genotype)
                 .evidence("Benign records", &benign_records(x)?)
                 .evidence_fields(x, &[("Same-size benign record at 1% or more", "clinical_common")])
                 .evidence("Benign-set AF", &frequency(x)?)
                 .viewer(text_or(sv, "").replace(' ', ""))))
         });
     }
-    for l in rows(val(data(summary, "expansions"), "loci")) {
+    let expansions = data(summary, "expansions");
+    for l in rows(val(expansions, "loci")) {
         add_row(found, "expansions", Level::Act, || {
             object_row(l)?;
+            let clinical = repeats::clinical_status(l)?;
+            if clinical == "not_graded"
+                || clinical == "normal"
+                || string(l, "sizing") == "no_call"
+                || repeats::withheld_in_saved_summary(expansions, l)?
+                || benign_rfc1(l)
+            {
+                return Ok(None);
+            }
             let mut flags = repeat_flags(repeat_status(l)?);
             let first = flags.next();
-            if first.is_none() && !truthy(val(l, "zone")) {
+            if first.is_none() && !truthy(val(l, "zone")) && clinical.is_empty() {
                 return Ok(None);
             }
             let full = first
                 .filter(|s| s.contains("full"))
                 .or_else(|| flags.find(|s| s.contains("full")));
             let what = match full.or(first) {
-                Some("pre_mutation") => "premutation range".to_owned(),
+                Some("pre_mutation") => "catalog intermediate size band".to_owned(),
                 Some("full_mutation") => "full-mutation range".to_owned(),
                 Some(s) => s.replace('_', " "),
                 None => format!("{} range", text_or(val(l, "zone_label"), "intermediate")),
@@ -514,10 +616,21 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
             };
             let locus = val(l, "locus");
             let name = text(locus);
-            let next = if full.is_some() {
+            let recessive = matches!(name.as_str(), "RFC1" | "FXN") && full.is_some();
+            let expansion_count = if recessive {
+                supported_expansions(l)
+            } else {
+                0
+            };
+            let needs_second = recessive && expansion_count < 2;
+            let note = repeats::clinical_text(l)?;
+            let act = (clinical == "action"
+                || clinical.is_empty() && note.is_none() && full.is_some())
+                && !needs_second;
+            let next = if act {
                 "See a clinical geneticist."
             } else {
-                "It may grow when passed on; worth a word with a genetic counsellor."
+                "Clinical meaning depends on the locus and the quality of the repeat estimate. A genetic counsellor can help interpret the result."
             };
             let sizing = val(l, "allele_sizing");
             // A count Stranger reads as a full mutation can sit in a range of
@@ -526,31 +639,53 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
             // above the range (or one not sized) keeps Stranger's reading,
             // and the sentence names the allele of reduced penetrance.
             let alleles = repeats::penetrance_alleles(l)?;
-            let (title, said) = match repeats::penetrance_text(l)? {
-                Some(p) if matches!(alleles, Some((_, false))) => (
-                    format!("{name} repeat in a reduced-penetrance range"),
+            let (title, said) = if let Some(note) = note {
+                // The card retains the source. Keep the compact finding's stored
+                // note and the recollection message for older summaries.
+                let stored = val(l, "clinical_note");
+                let said = if truthy(stored) {
+                    format!("{name} has {count} repeats. {}", text(stored))
+                } else {
+                    format!("The {name} repeat estimate is {count}. {note}")
+                };
+                (format!("{name} repeat result"), said)
+            } else if needs_second {
+                let result = if expansion_count == 1 {
+                    "This screen supports one expansion-sized allele"
+                } else {
+                    "This screen cannot establish how many alleles are expanded"
+                };
+                (
+                    format!("{name} repeat evidence to review"),
                     format!(
-                        "{name} has {count} repeats: Stranger reads it as \"{what}\", but {p}. {next}"
+                        "{name} has {count} estimated repeats. {result}. The associated recessive condition requires a disease-causing change on both copies."
                     ),
-                ),
-                Some(p) => (
-                    format!("{name} repeat in the {what}"),
-                    format!(
-                        "{name} has {count} repeats: Stranger reads it as \"{what}\"; {p}. {next}"
+                )
+            } else {
+                match repeats::penetrance_text(l)? {
+                    Some(p) if matches!(alleles, Some((_, false))) => (
+                        format!("{name} repeat in a reduced-penetrance range"),
+                        format!(
+                            "{name} has {count} repeats: Stranger reads it as \"{what}\", but {p}. {next}"
+                        ),
                     ),
-                ),
-                None => (
-                    format!("{name} repeat in the {what}"),
-                    format!("{name} has {count} repeats: Stranger reads it as \"{what}\". {next}"),
-                ),
+                    Some(p) => (
+                        format!("{name} repeat in the {what}"),
+                        format!(
+                            "{name} has {count} repeats: Stranger reads it as \"{what}\"; {p}. {next}"
+                        ),
+                    ),
+                    None => (
+                        format!("{name} repeat in the {what}"),
+                        format!(
+                            "{name} has {count} repeats: Stranger reads it as \"{what}\". {next}"
+                        ),
+                    ),
+                }
             };
             Ok(Some(
                 Finding::new(
-                    if full.is_some() {
-                        Level::Act
-                    } else {
-                        Level::Review
-                    },
+                    if act { Level::Act } else { Level::Review },
                     "expansions",
                     &["str", &text_or_null(locus)],
                     title,
@@ -563,7 +698,7 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
                     l,
                     &[
                         ("95% interval", "ci"),
-                        ("Pathologic from", "pathologic_min"),
+                        ("Stranger upper cutoff", "pathologic_min"),
                         ("Reduced penetrance", "penetrance"),
                     ],
                 )
@@ -600,14 +735,15 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
         );
     }
     let lp = data(summary, "lpa");
-    if string(lp, "flag") == "high" {
+    let lpa_evidence = og_summary::lpa::evidence(lp);
+    if lpa_evidence.has_signal() {
         found.push(
             Finding::new(
                 Level::Review,
                 "lpa",
                 &["lpa"],
-                "Lp(a) likely high",
-                "The KIV-2 count suggests a high Lp(a); one blood measurement settles it.",
+                "Genetic finding associated with higher Lp(a)",
+                lpa_evidence.message(),
             )
             .gene(&s("LPA"))
             .evidence_fields(lp, &[("KIV-2 repeats", "kiv2_copies"), ("Class", "class")]),
@@ -618,12 +754,23 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
             object_row(c)?;
             let gene = val(c, "gene");
             let change = val(c, "protein_change");
-            Ok(Some(Finding::new(Level::Review, "chip", &["chip", &text_or_null(gene), &text_or_null(change)],
-                format!("A blood clone in {} (CHIP)", text(gene)),
-                format!("{} {} is carried by a share of the blood cells (VAF {}). It becomes common with age; most people with it never get a blood cancer.",
-                    text(gene), text_or(change, ""), text(val(c, "vaf"))))
-                .gene(gene).evidence("VAF", val(c, "vaf"))
-                .evidence("Reads", &s(&format!("{} of {}", text(val(c, "alt_reads")), text(val(c, "depth")))))))
+            Ok(Some(
+                Finding::new(
+                    Level::Review,
+                    "chip",
+                    &["chip", &text_or_null(gene), &text_or_null(change)],
+                    format!("Possible CHIP finding in {}", text(gene)),
+                    format!(
+                        "The {} {} variant was detected in the sampled DNA. An inherited variant and an acquired clone can produce similar read counts. A CHIP diagnosis requires clinical assessment.",
+                        text(gene),
+                        text_or(change, "")
+                    ),
+                )
+                .gene(gene)
+                .evidence("VAF", val(c, "vaf"))
+                .evidence("Reads", &s(&format!("{} of {}", text(val(c, "alt_reads")), text(val(c, "depth")))))
+                .evidence("Interpretation", val(c, "note")),
+            ))
         });
     }
     for c in rows(val(data(summary, "mosaic"), "calls")) {
@@ -703,6 +850,137 @@ mod tests {
         let mut found = Vec::new();
         findings(summary, true, &mut found);
         found
+    }
+
+    #[test]
+    fn unresolved_mito_observations_get_review_attention_without_attribution() {
+        const ANNOTATED: &str = r#"{"pos":"3243","ref":"A","alt":"G",
+            "clinvar_significance":"Pathogenic","origin_unresolved":true}"#;
+        const UNCERTAIN: &str = r#"{"pos":"9000","ref":"A","alt":"G",
+            "clinvar_significance":"Uncertain_significance"}"#;
+        let catalog = |filter: &str| {
+            format!(
+                r#"{{"hgvs":"m.3243A>G","gene":"MT-TL1","disease":"Test condition","clinvar_id":"1",
+                    "pmids":"1","note":"Synthetic call","af":"0.6","filter":"{filter}",
+                    "origin_unresolved":true}}"#
+            )
+        };
+        for (label, annotated, catalog, review) in [
+            ("ClinVar P/LP", ANNOTATED, String::new(), true),
+            ("Passing catalog", "", catalog("PASS"), true),
+            ("Failed catalog", "", catalog("base_qual"), false),
+            (
+                "Unresolved allele filter",
+                "",
+                catalog("unresolved_allele_filter"),
+                false,
+            ),
+            ("Uncertain annotation", UNCERTAIN, String::new(), false),
+            ("No retained finding", "", String::new(), false),
+        ] {
+            let raw = format!(
+                r#"{{"state":"ok","data":{{
+                    "contamination_note":"The origin of disease-associated variants is unresolved.",
+                    "annotation":{{"source":"VEP","clinvar_plp":0,"variants":[{annotated}]}},
+                    "confirmed":[{catalog}]
+                }}}}"#
+            );
+            let summary = parse(&format!(r#""mito":{raw}"#));
+            let shown = card("mito", &summary).unwrap();
+            let section = pycompat::json::loads(&raw).unwrap();
+            let (headline, tone) =
+                crate::state::headline("mito", Some(&section), &summary).unwrap();
+            assert_eq!(
+                (shown.attention, tone),
+                (review, if review { "attention" } else { "info" }),
+                "{label}"
+            );
+            assert!(
+                shown
+                    .facts
+                    .contains(&strings(["ClinVar pathogenic or likely pathogenic", "0",]))
+            );
+            assert!(shown.lines.iter().any(|line| {
+                line == "Confirmed disease variants (assets/mito_confirmed.tsv): 0"
+            }));
+            if review {
+                assert!(headline.contains("origin is unresolved"), "{headline}");
+            }
+        }
+    }
+
+    fn mito_review_card(fields: &str) -> (Adapter, (String, &'static str)) {
+        let raw = format!(r#"{{"state":"ok","data":{{{fields}}}}}"#);
+        let summary = parse(&format!(r#""mito":{raw}"#));
+        let shown = card("mito", &summary).unwrap();
+        let section = pycompat::json::loads(&raw).unwrap();
+        let headline = crate::state::headline("mito", Some(&section), &summary).unwrap();
+        (shown, headline)
+    }
+
+    #[test]
+    fn mito_review_includes_catalog_deletions_with_unresolved_origin() {
+        let (shown, (headline, tone)) = mito_review_card(
+            r#""deletions":{"total":1,"list_floor_pct":1.0,"listed":[{
+                "bkp5":8469,"bkp3":13447,"length":4977,"level_pct":0.4,
+                "known":{"disease":"Test condition","clinvar_id":"1","hgvs":"m.8470_13446del","pmids":"1"},
+                "origin_unresolved":true
+            }]}"#,
+        );
+        assert_eq!((shown.attention, tone), (true, "attention"));
+        assert!(headline.contains("origin is unresolved"), "{headline}");
+
+        let (shown, (_, tone)) = mito_review_card(
+            r#""deletions":{"total":1,"list_floor_pct":1.0,"listed":[{
+                "bkp5":1000,"bkp3":2000,"length":999,"level_pct":1.4
+            }]}"#,
+        );
+        assert_eq!((shown.attention, tone), (false, "info"));
+    }
+
+    #[test]
+    fn mito_review_includes_clinvar_observations_with_unresolved_filters() {
+        let (shown, (headline, tone)) = mito_review_card(
+            r#""annotation":{"source":"VEP","clinvar_plp":0,"clinvar_plp_unresolved_filter":1,
+                "variants":[{"pos":"3243","ref":"A","alt":"G","clinvar_significance":"Pathogenic",
+                             "filter":"unresolved_allele_filter"}]}"#,
+        );
+        assert_eq!((shown.attention, tone), (true, "attention"));
+        assert!(
+            headline.contains("allele filters are unresolved"),
+            "{headline}"
+        );
+        assert!(
+            shown
+                .facts
+                .contains(&strings(["ClinVar pathogenic or likely pathogenic", "0",]))
+        );
+        assert!(shown.facts.contains(&strings([
+            "ClinVar P/LP observations with unresolved allele filters",
+            "1",
+        ])));
+    }
+
+    #[test]
+    fn possible_chip_keeps_the_inherited_variant_evidence() {
+        let summary = parse(
+            r#""chip":{"state":"ok","data":{"calls":[
+              {"gene":"IDH2","protein_change":"R140Q","vaf":"0.300","alt_reads":"9","depth":"30",
+               "note":"possible clonal haematopoiesis (not a diagnosis): hotspot R140; 9 of 30 reads also fit an inherited heterozygous variant"}
+            ]}}"#,
+        );
+        let found = findings_of(&summary);
+        assert_eq!(found.len(), 1);
+        let row = &found[0];
+        assert_eq!(row.title, "Possible CHIP finding in IDH2");
+        assert!(row.text.contains("sampled DNA"));
+        assert!(!row.text.contains("blood cells"));
+        assert!(
+            evidence_of(row)
+                .iter()
+                .any(|line| line
+                    .contains("9 of 30 reads also fit an inherited heterozygous variant"))
+        );
     }
 
     /// The live card and finding say "no frequency data", tell the
@@ -797,6 +1075,25 @@ mod tests {
             .iter()
             .map(|e| list(e).iter().map(text).collect::<Vec<_>>().join(": "))
             .collect()
+    }
+
+    #[test]
+    fn cnvpytor_class_five_with_unresolved_genotype_stays_review() {
+        let summary = parse(
+            r#""annotsv": {"state": "ok", "data": {"count": 2, "consensus": null, "rows": [
+                {"type": "DEL", "sv": "chr1:1000-5000", "acmg_class": "5",
+                 "genes": ["G1"], "caller": "cnvpytor", "support": 1, "gt": "./."},
+                {"type": "DEL", "sv": "chr1:6000-10000", "acmg_class": "5",
+                 "genes": ["G1"], "caller": "cnvpytor", "support": 1, "gt": "0/1"}]}}"#,
+        );
+        let found = findings_of(&summary);
+        assert_eq!(found[0].level, Level::Review);
+        assert!(
+            evidence_of(&found[0])
+                .iter()
+                .any(|e| e.contains("unresolved (read-depth evidence)"))
+        );
+        assert_eq!(found[1].level, Level::Act);
     }
 
     /// A legacy row (no per-record evidence, no "no frequency data" marker)
@@ -976,6 +1273,237 @@ mod tests {
         assert!(get(&list(val(widget, "loci"))[0], "penetrance").is_none());
         let found = findings_of(&summary);
         assert_eq!(found[0].title, "HTT repeat in the full-mutation range");
+    }
+
+    #[test]
+    fn a_shared_repeat_interval_supports_each_sized_allele() {
+        let count = 400;
+        let summary = parse(&format!(
+            r#""expansions":{{"state":"ok","data":{{"loci":[
+              {{"locus":"FXN","repeat_count":"{count}/{count}","ci":"{count}-{count}",
+               "allele_sizing":"sized/sized","pathologic_min":"66"}}
+            ]}}}}"#
+        ));
+        let loci = array(summary.section("expansions").data, "loci").unwrap();
+        assert_eq!(supported_expansions(&loci[0]), 2);
+    }
+
+    #[test]
+    fn normal_repeat_clinical_status_does_not_raise_attention() {
+        let count = 30;
+        for (clinical, expected) in [("normal", false), ("review", true)] {
+            let summary = parse(&format!(
+                r#""expansions": {{"state":"ok","data":{{"records":1,"stranger":true,
+                    "loci":[{{"locus":"FMR1","repeat_count":"{count}/{count}","status":"normal",
+                    "normal_max":"44","pathologic_min":"201","ci":"30-30/30-30",
+                    "sizing":"sized","allele_sizing":"sized/sized","zone":"",
+                    "clinical_status":"{clinical}","clinical_note":"Synthetic note"}}],
+                    "unsized":[],"intermediate":[]}}}}"#
+            ));
+            assert_eq!(card("expansions", &summary).unwrap().attention, expected);
+        }
+    }
+
+    #[test]
+    fn live_repeat_results_require_clinical_evidence_before_action() {
+        let repeat_in = |locus: &str, extra: &str, section: &str| {
+            parse(&format!(
+                r#""expansions": {{"state": "ok", "data": {{"records": 1, "stranger": true,
+                    "loci": [{{"locus": "{locus}", "repeat_count": "9/400", "status": "full_mutation",
+                    "normal_max": "33", "pathologic_min": "66", "ci": "9-9/400-400",
+                    "sizing": "sized", "allele_sizing": "sized/sized", "zone": ""{extra}}}],
+                    "unsized": [], "intermediate": []{section}}}}}"#
+            ))
+        };
+        let repeat = |locus: &str, extra: &str| repeat_in(locus, extra, "");
+        let benign = repeat("RFC1", r#", "rfc1_motif": {"verdict": "benign_motif"}"#);
+        assert!(findings_of(&benign).is_empty());
+        let dmd = repeat(
+            "DMD",
+            r#", "clinical_status": "not_graded", "clinical_note": "Disease link refuted.""#,
+        );
+        assert!(findings_of(&dmd).is_empty());
+        for locus in ["DMD", "DIP2B", "NIPA1", "GOLGA8A"] {
+            let saved = repeat(locus, "");
+            assert!(findings_of(&saved).is_empty(), "{locus}");
+            assert!(!card("expansions", &saved).unwrap().attention, "{locus}");
+            // A current collector withholds by STRchive source ID, so a row
+            // it left graded (another catalog) keeps its finding.
+            let current = repeat_in(locus, "", r#", "withheld_by_source": true"#);
+            assert_eq!(findings_of(&current).len(), 1, "{locus}");
+            assert!(card("expansions", &current).unwrap().attention, "{locus}");
+            // Only a boolean true marks a current summary.
+            for marker in [
+                r#", "withheld_by_source": false"#,
+                r#", "withheld_by_source": "false""#,
+            ] {
+                assert!(
+                    findings_of(&repeat_in(locus, "", marker)).is_empty(),
+                    "{locus} {marker}"
+                );
+            }
+        }
+        let current_dmd = repeat_in(
+            "DMD",
+            r#", "clinical_status": "not_graded", "clinical_note": "Disease link refuted.""#,
+            r#", "withheld_by_source": true"#,
+        );
+        assert!(findings_of(&current_dmd).is_empty());
+        let legacy = repeat(
+            "DIP2B",
+            r#", "clinical_note": "Confirm the saved clinical grade.""#,
+        );
+        let table = card("expansions", &legacy).unwrap().table.unwrap();
+        assert!(!format!("{table:?}").contains("Confirm the saved clinical grade"));
+        let table = card("expansions", &current_dmd).unwrap().table.unwrap();
+        assert!(format!("{table:?}").contains("Disease link refuted"));
+        let fxn = findings_of(&repeat("FXN", ""));
+        assert_eq!(fxn.len(), 1);
+        assert!(matches!(fxn[0].level, Level::Review));
+        assert!(
+            fxn[0].text.contains("one expansion-sized allele"),
+            "{}",
+            fxn[0].text
+        );
+        let fmr1 = repeat(
+            "FMR1",
+            r#", "clinical_status": "review", "clinical_note": "Confirm the repeat size.",
+                "clinical_citation": "https://example.org/fmr1""#,
+        );
+        let found = findings_of(&fmr1);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].text, "FMR1 has 9/400 repeats. Confirm the repeat size.",
+            "the finding names no source; the expansions card does"
+        );
+        let numeric = repeat(
+            "FMR1",
+            r#", "clinical_status": "review", "clinical_note": 42,
+                "clinical_citation": "https://example.org/fmr1""#,
+        );
+        assert_eq!(findings_of(&numeric)[0].text, "FMR1 has 9/400 repeats. 42");
+        let table = card("expansions", &fmr1).unwrap().table.unwrap();
+        let Value::Array(rows) = val(&table, "rows") else {
+            panic!("{table:?}")
+        };
+        let row = text(&list(&rows[0])[2]);
+        assert!(
+            row.contains("Confirm the repeat size. (https://example.org/fmr1)"),
+            "{row}"
+        );
+    }
+
+    #[test]
+    fn old_prnp_and_zfhx3_flags_use_review_and_request_original_evidence() {
+        for (gene, counts, grade, note) in [
+            ("PRNP", "4/5", "full_mutation", "four octapeptides"),
+            ("PRNP", "4/9", "full_mutation", "four octapeptides"),
+            (
+                "ZFHX3",
+                "21/44",
+                "pre_mutation",
+                "reported in people with SCA4",
+            ),
+        ] {
+            let summary = parse(&format!(
+                r#""expansions": {{"state": "ok", "data": {{"loci": [{{"locus": "{gene}",
+                    "repeat_count": "{counts}", "status": "{grade}", "sizing": "sized"}}]}}}}"#
+            ));
+            let found = findings_of(&summary);
+            assert_eq!(found.len(), 1, "{gene}: {counts}");
+            assert_eq!(found[0].level, Level::Review);
+            assert!(found[0].text.contains(note));
+            assert!(found[0].text.contains("Refresh this summary"));
+            assert!(!found[0].text.contains("premutation"));
+            assert!(!found[0].text.contains("full-mutation"));
+        }
+    }
+
+    #[test]
+    fn taf1_reference_repeat_and_nearby_mobile_element_do_not_form_a_disease_finding() {
+        let expansion = r#""expansions": {"state": "ok", "data": {"records": 1, "stranger": true,
+            "loci": [{"locus": "TAF1", "repeat_count": "40", "status": "full_mutation", "sizing": "sized"}],
+            "flagged": [{"locus": "TAF1", "repeat_count": "40", "status": "full_mutation"}]}}"#;
+        let insertion = r#""mei": {"state": "ok", "data": {"sites": [{"gene": "TAF1", "element": "SVA",
+            "condition": "XDP", "inheritance": "XL", "status": "seen", "mean_depth": "45", "call": "SVA chrX:71440512"}]}}"#;
+        for summary in [parse(expansion), parse(&format!("{expansion},{insertion}"))] {
+            assert!(findings_of(&summary).is_empty());
+            let table = card("expansions", &summary).unwrap().table.unwrap();
+            let first = &list(val(&table, "rows"))[0];
+            assert_eq!(text(&list(first)[1]), "40");
+            let interpretation = text(&list(first)[2]);
+            assert!(interpretation.contains("reference repeat only"));
+            assert!(interpretation.contains("outside the disease-associated TAF1 SVA"));
+            assert!(!interpretation.contains("full_mutation"));
+            let lines = repeats::text(&summary).unwrap().join("\n");
+            assert!(lines.contains("reference repeat only"));
+            assert!(!lines.contains("Repeat results to review"));
+            assert!(!lines.contains("full_mutation"));
+        }
+        let summary = parse(&format!("{expansion},{insertion}"));
+        let table = card("mei", &summary).unwrap().table.unwrap();
+        let row = &list(val(&table, "rows"))[0];
+        assert_eq!(text(&list(row)[4]), mei::TAF1_CANDIDATE);
+        assert!(
+            mei::lines(&summary.section("mei"))
+                .unwrap()
+                .iter()
+                .any(|line| line.contains(mei::TAF1_CANDIDATE))
+        );
+    }
+
+    #[test]
+    fn lrp12_saved_repeat_flags_prompt_refresh_without_a_clinical_grade() {
+        for (count, raw) in [
+            ("20/49", "pre_mutation"),
+            ("20/58", "pre_mutation"),
+            ("20/85", "full_mutation"),
+        ] {
+            let summary = parse(&format!(
+                r#""expansions": {{"state": "ok", "data": {{"records": 1, "stranger": true,
+                    "loci": [{{"locus": "LRP12", "repeat_count": "{count}", "status": "{raw}",
+                    "normal_max": "45", "pathologic_min": "85", "sizing": "sized",
+                    "allele_sizing": "sized/sized", "zone": ""}}],
+                    "unsized": [], "intermediate": []}}}}"#
+            ));
+            let found = findings_of(&summary);
+            assert_eq!(found[0].level, Level::Review);
+            assert!(found[0].text.contains("Refresh this summary"));
+            assert!(found[0].text.contains("from 50 repeats"));
+            assert!(!found[0].text.contains("premutation"));
+            assert!(!found[0].text.contains("passed on"));
+            let table = card("expansions", &summary).unwrap().table.unwrap();
+            let rows = list(val(&table, "rows"));
+            let shown = text(&list(&rows[0])[2]);
+            assert!(shown.contains("clinical significance uncertain"));
+            assert!(shown.contains("Refresh this summary"));
+        }
+    }
+
+    #[test]
+    fn live_uses_clinical_repeat_notes_and_does_not_reuse_unqualified_flags() {
+        for name in ["C9ORF72", "ATXN8OS"] {
+            let saved = parse(&format!(
+                r#""expansions": {{"state": "ok", "data": {{"loci": [{{"locus": "{name}",
+                    "repeat_count": "12/40", "sizing": "sized", "status": "full_mutation"}}]}}}}"#
+            ));
+            let findings = findings_of(&saved);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].level, Level::Review);
+            assert!(findings[0].text.contains("Refresh the repeat section"));
+        }
+        let no_call = parse(
+            r#""expansions": {"state": "ok", "data": {"loci": [
+            {"locus": "C9ORF72", "repeat_count": ".", "sizing": "no_call", "status": "normal"}]}}"#,
+        );
+        assert!(findings_of(&no_call).is_empty());
+        let catalog_only = parse(
+            r#""expansions": {"state": "ok", "data": {"loci": [
+            {"locus": "TBP", "repeat_count": "20/44", "sizing": "sized", "status": "pre_mutation"}]}}"#,
+        );
+        let findings = findings_of(&catalog_only);
+        assert!(findings[0].text.contains("catalog intermediate size band"));
+        assert!(!findings[0].text.contains("passed on"));
     }
 
     /// Each sized HTT allele is read on its own: in a mixed pair the

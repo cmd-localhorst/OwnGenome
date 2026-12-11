@@ -66,6 +66,7 @@ pub struct Summary {
 /// What a score needs from the run.
 pub struct Options<'a> {
     pub keep_x: bool,
+    pub allele_pairs: bool,
     /// The label of each id, from the score list.
     pub label: &'a dyn Fn(&str) -> Option<String>,
     /// The ids this run must not write: the academic-only scores without
@@ -495,9 +496,20 @@ pub fn format(
                 )
                 .map_err(io_err)?;
                 sum.written += 1;
-                alleles.push(&mut mine, p.rank, p.pos, &p.effect);
-                if !p.other.is_empty() {
-                    alleles.push(&mut mine, p.rank, p.pos, &p.other);
+                if opts.allele_pairs {
+                    // Only the target manifest deduplicates pairs. The scoring file
+                    // keeps the original effect allele, weights and row order.
+                    let (first, second) = if p.other.is_empty() || p.effect <= p.other {
+                        (&p.effect, &p.other)
+                    } else {
+                        (&p.other, &p.effect)
+                    };
+                    alleles.push(&mut mine, p.rank, p.pos, &format!("{first}\t{second}"));
+                } else {
+                    alleles.push(&mut mine, p.rank, p.pos, &p.effect);
+                    if !p.other.is_empty() {
+                        alleles.push(&mut mine, p.rank, p.pos, &p.other);
+                    }
                 }
             }
         }

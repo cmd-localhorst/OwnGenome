@@ -211,7 +211,7 @@ fn the_mei_lines_and_card() {
     assert_eq!(lines[0], "Insertions called: 2 (Alu 1, SVA 1)");
     assert_eq!(
         lines[1],
-        "FKTN SVA (Fukuyama congenital muscular dystrophy; autosomal recessive): seen (depth 30.0, chr9:105639660 SVA_F 1 copy PASS)"
+        "FKTN SVA (Fukuyama congenital muscular dystrophy; autosomal recessive): nearby call (unconfirmed) (depth 30.0, chr9:105639660 SVA_F 1 copy PASS)"
     );
     assert_eq!(lines.last().unwrap(), mei::note());
     let (_, page) = both(&json);

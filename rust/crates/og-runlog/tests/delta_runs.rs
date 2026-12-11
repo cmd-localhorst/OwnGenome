@@ -291,6 +291,20 @@ fn deltas_of_two_runs() {
         "previous is the history folder name"
     );
 
+    let mut filtered = summary(FEB);
+    *at(&mut filtered, "secondary_findings") = Value::Bool(false);
+    write_run(&cur, &filtered, &manifest());
+    let (d, txt, page) = w.delta(Some(&prev), &cur, "different-scope", &[]);
+    let reason = text(get(&d, "comparison_skipped"));
+    assert!(
+        reason.contains("different secondary findings settings"),
+        "{d:?}"
+    );
+    assert!(changes(&d).is_empty());
+    assert!(txt.contains(reason) && page.contains(reason));
+    assert!(!txt.contains("No change:") && !page.contains("No change:"));
+    assert_eq!(text(get(&d, "previous_generated")), "2026-01-01T00:00:00Z");
+
     // 3. one reclassification and one new digest
     let mut sm = summary(FEB);
     *at(&mut sm, "sections.clinvar.data.hits.1.significance") = s("Benign");

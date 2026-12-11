@@ -9,15 +9,36 @@ use crate::notes::CARRIER_NOTE;
 use crate::sections::clinvar::D;
 use crate::sections::two_hits;
 use crate::{html, text};
+use pycompat::json::Value;
 
 const TITLE: &str = "Carrier List (this sample)";
 
+/// A condition mismatch requires review independently of the genotype and phase.
+pub fn interpretation(row: &Value) -> Option<(&'static str, Vec<&str>)> {
+    if matches!(row, Value::Object(fields) if fields.get("carrier_condition_mismatch") == Some(&Value::Bool(true)))
+    {
+        return Some((
+            "ClinVar's condition could not be matched to the carrier-list condition. Review the variant before interpreting it as a carrier finding",
+            Vec::new(),
+        ));
+    }
+    og_summary::collect::phase::interpretation(row)
+}
+
 fn marks(x: &D<'_>) -> Result<String, Malformed> {
+    if let Some(reason) = x.opt("call_evidence")? {
+        let mut out = format!(" ({})", reason.text()?);
+        // A held call keeps a condition mismatch visible: both need review.
+        if let Some((meaning, _)) = interpretation(x.v) {
+            out += &format!("; {meaning}");
+        }
+        return Ok(out);
+    }
     let mut out = String::new();
     if x.flag("low_confidence")? {
         out += "; low-confidence call: check the reads";
     }
-    if let Some((meaning, witness)) = og_summary::collect::phase::interpretation(x.v) {
+    if let Some((meaning, witness)) = interpretation(x.v) {
         out += &format!("; {meaning}");
         if !witness.is_empty() {
             out += &format!(" ({})", witness.join(" and "));

@@ -203,6 +203,9 @@ jobs:
       - name: Run actionlint
         run: actionlint -color
 
+      - name: The release checks match the workflows
+        run: scripts/ci/check-release.sh workflow-contract
+
   promtool:
     runs-on: ubuntu-latest
     steps:

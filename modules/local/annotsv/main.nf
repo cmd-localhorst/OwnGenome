@@ -10,10 +10,10 @@
     gnomAD-SV's common SVs to its benign set and mane_select_refseq.txt, the
     MANE Select transcripts passed as -txFile; the task stops without them.
 
-    Before AnnotSV, og sv svlen-fix gives sequence-resolved records their
-    net length change (SVLEN, and for a net deletion END = POS-1+len(REF)-
-    len(ALT), one base less than AnnotSV's own default END, so its POS-1..END
-    interval, which counts the anchor base, is as long as the change) and og sv add-callers adds the Delly (PASS) and
+    Before AnnotSV, og sv svlen-fix records the net change in SVLEN and
+    preserves the full reference span in END. An adapter projects exact
+    sequence deletions onto the changed bases for overlap and frame.
+    og sv add-callers adds the Delly (PASS) and
     CNVpytor (e-val < 0.01, q0 < 0.5) deletions and duplications no Manta
     call covers, each record with its caller in INFO SVCALLER; either input
     may be [] when that caller did not run. A Delly call longer than 1,000 bp
@@ -47,10 +47,11 @@ process ANNOTSV {
     publishDir { "${params.outdir}/${meta.id}/annotsv" }, mode: params.publish_dir_mode
 
     input:
-    tuple val(meta), path(sv_vcf), path(delly_vcf), path(cnvpytor_vcf)  // delly_vcf, cnvpytor_vcf: VCF or []
+    tuple val(meta), path(sv_vcf), path(delly_vcf), path(cnvpytor_vcf), path(cnvpytor_calls)  // optional VCFs and step-18 table
     path(annotations_dir)
     path(par_bed)        // assets/par_grch38.bed
     path(sv_rules)       // assets/sv_rule_regions.tsv
+    path(annotsv_adapter) // bin/annotsv-deletions.tcl
 
     output:
     tuple val(meta), path("${meta.id}_sv_annotated.tsv"), emit: annotated_tsv
@@ -63,8 +64,8 @@ process ANNOTSV {
     task.ext.when == null || task.ext.when
 
     script:
-    def delly_arg    = delly_vcf    ? "--delly ${delly_vcf} --sex '${meta.sex ?: ''}' --par-bed ${par_bed}" : ''
-    def cnvpytor_arg = cnvpytor_vcf ? "--cnvpytor ${cnvpytor_vcf}" : ''
+    def delly_arg    = delly_vcf    ? "--delly ${delly_vcf}" : ''
+    def cnvpytor_arg = cnvpytor_vcf && cnvpytor_calls ? "--cnvpytor ${cnvpytor_vcf}" : ''
     """
     for f in ${annotations_dir}/mane_select_refseq.txt \\
              ${annotations_dir}/Annotations_Human/SVincludedInFt/BenignSV/GRCh38/gnomad-sv.installed; do
@@ -76,10 +77,10 @@ process ANNOTSV {
     done
 
     og sv svlen-fix ${sv_vcf} \\
-        | og sv add-callers --base - --base-name manta ${delly_arg} ${cnvpytor_arg} \\
+        | og sv add-callers --base - --base-name manta --sex '${meta.sex ?: ''}' --par-bed ${par_bed} ${delly_arg} ${cnvpytor_arg} \\
         > ${meta.id}_annotsv_input.vcf
 
-    AnnotSV \\
+    tclsh ${annotsv_adapter} \\
         -SVinputFile ${meta.id}_annotsv_input.vcf \\
         -outputFile ${meta.id}_sv_annotated.tsv \\
         -outputDir . \\
@@ -91,11 +92,7 @@ process ANNOTSV {
 
     # AnnotSV writes no table when it had no SV to annotate.
     [ -s ${meta.id}_sv_annotated.tsv ] || : > ${meta.id}_sv_annotated.tsv
-    awk -F'\\t' 'NR == 1 { for (i = 1; i <= NF; i++) c[\$i] = i
-                           if (!("ACMG_class" in c) || !("Annotation_mode" in c)) { print "no ACMG_class or Annotation_mode column" > "/dev/stderr"; exit 2 }
-                           print; next }
-                 \$c["Annotation_mode"] == "full" && (\$c["ACMG_class"] == "4" || \$c["ACMG_class"] == "5")' \\
-        ${meta.id}_sv_annotated.tsv > ${meta.id}_sv_class4_5.tsv
+    annotsv-class45 ${meta.id}_sv_annotated.tsv > ${meta.id}_sv_class4_5.tsv
 
     # Each class 4 or 5 SV with its caller, an exon-edge flag for a deletion,
     # its benign-set frequency or "no frequency data", its benign match, its

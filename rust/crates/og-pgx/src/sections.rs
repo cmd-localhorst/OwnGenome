@@ -212,6 +212,15 @@ impl Comparison {
 /// beside the diplotypes so a gene pypgx has no phenotype rule for (step 32
 /// writes `no pypgx phenotype rule`) still shows the phenotype PharmCAT gave.
 pub fn compare(calls: &[GeneCall], pypgx: &HashMap<String, PypgxCall>) -> Vec<Comparison> {
+    compare_with_core_hold(calls, pypgx, None)
+}
+
+/// When reconciliation holds two source calls, display both for review.
+pub(crate) fn compare_with_core_hold(
+    calls: &[GeneCall],
+    pypgx: &HashMap<String, PypgxCall>,
+    held_call: Option<&GeneCall>,
+) -> Vec<Comparison> {
     let genes: BTreeSet<&str> = calls
         .iter()
         .map(|c| c.gene.as_str())
@@ -219,7 +228,10 @@ pub fn compare(calls: &[GeneCall], pypgx: &HashMap<String, PypgxCall>) -> Vec<Co
         .collect();
     let mut rows = Vec::new();
     for gene in genes {
-        let c = calls.iter().find(|c| c.gene == gene);
+        let pg = pypgx.get(gene);
+        let held_call = held_call
+            .filter(|call| call.gene == gene && pg.is_some_and(|p| pypgx_called(&p.diplotype)));
+        let c = held_call.or_else(|| calls.iter().find(|c| c.gene == gene));
         let pc_ok = c.is_some_and(|c| c.called && !c.ambiguous());
         let pc_dip = match c {
             Some(c) if c.ambiguous() => {
@@ -228,14 +240,28 @@ pub fn compare(calls: &[GeneCall], pypgx: &HashMap<String, PypgxCall>) -> Vec<Co
             Some(c) => c.diplotype.clone(),
             None => "Not called".to_owned(),
         };
-        let (pg_dip, pg_phen) = match pypgx.get(gene) {
+        let (pg_dip, pg_phen) = match pg {
             Some(p) if !p.diplotype.is_empty() => (p.diplotype.clone(), p.phenotype.clone()),
             Some(p) => ("Not called".to_owned(), p.phenotype.clone()),
             None => ("Not called".to_owned(), String::new()),
         };
+        let pc_core_unresolved = c.is_some_and(|c| c.phenotype == crate::report::CYP2C19_REVIEW);
+        let pg_core_unresolved = gene == "CYP2C19"
+            && (pg_phen == crate::report::CYP2C19_REVIEW
+                || (pc_core_unresolved && is_normal(&pg_phen)));
+        let (pg_dip, pg_phen) = if pg_core_unresolved && held_call.is_none() {
+            (
+                "Indeterminate".to_owned(),
+                crate::report::CYP2C19_REVIEW.to_owned(),
+            )
+        } else {
+            (pg_dip, pg_phen)
+        };
         let pg_ok = pypgx_called(&pg_dip);
         let (matched, called_by) = match (pc_ok, pg_ok) {
+            (true, true) if held_call.is_some() => ("unresolved", "unresolved"),
             (false, false) => continue,
+            (false, true) if pc_core_unresolved => ("unresolved", "unresolved"),
             (false, true) => ("pypgx only", "pypgx only"),
             (true, false) => ("PharmCAT only", "PharmCAT only"),
             (true, true) if c.is_some_and(|c| matches_call(c, &pg_dip)) => ("Yes", "both"),
@@ -276,6 +302,18 @@ pub fn pypgx_warnings(
         let Some(p) = pypgx.get(&c.gene) else {
             continue;
         };
+        if c.phenotype == crate::report::CYP2C19_REVIEW {
+            if pypgx_called(&p.diplotype) && !is_normal(&p.phenotype) {
+                lines.push(
+                    "  NOTE: The PyPGx CYP2C19 call was excluded from guidance pending confirmation."
+                        .to_owned(),
+                );
+            }
+            continue;
+        }
+        if p.phenotype == crate::report::CYP2C19_REVIEW {
+            continue;
+        }
         if !pypgx_called(&p.diplotype) {
             continue;
         }
@@ -676,20 +714,29 @@ pub fn hit_genes(geneinfo: Option<&str>) -> BTreeSet<String> {
         .collect()
 }
 
-/// No allele of the genotype is the reference and at least one is a called
-/// ALT: both copies changed (`1/1`, `1|2`), the one copy of a hemizygous
-/// call (`1`), or one allele of a split multi-allelic site (`1/.`, `./1`).
-/// Step 06 splits a `1/2` record into `1/.` and `./1`: the missing allele
-/// is the other ALT, not the reference. `0/1`, `1|0` and `./.` are not.
+/// The same called alternate allele occupies both diploid copies. Step 06
+/// masks the other alternate as missing when it splits a multiallelic call.
+/// A single row with a missing or different copy cannot establish two copies
+/// of the pathogenic allele in that row.
 fn both_copies(genotype: &str) -> bool {
-    let alleles = || genotype.split(['/', '|']).map(str::trim);
-    !alleles().any(|a| matches!(a, "" | "0")) && alleles().any(|a| a != ".")
+    let gt = genotype.trim();
+    // The ClinVar hits writer uses hom for a complete diploid ALT/ALT call.
+    if gt == "hom" {
+        return true;
+    }
+    let gt = gt.strip_prefix(['/', '|']).unwrap_or(gt);
+    let mut alleles = gt.split(['/', '|']);
+    let Some(first) = alleles.next().and_then(|copy| copy.parse::<usize>().ok()) else {
+        return false;
+    };
+    first > 0
+        && alleles.next().and_then(|copy| copy.parse::<usize>().ok()) == Some(first)
+        && alleles.next().is_none()
 }
 
 /// The lines for each pathogenic or likely pathogenic hit in a gene of the
-/// table, one entry per drug the table names for the gene: a `WARNING:`
-/// line, or a `NOTE:` line for one heterozygous variant in a gene whose
-/// row needs both copies (`Report_if` biallelic), which makes a carrier.
+/// table. Each associated drug gets a `WARNING:` when the row's genotype
+/// rule is met, or a `NOTE:` when the hit leaves the disease unresolved.
 /// A recessive gene warns when a genotype shows both copies changed or
 /// when it holds two distinct variants; their phase is not known here, so
 /// two variants on one copy still warn. A drug whose names hold a name of
@@ -741,14 +788,21 @@ pub fn contraindication_lines(
                 );
                 match r.report_if {
                     ReportIf::Any => lines.push(format!("  WARNING: {head}{on}.")),
-                    ReportIf::Biallelic if both_copies(&h.genotype) => {
-                        let why = if h.genotype.split(['/', '|']).any(|a| a.trim() == ".") {
-                            " (the other copy is not the reference)"
+                    ReportIf::HemiOrHomozygous => {
+                        let gt = h.genotype.trim();
+                        let gt = gt.strip_prefix(['/', '|']).unwrap_or(gt);
+                        if gt.parse::<usize>().is_ok_and(|alt| alt > 0) || both_copies(gt) {
+                            lines.push(format!("  WARNING: {head}{on}."));
                         } else {
-                            ""
-                        };
+                            lines.push(format!("  NOTE: {head}{on}."));
+                            lines.push(format!(
+                                "    A pathogenic variant in {gene} was identified. The genotype alone leaves the clinical diagnosis of HGPRT deficiency unresolved."
+                            ));
+                        }
+                    }
+                    ReportIf::Biallelic if both_copies(&h.genotype) => {
                         lines.push(format!(
-                            "  WARNING: {head}, both copies changed in this recessive gene{why}{on}."
+                            "  WARNING: {head}, both copies changed in this recessive gene{on}."
                         ));
                     }
                     ReportIf::Biallelic if n >= 2 => lines.push(format!(
@@ -756,9 +810,17 @@ pub fn contraindication_lines(
                     )),
                     ReportIf::Biallelic => {
                         lines.push(format!("  NOTE: {head}{on}."));
-                        lines.push(format!(
-                            "    One variant in {gene}, a recessive gene: a carrier, not a patient, unless a second variant was missed."
-                        ));
+                        if h.genotype.split(['/', '|']).any(|a| a.trim() == ".") ||
+                            !h.genotype.split(['/', '|']).any(|a| a.trim() == "0")
+                        {
+                            lines.push(format!(
+                                "    One pathogenic variant in {gene}. The evidence for a second pathogenic copy is unresolved."
+                            ));
+                        } else {
+                            lines.push(format!(
+                                "    One variant in {gene}, a recessive gene: a carrier, not a patient, unless a second variant was missed."
+                            ));
+                        }
                     }
                 }
                 lines.push(format!(
@@ -826,12 +888,42 @@ mod tests {
 
     #[test]
     fn genotypes_with_both_copies_changed() {
-        for gt in ["1/1", "1|1", "1/2", "2|1", "1", "./1", "1/.", ".|1"] {
+        for gt in ["1/1", "1|1", "/1|1", "2/2"] {
             assert!(both_copies(gt), "{gt}");
         }
-        for gt in ["0/1", "1|0", "0/.", "./0", "0", "", ".", "./."] {
+        for gt in [
+            "0/1", "1|0", "0/.", "./0", "0", "", ".", "./.", "1/2", "2|1", "1", "./1", "1/.",
+            ".|1", "1/1/1",
+        ] {
             assert!(!both_copies(gt), "{gt}");
         }
+    }
+
+    #[test]
+    fn cyp2c19_core_evidence_cannot_be_overridden_by_a_legacy_normal_fallback() {
+        let call = GeneCall::single(
+            "CYP2C19".to_owned(),
+            "Indeterminate".to_owned(),
+            crate::report::CYP2C19_REVIEW.to_owned(),
+            false,
+        );
+        let pypgx = HashMap::from([(
+            "CYP2C19".to_owned(),
+            PypgxCall {
+                diplotype: "*38/*38".to_owned(),
+                phenotype: "Normal Metabolizer".to_owned(),
+            },
+        )]);
+        let calls = [call];
+        assert!(compare(&calls, &pypgx).is_empty());
+        let warnings = pypgx_warnings(
+            &calls,
+            &pypgx,
+            &GuidanceMap::default(),
+            &Related::default(),
+            &HashSet::new(),
+        );
+        assert!(warnings.is_empty());
     }
 
     #[test]

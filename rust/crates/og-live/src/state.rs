@@ -19,17 +19,19 @@ use crate::runs::{self, Run};
 use crate::server::{AccessLog, Config};
 use indexmap::IndexMap;
 use jiff::tz::TimeZone;
-use og_render::model::{Malformed, Summary};
+use og_render::model::{Malformed, Summary, num};
 use og_render::sections::clinvar::D;
 use og_runlog::files;
 use og_runlog::state::{Inputs, RunState, State, StepState, trace_files};
 use og_runlog::steps::Step;
 use og_runlog::tasks;
 use og_summary::callability::{CUTOFF_ERROR, load_summary};
+use og_summary::collect::group_c::{prune_saved_annotsv, saved_annotsv_has_withheld_spans};
 use og_summary::publication::{Publication, SNAPSHOT};
 use pycompat::json::{self, Dump, Value};
 use pycompat::value::{py_str, truthy};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
@@ -370,6 +372,19 @@ pub const HEADLINE_KEYS: [&str; 11] = [
     "mito",
 ];
 
+/// Review disease-associated observations whose origin is unresolved.
+/// The collector marks retained ClinVar P/LP rows and catalog-matching deletions.
+pub(crate) fn mito_origin_needs_review(data: &Value) -> bool {
+    let unresolved = |row| get(row, "origin_unresolved").is_some_and(truthy);
+    let annotated = get(data, "annotation").and_then(|a| get(a, "variants"));
+    let deletions = get(data, "deletions").and_then(|d| get(d, "listed"));
+    matches!(annotated, Some(Value::Array(rows)) if rows.iter().any(unresolved))
+        || matches!(get(data, "confirmed"), Some(Value::Array(rows)) if rows.iter().any(|row| {
+            unresolved(row) && get_str(row, "filter") == Some("PASS")
+        }))
+        || matches!(deletions, Some(Value::Array(rows)) if rows.iter().any(unresolved))
+}
+
 /// `(text, attention)` of section `key` from its helper, `None` for a key
 /// without one. An error is a summary the helper cannot read.
 fn line_of(key: &str, sm: &Summary) -> Result<Option<(Option<String>, bool)>, Malformed> {
@@ -448,14 +463,26 @@ fn line_of(key: &str, sm: &Summary) -> Result<Option<(Option<String>, bool)>, Ma
         }
         "mito" => {
             let lines = sec::mito::mito_lines(&x)?;
-            let f = lines
-                .iter()
-                .find(|l| l.starts_with("ClinVar pathogenic"))
-                .or(lines.first())
-                .cloned();
             let a = get(data, "annotation").filter(|v| truthy(v));
             let plp = or_zero(a.and_then(|a| get(a, "clinvar_plp")));
-            (f, positive(&plp)?)
+            let origin_review = mito_origin_needs_review(data);
+            let filter_review = num(a.and_then(|a| get(a, "clinvar_plp_unresolved_filter")))
+                .is_some_and(|n| n > 0.0);
+            let f = if origin_review {
+                Some(
+                    "Disease-associated mitochondrial observations need review because their origin is unresolved."
+                        .into(),
+                )
+            } else if filter_review {
+                Some("ClinVar P/LP observations need review because their allele filters are unresolved.".into())
+            } else {
+                lines
+                    .iter()
+                    .find(|l| l.starts_with("ClinVar pathogenic"))
+                    .or(lines.first())
+                    .cloned()
+            };
+            (f, positive(&plp)? || origin_review || filter_review)
         }
         _ => return Ok(None),
     }))
@@ -561,6 +588,20 @@ struct SavedSummary {
     modified: Option<f64>,
 }
 
+fn visible_saved_summary(
+    mut summary: Cow<'_, Value>,
+    show_secondary: bool,
+) -> Option<Cow<'_, Value>> {
+    if show_secondary {
+        return Some(summary);
+    }
+    if !og_summary::secondary_findings::filtered(&summary) {
+        return None;
+    }
+    prune_saved_annotsv(summary.to_mut());
+    Some(summary)
+}
+
 impl SavedSummary {
     fn read(d: &Path, root: &Path) -> Option<Self> {
         let p = d.join("summary.json");
@@ -591,6 +632,14 @@ impl SavedSummary {
             Err(_) => Ok(None),
         }
     }
+}
+
+/// A committed report and its sidecars share an atomic publication with
+/// their source summary. A loose summary cannot attest to legacy files.
+pub(crate) fn published_annotsv_artifacts_stale(publication: &Publication) -> bool {
+    publication
+        .value("summary")
+        .is_none_or(saved_annotsv_has_withheld_spans)
 }
 
 pub(crate) enum SummaryError {
@@ -827,7 +876,7 @@ impl Live {
         let summary = self.summary_for_snapshot(&run.name, &d, &st, publication.as_ref());
         self.state_json(
             run,
-            &d,
+            publication.as_ref(),
             &st,
             events.len(),
             plugins,
@@ -857,7 +906,7 @@ impl Live {
         let summary = self.summary_with_error(&run.name, &d, &st);
         self.state_json(
             run,
-            &d,
+            None,
             &st,
             events.len(),
             plugins,
@@ -868,12 +917,13 @@ impl Live {
     pub(crate) fn state_json(
         &self,
         run: &Run,
-        d: &Path,
+        publication: Option<&Publication>,
         st: &State<'_>,
         events: usize,
-        plugins: Value,
+        mut plugins: Value,
         summary: Option<&Value>,
     ) -> Value {
+        let d = run.folder(&self.root);
         let mut v = self.base_json(st, events);
         let mut anchors = Obj::new();
         for k in st.steps.iter().flat_map(|s| s.step.sections.iter()) {
@@ -882,7 +932,21 @@ impl Live {
             }
         }
         let headlines = headlines(st, summary);
-        let show_secondary = secondary_findings_enabled(d);
+        let show_secondary = secondary_findings_enabled(&d);
+        let annotsv_stale =
+            !show_secondary && publication.is_some_and(published_annotsv_artifacts_stale);
+        if !show_secondary && let Value::Object(addons) = &mut plugins {
+            for name in ["charts", "search"] {
+                if annotsv_stale {
+                    addons.insert(name.into(), Value::Object(Obj::new()));
+                } else if let Some(Value::Object(addon)) = addons.get_mut(name)
+                    && let Some(data) = addon.get_mut("data")
+                    && !og_summary::secondary_findings::filtered(data)
+                {
+                    *data = Value::Null;
+                }
+            }
+        }
         let stamp = match (file_stamp(&d.join("summary.json")), show_secondary) {
             (Some((m, n)), true) => s(&format!("{m}-{n}")),
             (Some((m, n)), false) => s(&format!("{m}-{n}-filtered")),
@@ -894,7 +958,7 @@ impl Live {
             o.insert("headlines".into(), headlines);
             o.insert("plugins".into(), plugins);
             o.insert("results_stamp".into(), stamp);
-            if !show_secondary && !runs::filtered_report_exists(&run.name, d) {
+            if !show_secondary && !runs::filtered_report_exists(&run.name, &d, publication) {
                 o.insert(
                     "report_pending".into(),
                     s(og_summary::secondary_findings::REPORT_PENDING),
@@ -934,8 +998,8 @@ impl Live {
             let Some(summary) = p.value("summary") else {
                 return Err(SummaryError::Unpublished);
             };
-            if show_secondary || og_summary::secondary_findings::filtered(summary) {
-                return Ok(Some(Arc::new(summary.clone())));
+            if let Some(summary) = visible_saved_summary(Cow::Borrowed(summary), show_secondary) {
+                return Ok(Some(Arc::new(summary.into_owned())));
             }
             if done_steps(st).next().is_none() || !d.is_dir() {
                 return Ok(None);
@@ -950,7 +1014,8 @@ impl Live {
             .map_or(Ok(None), SavedSummary::parse)
             .map(|saved| {
                 saved
-                    .filter(|v| show_secondary || og_summary::secondary_findings::filtered(v))
+                    .and_then(|summary| visible_saved_summary(Cow::Owned(summary), show_secondary))
+                    .map(Cow::into_owned)
                     .or_else(|| self.collect(sample, d))
                     .map(Arc::new)
             })
@@ -969,7 +1034,9 @@ impl Live {
             group: Group::All,
             tables: bin_tables(group_c::util::default_tables(), &self.cfg.repo_assets),
         };
-        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| post::collect(&input)));
+        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            post::collect_within(&input)
+        }));
         match got {
             Ok(Ok(v)) => Some(v),
             Ok(Err(_)) | Err(_) => {
@@ -984,14 +1051,14 @@ impl Live {
         let show_secondary = secondary_findings_enabled(d);
         match self.publication(d) {
             Ok(Some(publication)) => {
-                let summary = publication
-                    .value("summary")
-                    .filter(|v| show_secondary || og_summary::secondary_findings::filtered(v));
+                let summary = publication.value("summary").and_then(|summary| {
+                    visible_saved_summary(Cow::Borrowed(summary), show_secondary)
+                });
                 let value = self
                     .cfg
                     .results
                     .as_ref()
-                    .and_then(|fns| (fns.overview)(summary?).ok());
+                    .and_then(|fns| (fns.overview)(summary.as_deref()?).ok());
                 let modified = summary.and_then(|_| pycompat::mtime::mtime(d.join(SNAPSHOT)).ok());
                 return (value, modified);
             }
@@ -1021,7 +1088,7 @@ impl Live {
             return (Some(value.clone()), saved.modified);
         }
         if let Ok(Some(summary)) = saved.parse()
-            && (show_secondary || og_summary::secondary_findings::filtered(&summary))
+            && let Some(summary) = visible_saved_summary(Cow::Owned(summary), show_secondary)
             && let Ok(value) = (fns.overview)(&summary)
         {
             if show_secondary {
@@ -1145,6 +1212,9 @@ impl Live {
                 for k in ["levels", "top", "lead", "lead_closed"] {
                     item.insert(k.into(), get(o, k).cloned().unwrap_or(Value::Null));
                 }
+                if let Some(count) = get(o, "act_gate_count") {
+                    item.insert("act_gate_count".into(), count.clone());
+                }
                 item.insert(
                     "screened".into(),
                     get(o, "screened").cloned().unwrap_or(Value::Bool(false)),
@@ -1161,8 +1231,7 @@ impl Live {
 
 /// Whether an overview counts a result to act on.
 pub fn has_act(o: Option<&Value>) -> bool {
-    o.and_then(|o| get(o, "levels"))
-        .and_then(|l| get(l, "act"))
+    o.and_then(|o| get(o, "act_gate_count").or_else(|| get(get(o, "levels")?, "act")))
         .is_some_and(truthy)
 }
 
@@ -1182,7 +1251,7 @@ fn bin_tables(default: String, repo_assets: &Path) -> String {
 }
 
 pub(crate) fn secondary_findings_enabled(dir: &Path) -> bool {
-    og_summary::secondary_findings::enabled(dir).unwrap_or(false)
+    og_summary::collect::secondary_findings_enabled_within(dir).unwrap_or(false)
 }
 
 #[cfg(test)]

@@ -56,8 +56,22 @@ for f in "$BAM" "${BAM}.bai" "$REF" "${REF}.fai"; do
 done
 
 mkdir -p "$OUTPUT_DIR"
+HAPLOCHECK="${OUTPUT_DIR}/${SAMPLE}_haplocheck"
 # Tables of an earlier run go first, so a stage that fails now leaves none behind.
-rm -f "${OUTPUT_DIR}/${SAMPLE}_mtdna_copies.tsv" "${OUTPUT_DIR}/${SAMPLE}_chrM_deletions.tsv"
+STALE=("${OUTPUT_DIR}/${SAMPLE}_mtdna_copies.tsv" "${OUTPUT_DIR}/${SAMPLE}_chrM_deletions.tsv")
+# Stage 6 reads clinvar/, so an incomplete ClinVar refresh stops the step
+# here, before any stage starts and after the tables are gone. The filtered
+# calls (with their index) and annotation table of the earlier run go too:
+# the report, step 07 (MT-RNR1) and step 12 read them, and would take them
+# for this run's. One rm tries every file, even when one cannot go.
+clinvar_ready=true
+if ! require_clinvar_ready "$GENOME_DIR"; then
+  clinvar_ready=false
+  STALE+=("${OUTPUT_DIR}/${SAMPLE}_chrM_filtered.vcf.gz" "${OUTPUT_DIR}/${SAMPLE}_chrM_filtered.vcf.gz.tbi"
+    "${OUTPUT_DIR}/${SAMPLE}_chrM_annotated.tsv" "${HAPLOCHECK}.txt" "${HAPLOCHECK}.html")
+fi
+rm -f "${STALE[@]}"
+$clinvar_ready || exit 1
 
 
 echo "[1/8] Extracting chrM reads..."
@@ -206,6 +220,8 @@ else
   echo "  WARNING: no mosdepth output (run scripts/16b-mosdepth.sh first) and no AUTOSOMAL_COVERAGE:"
   echo "  the NuMT filter runs with the default depth 0 and marks nothing; the annotation table says so."
 fi
+# The preceding Haplocheck result belongs to the calls being replaced.
+rm -f -- "${HAPLOCHECK}.txt" "${HAPLOCHECK}.html"
 run_in --cpus 2 --memory 4g -e JAVA_TOOL_OPTIONS="$(jvm_opts 4g)" \
   "$GATK_IMAGE" \
   gatk NuMTFilterTool \
@@ -214,6 +230,7 @@ run_in --cpus 2 --memory 4g -e JAVA_TOOL_OPTIONS="$(jvm_opts 4g)" \
     --autosomal-coverage "$AUTOSOMAL_COVERAGE" \
     -O "/genome/${SAMPLE}/mito/${SAMPLE}_chrM_filtered.vcf.gz"
 
+echo "Run step 12 after step 20 to refresh Haplocheck for these calls."
 echo "[6/8] Annotating the calls with ClinVar and gnomAD..."
 CLINVAR_VCF="${GENOME_DIR}/clinvar/clinvar_chr.vcf.gz"
 GNOMAD_MITO="${GENOME_DIR}/gnomad_mito/${GNOMAD_MITO_URL##*/}"

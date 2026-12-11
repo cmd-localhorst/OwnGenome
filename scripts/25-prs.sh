@@ -60,6 +60,9 @@ SEX=${2:-}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/companion-input.sh
+. "$(dirname "$0")/lib/companion-input.sh"
+trap cleanup_input_validation EXIT
 validate_sample "$SAMPLE"
 case "$SEX" in
   ""|male|female) ;;
@@ -100,10 +103,13 @@ if [ ! -f "$VCF" ]; then
 fi
 # The strand of an ambiguous pair is known only where the genotypes come from
 # the reads; the gVCF is step 3's, so a VCF alone (chip data, an older run) is refused.
-if $KEEP_AMBIGUOUS && { [ ! -f "$GVCF" ] || [ ! -f "${GVCF}.tbi" ]; }; then
-  echo "ERROR: PRS_KEEP_AMBIGUOUS=true needs step 3's gVCF beside the VCF (${GVCF} and its .tbi): it is for WGS only." >&2
-  exit 1
+if $KEEP_AMBIGUOUS; then
+  prepare_variant_inputs "$VCF" "$GVCF" required "$OUTDIR"
+else
+  prepare_variant_inputs "$VCF" "$GVCF" optional "$OUTDIR"
 fi
+VCF=$CHECKED_VCF
+GVCF=$CHECKED_GVCF
 for t in nextflow java; do
   if ! command -v "$t" >/dev/null 2>&1; then
     echo "ERROR: ${t} is not on PATH. Step 25 runs pgsc_calc, a Nextflow pipeline: install Java 17+ and Nextflow ${NEXTFLOW_VERSION} (docs/nextflow.md)." >&2
@@ -221,7 +227,7 @@ if $ACADEMIC; then ACAD=(--academic); fi
 run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" -v "${SCORE_LIST}:/pgs_scores.tsv:ro" "$OG_IMAGE" \
   /pgp-bin/og prs format \
     --scores "$(cpath "$SCORING_DIR")" --ids "$IDS" --labels /pgs_scores.tsv \
-    --out "$(cpath "${WORK}/scores")" --alleles "$(cpath "${WORK}/score_alleles.tsv")" \
+    --out "$(cpath "${WORK}/scores")" --alleles "$(cpath "${WORK}/score_alleles.tsv")" --allele-pairs \
     ${KEEP_X[@]+"${KEEP_X[@]}"} ${KEEP_AMB[@]+"${KEEP_AMB[@]}"} ${ACAD[@]+"${ACAD[@]}"}
 
 # --- 3. The genotypes pgsc_calc scores ---------------------------------------------
@@ -232,54 +238,60 @@ run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" -v "${SCORE_LIST}:/pgs_scores.tsv:ro" "$
 # it without the sample's sex. With the sex the score's chrX positions are in.
 echo ""
 TARGET="${WORK}/target.vcf.gz"
-# ALLELES: every candidate ALT of each position (score effect and other
-# alleles, the panel's ALT); SITES: each position once, for bcftools -R/-T.
+# Panel REF/ALT comes first, then score pairs. SITES holds each position once.
 ALLELES="${WORK}/alleles.tsv"
 SITES="${WORK}/sites.tsv"
-if $USE_PANEL; then
-  { cat "${WORK}/score_alleles.tsv"; cut -f1,2,4 "$PANEL_SITES"; } | LC_ALL=C sort -u -k1,1 -k2,2n -k3,3 > "$ALLELES"
-else
-  cp "${WORK}/score_alleles.tsv" "$ALLELES"
-fi
+{
+  if $USE_PANEL; then awk -F'\t' -v OFS='\t' '{print $1, $2, $3, $4, 0}' "$PANEL_SITES"; fi
+  awk -F'\t' -v OFS='\t' '{print $1, $2, $3, $4, 1}' "${WORK}/score_alleles.tsv"
+} | LC_ALL=C sort -u -k1,1 -k2,2n -k5,5 -k3,3 -k4,4 > "$ALLELES"
 cut -f1,2 "$ALLELES" | uniq > "$SITES"
-if [ -f "$GVCF" ] && [ -f "${GVCF}.tbi" ]; then
+if [ -n "$GVCF" ]; then
   INPUT_KIND=gvcf
   echo "[3/5] Genotyping the score positions$($USE_PANEL && echo " and the panel's") from the gVCF (${GVCF})..."
-  # gvcf2vcf expands each reference block overlapping a position into one 0/0
-  # record per base, with the base from the reference; -T keeps the positions,
-  # --trim-alt-alleles drops the <*> allele, and a no-call (./.) is dropped,
-  # so a position without coverage stays missing. A 0/0 record then has ALT
-  # '.', which no allele can match: the awk sets ALT to the position's first
-  # candidate allele that is not the reference, so a score allele other than
-  # the reference matches it with a dosage of 0 and counts as matched, and
-  # the panel's variant is found in the sample.
-  # shellcheck disable=SC2016  # $1 to $3 belong to the inner bash
+  # Probe the reference span of each potentially unoriented insertion.
+  # A match to the longer allele leaves the pair ambiguous, so the
+  # selector withholds it instead of assuming an insertion.
+  REF_REGIONS="${WORK}/reference-probes.txt"
+  REF_WINDOWS="${WORK}/reference-windows.tsv"
+  awk -F '\t' '
+    $5 == 1 && $2 ~ /^[1-9][0-9]*$/ && $3 ~ /^[ACGT]+$/ && $4 ~ /^[ACGT]+$/ {
+      if (length($3) == 1 && length($4) > 1 && substr($4, 1, 1) == $3) n = length($4)
+      else if (length($4) == 1 && length($3) > 1 && substr($3, 1, 1) == $4) n = length($3)
+      else next
+      print $1 ":" $2 "-" ($2 + n - 1)
+    }' "$ALLELES" | LC_ALL=C sort -u > "$REF_REGIONS"
+  : > "$REF_WINDOWS"
+  if [ -s "$REF_REGIONS" ]; then
+    require_image SAMTOOLS_IMAGE
+    run_in --cpus 1 --memory 1g "$SAMTOOLS_IMAGE" samtools faidx -c \
+      -r "$(cpath "$REF_REGIONS")" "$REF_FASTA_C" |
+      awk 'BEGIN {OFS="\t"}
+        /^>/ {if (region != "") print region, sequence; region=substr($0, 2); sequence=""; next}
+        {sequence=sequence $0}
+        END {if (region != "") print region, sequence}' > "$REF_WINDOWS"
+  fi
+  # Expand confident blocks and keep the exact, biallelic candidate pairs.
   run_in --cpus 2 --memory 8g \
+    -v "${PGP_ROOT}/scripts/lib/gvcf-panel-sites.sh:/gvcf-panel-sites.sh:ro" \
     "${BCFTOOLS_IMAGE}" \
-    bash -euo pipefail -c '
-      bcftools convert --gvcf2vcf -f "$1" -R "$2" -Ou "$3" \
-        | bcftools view -f PASS,. -T "$2" --trim-alt-alleles -i "GT!=\"mis\"" -Ov' \
-    _ "${REF_FASTA_C}" "$(cpath "$SITES")" "/genome/${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz" \
-  | awk -F'\t' -v OFS='\t' -v alleles="$ALLELES" '
-      BEGIN { while ((getline l < alleles) > 0) { split(l, f, "\t"); k = f[1] ":" f[2]; ea[k] = ea[k] " " f[3] } }
-      /^#/ { print; next }
-      $5 == "." {
-        n = split(ea[$1 ":" $2], c, " ")
-        for (i = 1; i <= n; i++) if (c[i] != $4) { $5 = c[i]; break }
-      }
-      { print }' | gzip -c > "${TARGET}.tmp"
+    bash /gvcf-panel-sites.sh "${REF_FASTA_C}" "$(cpath "$SITES")" "$(cpath "$GVCF")" \
+  | awk -v pairs="$ALLELES" -v reference_windows="$REF_WINDOWS" \
+      -v with_panel="$($USE_PANEL && printf 1 || printf 0)" \
+      -f "${PGP_ROOT}/scripts/lib/prs-reference-alleles.awk" | gzip -c > "${TARGET}.tmp"
+  rm -f "$REF_REGIONS" "$REF_WINDOWS"
 else
   INPUT_KIND=vcf
   echo "[3/5] No gVCF beside the VCF: scoring the variant sites only (sites where you match the reference are missing)..."
   # shellcheck disable=SC2016  # $1 and $2 belong to the inner bash
   run_in --cpus 1 --memory 4g "${BCFTOOLS_IMAGE}" \
     bash -euo pipefail -c 'bcftools view -f PASS,. -T "$1" -Ov "$2"' \
-    _ "$(cpath "$SITES")" "/genome/${SAMPLE}/vcf/${SAMPLE}.vcf.gz" | gzip -c > "${TARGET}.tmp"
+    _ "$(cpath "$SITES")" "$(cpath "$VCF")" | gzip -c > "${TARGET}.tmp"
 fi
 mv -f "${TARGET}.tmp" "$TARGET"
 rm -f "$ALLELES" "$SITES"
 N_TARGET=$({ gzip -dc "$TARGET" | grep -vc '^#'; } || true)
-echo "  ${N_TARGET} genotyped positions for pgsc_calc"
+echo "  ${N_TARGET} genotype records for pgsc_calc"
 
 # --- 4. pgsc_calc ------------------------------------------------------------------
 echo ""

@@ -80,6 +80,20 @@ fn blood_groups_display_the_supplied_notes() {
 }
 
 #[test]
+fn blood_group_reports_show_both_possible_weak_duffy_phenotypes() {
+    let data = r#"{"systems": [
+        {"system": "Duffy", "phenotype": "Fy(a+b-)", "genotype": "FY*A weak/FY*B GATA",
+         "confidence": "medium", "note": "phase unresolved, possible alternative: Fy(a-b+w) (FY*A GATA/FY*X); primary phase could give Fy(a+wb-)"}]}"#;
+    let weak_phenotypes_shown = reports("bloodtype", data).map(|report| {
+        [
+            report.contains("phase unresolved, possible alternative: Fy(a-b+w) (FY*A GATA/FY*X)"),
+            report.contains("primary phase could give Fy(a+wb-)"),
+        ]
+    });
+    assert_eq!(weak_phenotypes_shown, [[true; 2]; 2]);
+}
+
+#[test]
 fn chip_shows_the_assessable_share_and_preserves_the_call_note() {
     let data = r#"{"calls": [
         {"gene": "GENE", "protein_change": "p.X1Y", "vaf": "0.300", "alt_reads": "9",

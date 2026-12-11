@@ -38,7 +38,7 @@
   if (typeof module !== 'undefined' && module.exports) { module.exports = { match: match }; }
   if (!root || !root.PGP || typeof document === 'undefined') { return; }
 
-  var index = null, shownKey = null, input = null, out = null, status = null;
+  var index = null, shownKey = null, request = null, input = null, out = null, status = null;
 
   function el(tag, attrs, text) {
     var e = document.createElement(tag);
@@ -146,6 +146,7 @@
 
   function clear() {
     shownKey = null;
+    request = null;
     index = null;
     input.disabled = true;
     input.placeholder = 'Search arrives with the report';
@@ -165,35 +166,43 @@
   var reportPending, filtered = false;
   function onState(state) {
     var c = state && state.plugins && state.plugins.search;
-    if (!out || !c) { return; }
+    if (!out) { return; }
     var nextFiltered = root.PGPUI.filteredResults(state);
+    if (nextFiltered !== filtered) { clear(); }
+    filtered = nextFiltered;
     if (reportPending !== state.report_pending) {
       reportPending = state.report_pending;
       if (index) { show(); }
     }
-    if ('data' in c) {
-      if (nextFiltered && !filtered) { clear(); }
-      filtered = nextFiltered;
+    if (c && 'data' in c) {
+      if (!c.data) {
+        if (request || index) { clear(); }
+        return;
+      }
+      shownKey = null;
+      request = null;
       useIndex(c.data);
       return;
     }
-    if (shownKey !== null && (!c.file || (nextFiltered && !filtered))) { clear(); }
-    filtered = nextFiltered;
-    if (!c.file) { return; }
+    if (!c || !c.file) {
+      if (request || index) { clear(); }
+      return;
+    }
     var key = c.file + '@' + (c.mtime || '');
     if (key === shownKey) { return; }
     shownKey = key;
+    var mine = request = {};
     fetch(encodeURIComponent(c.file), { credentials: 'same-origin', cache: 'no-store' })
       // A refused or missing file (an expired session, a file mid-rewrite) clears the key, so the next state retries.
       .then(function (r) {
-        if (key !== shownKey) { return null; }
+        if (mine !== request) { return null; }
         if (!r.ok) { shownKey = null; return null; }
         return r.json();
       })
       .then(function (data) {
-        if (key === shownKey) { useIndex(data); }
+        if (mine === request) { useIndex(data); }
       })
-      .catch(function () { if (key === shownKey) { shownKey = null; } });
+      .catch(function () { if (mine === request) { shownKey = null; } });
   }
 
   // family.html loads the plugins without live.js: nothing to register there.

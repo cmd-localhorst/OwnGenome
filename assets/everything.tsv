@@ -169,3 +169,5 @@ image	MOCHA_IMAGE	mocha	-	step 51
 image	IBDMIX_IMAGE	archaic	-	step 43
 image	EIGENSOFT_IMAGE	ancient	-	step 44
 excluded	SAMTOOLS_HTTPS_IMAGE	-	-	docs/quick-test.md reads a CRAM over https with it; no step runs it
+excluded	HG002_HAPPY_IMAGE	-	-	manual small-variant release scoring in docs/accuracy.md
+excluded	HG002_TRUVARI_IMAGE	-	-	manual structural variant release scoring in docs/accuracy.md

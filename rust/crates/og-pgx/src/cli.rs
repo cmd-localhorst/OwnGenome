@@ -2,16 +2,19 @@
 
 use crate::guidance::{INDETERMINATE_NOTE, drug_guidance, drug_level_phenotype, drug_lines};
 use crate::pyio::{PyErr, basename, load_json};
-use crate::report::{GeneCall, Parsed, parse_genes, related_drugs, text};
+use crate::report::{
+    CYP2C19_REVIEW, GeneCall, Parsed, cyp2c19_core_matches, cyp2c19_review_call, parse_genes,
+    parse_genes_with_core_hold, related_drugs, text,
+};
 use crate::sections::{
-    NO_CONVERSION, PHENOCONVERSION_GENES, Phenoconversion, compare, consensus_lines,
-    contraindication_lines, fallback_lines, phenoconversion, pypgx_warnings, stale_lines,
-    unconfirm_outside,
+    NO_CONVERSION, PHENOCONVERSION_GENES, Phenoconversion, compare_with_core_hold, consensus_lines,
+    contraindication_lines, fallback_lines, hit_genes, is_plp, phenoconversion, pypgx_warnings,
+    stale_lines, unconfirm_outside,
 };
 use crate::status::Status;
 use crate::tables::{
-    Medication, read_clinvar_hits, read_consensus, read_contraindications, read_inhibitors,
-    read_medications, read_pypgx,
+    Medication, clinical_clinvar_hits, read_consensus, read_contraindications, read_inhibitors,
+    read_medications, read_pypgx_with_marker,
 };
 use og_io::AtomicFile;
 use pycompat::csv::Writer;
@@ -25,7 +28,7 @@ const USAGE: &str = "usage: og pgx cpic-report --sample S --report R.json --outd
                           [--consensus S_pgx_consensus.tsv]
                           [--medications LIST --inhibitors pgx_inhibitors.tsv]
                           [--contraindications pgx_contraindications.tsv
-                           [--clinvar-hits S_clinvar_hits.tsv]]
+                           [--clinvar-hits S_clinvar_hits.vcf|.tsv]]
        og pgx step36-outside --report R.json
 ";
 
@@ -334,6 +337,7 @@ fn contraindication_section(a: &CpicArgs, table_path: &str) -> Vec<String> {
             genes.push(&r.gene);
         }
     }
+    let target_genes: HashSet<_> = genes.iter().copied().collect();
     let genes = genes.join(", ");
     let Some(hits_path) = &a.clinvar_hits else {
         out.extend([
@@ -344,7 +348,7 @@ fn contraindication_section(a: &CpicArgs, table_path: &str) -> Vec<String> {
         ]);
         return out;
     };
-    let hits = match read_clinvar_hits(hits_path) {
+    let (hits, held) = match clinical_clinvar_hits(hits_path, &a.sample) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("WARNING: could not read the ClinVar hits table ({e})");
@@ -356,6 +360,20 @@ fn contraindication_section(a: &CpicArgs, table_path: &str) -> Vec<String> {
             return out;
         }
     };
+    let held = held
+        .iter()
+        .filter(|hit| {
+            is_plp(hit.clnsig.as_deref())
+                && hit_genes(hit.geneinfo.as_deref())
+                    .iter()
+                    .any(|gene| target_genes.contains(gene.as_str()))
+        })
+        .count();
+    if held > 0 {
+        out.push(format!(
+            "  {held} ClinVar hit(s) need clinical confirmation before use in drug guidance. See step 06 for the calls."
+        ));
+    }
     // The phenoconversion section already says when the list is unreadable.
     let med_names: HashSet<String> = a
         .medications
@@ -365,10 +383,14 @@ fn contraindication_section(a: &CpicArgs, table_path: &str) -> Vec<String> {
         .unwrap_or_default();
     let found = contraindication_lines(&hits, &table, &med_names);
     if found.is_empty() {
-        out.extend([
-            format!("  No pathogenic or likely pathogenic ClinVar hit in {genes}."),
-            String::new(),
-        ]);
+        let result = if held == 0 {
+            format!("  No pathogenic or likely pathogenic ClinVar hit in {genes}.")
+        } else {
+            format!(
+                "  No ClinVar hit with sufficient call evidence for the drug screen in {genes}."
+            )
+        };
+        out.extend([result, String::new()]);
         return out;
     }
     out.extend(found);
@@ -412,7 +434,8 @@ pub fn cpic_report(a: &CpicArgs) -> u8 {
             return 1;
         }
     };
-    let mut calls = match parse_genes(&data) {
+    let (parsed, mut held_comparison_call) = parse_genes_with_core_hold(&data);
+    let mut calls = match parsed {
         Parsed::Ok(c) => c,
         failed => {
             let (status, why) = if failed == Parsed::UnknownFormat {
@@ -469,9 +492,13 @@ pub fn cpic_report(a: &CpicArgs) -> u8 {
 
     let mut pypgx = std::collections::HashMap::new();
     let mut pypgx_error = None;
+    let mut pypgx_core_dosage = None;
     if let Some(path) = &a.pypgx {
-        match read_pypgx(path) {
-            Ok(p) => pypgx = p,
+        match read_pypgx_with_marker(path) {
+            Ok((p, dosage)) => {
+                pypgx = p;
+                pypgx_core_dosage = dosage;
+            }
             Err(e) => {
                 // The CPIC report does not depend on pypgx: write it, say
                 // why the comparison is missing, and write no comparison.
@@ -480,6 +507,28 @@ pub fn cpic_report(a: &CpicArgs) -> u8 {
                 );
                 pypgx_error = Some(e);
             }
+        }
+    }
+    if pypgx_core_dosage.is_some()
+        || pypgx
+            .get("CYP2C19")
+            .is_some_and(|p| p.phenotype == CYP2C19_REVIEW)
+    {
+        match calls.iter_mut().find(|call| call.gene == "CYP2C19") {
+            // parse_genes already checks that the PharmCAT diplotype
+            // accounts for the dosage of its own observed marker.
+            Some(call)
+                if call.called
+                    && !call.ambiguous()
+                    && pypgx_core_dosage
+                        .is_some_and(|copies| cyp2c19_core_matches(&data, copies)) => {}
+            Some(call) => {
+                let source = std::mem::replace(call, cyp2c19_review_call());
+                if source.called && !source.ambiguous() {
+                    held_comparison_call = Some(source);
+                }
+            }
+            None => calls.push(cyp2c19_review_call()),
         }
     }
     let meds = medications(a, &calls, &guidance, &related);
@@ -739,6 +788,11 @@ pub fn cpic_report(a: &CpicArgs) -> u8 {
     if uncalled.is_empty() {
         lines.push("  None -- all genes were successfully called.".to_owned());
     }
+    if uncalled.iter().any(|c| c.phenotype == CYP2C19_REVIEW) {
+        lines.push(
+            "  WARNING: The available diplotype leaves CYP2C19 rs4244285-A evidence unexplained. This splice variant defines the current *2 core allele. Confirm CYP2C19 with a clinical test before making decisions about clopidogrel or other CYP2C19 medicines.".to_owned(),
+        );
+    }
     lines.push(String::new());
 
     let fallback = fallback_lines(&calls, &data);
@@ -825,7 +879,7 @@ pub fn cpic_report(a: &CpicArgs) -> u8 {
                 return write_failed(path, &e);
             }
         } else {
-            let rows = compare(&calls, &pypgx);
+            let rows = compare_with_core_hold(&calls, &pypgx, held_comparison_call.as_ref());
             let head = [
                 "Gene",
                 "PharmCAT_diplotype",

@@ -510,11 +510,7 @@
   },
   "agree": null,
   "consensus": null,
-  "probable": {
-   "diplotype": "*1/*2",
-   "phenotype": "Normal Metabolizer",
-   "label": "probable (one caller: pypgx)"
-  }
+  "probable": null
  },
  "not_run": [
   "Coverage (mosdepth)",

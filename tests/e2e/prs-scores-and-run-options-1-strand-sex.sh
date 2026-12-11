@@ -55,7 +55,9 @@ SITES="${CASE_TMP}/sites.tsv"
 cat "$SITES"
 check_eq "score sites (10 hom-ref, 3 ambiguous hom-ref, 1 flipped)" "$(wc -l < "$SITES" | tr -d ' ')" 14
 XR=chrX:73700001-74000000
-bcf query -r "$XR" -f '%POS\t%INFO/END\t[%GT]\n' "${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz" > "${CASE_TMP}/x_blocks.tsv"
+# The production scorer uses reference blocks only with GQ >= 20 and MIN_DP >= 10.
+bcf query -r "$XR" -i '(FILTER="PASS" || FILTER=".") && FMT/GQ>=20 && FMT/MIN_DP>=10' -f '%POS\t%INFO/END\t[%GT]\n' \
+  "${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz" > "${CASE_TMP}/x_blocks.tsv"
 bcf query -r "$XR" -i 'GT="alt"' -f '%POS\n' "${SAMPLE}/vcf/${SAMPLE}.vcf.gz" > "${CASE_TMP}/x_vars.tsv"
 X_SITES="${CASE_TMP}/x_sites.tsv"
 "${REPO}/bin/og" dev fixture x-ref-sites "${CASE_TMP}/x_blocks.tsv" "${CASE_TMP}/x_vars.tsv" "$REF" chrX 3 \

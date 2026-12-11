@@ -4,23 +4,23 @@ A (female) and B (male), partners in the pedigree. The screen covers 3292 genes 
 
 This is a screen, not a diagnosis, and not medical advice. Before acting on a result, or on its absence, see a genetic counsellor: a clinical carrier test confirms a finding, and the counsellor can say what a negative screen leaves out for your ancestry.
 
-## Shared risk: both partners carry a change in the same gene
+## Shared findings in non-X-linked genes
 
-No gene of the list where both partners carry a change.
+No listed non-X-linked gene has findings in both partners.
 
 ## X-linked findings
 
-- **FMR1** (Fragile X syndrome; ACMG,ACOG): B: daughters carriers
-  - B: FMR1 CGG repeat 250, one allele full mutation (more than 200) (ExpansionHunter estimate)
-  - B has a change in FMR1 on his X chromosome (X-linked: Fragile X syndrome). Every daughter inherits it and is a carrier; a son gets his Y chromosome, not this X.
-- **GLA** (Fabry disease; ACMG): A: sons 1 in 2
+- **FMR1** (Fragile X syndrome; ACMG,ACOG): B: transmission unresolved
+  - B: FMR1 250 CGG (full mutation range, no usable interval) (ExpansionHunter estimate, FILTER PASS)
+  - B: The available call, repeat interval, or pedigree does not support estimating transmission. A full mutation can cause fragile X syndrome in either sex. Establishing syndrome risk requires clinical repeat sizing and assessment of methylation and mosaicism.
+- **GLA** (Condition-specific review; ACMG): condition-specific review
   - A: chrX:101400642 A>G het, Pathogenic, 2 stars, ClinVar 90000
-  - A carries a change in GLA on one X chromosome (X-linked: Fabry disease). Each son has a 1 in 2 chance of inheriting it and can have the condition; each daughter has a 1 in 2 chance of being a carrier.
-- **OTC** (Ornithine transcarbamylase deficiency; ACMG): A: every son, every daughter a carrier
+  - Review the GLA findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
+- **OTC** (Condition-specific review; ACMG): condition-specific review
   - A: chrX:38376115 A>G hom, Pathogenic, 2 stars, ClinVar 90000
-  - A carries the change on both X chromosomes: every son inherits it and can have Ornithine transcarbamylase deficiency; every daughter is a carrier.
+  - Review the OTC findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
-## Genes where only one partner carries a change
+## Genes with findings in one partner
 
 None.
 
@@ -29,7 +29,7 @@ None.
 | Partner | ClinVar hits (in listed genes / all) | Deletions | SMN1 | FMR1 and FXN repeats |
 |---|---|---|---|---|
 | A | 2 / 2 | not assessed (no Delly calls, step 19) | not assessed (no Parascopy, step 35) | not assessed (no ExpansionHunter, step 09) |
-| B | 0 / 0 | not assessed (no Delly calls, step 19) | not assessed (no Parascopy, step 35) | 1 expanded |
+| B | 0 / 0 | not assessed (no Delly calls, step 19) | not assessed (no Parascopy, step 35) | 0 expanded, 1 unresolved |
 
 Deletions shorter than 50 bp are left to the small-variant caller. Common deletions: not filtered, no benign SV set was given (AnnotSV's annotations, step 05): a deletion many people carry can show as a finding.
 
@@ -52,4 +52,4 @@ Deletions shorter than 50 bp are left to the small-variant caller. Common deleti
 - With AnnotSV's benign set, a deletion that matches a common one there (1% or more, 50% reciprocal overlap) is not counted: a rare pathogenic deletion at the same place as a common one is missed.
 - Low-level mosaicism, and whether two changes of one person in one gene sit on the same copy.
 
-A screen that finds no shared gene lowers the chance of a child with one of these conditions; it does not remove it.
+A result without shared findings leaves residual risk for the screened conditions.

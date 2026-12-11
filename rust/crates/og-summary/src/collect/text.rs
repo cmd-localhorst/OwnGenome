@@ -58,11 +58,12 @@ fn os_kind(e: &str) -> &'static str {
 /// The lines of a text file (gzip by its magic, universal newlines, bad
 /// UTF-8 as U+FFFD), each without its line ending.
 pub fn lines(path: &str) -> Result<Vec<String>, ReadError> {
-    let it = og_io::Lines::new(
-        og_io::open(path).map_err(|e| ReadError::Os(os_error(&e, path)))?,
-        og_io::Utf8::Replace,
-    );
-    it.map(|l| l.map_err(|e| ReadError::Os(gz_text(&e))))
+    lines_from(og_io::open(path).map_err(|e| ReadError::Os(os_error(&e, path)))?)
+}
+
+pub(super) fn lines_from(reader: impl std::io::BufRead) -> Result<Vec<String>, ReadError> {
+    og_io::Lines::new(reader, og_io::Utf8::Replace)
+        .map(|line| line.map_err(|e| ReadError::Os(gz_text(&e))))
         .collect()
 }
 
@@ -92,9 +93,10 @@ pub fn each_line(path: &str, mut f: impl FnMut(&str)) -> Result<(), ReadError> {
 }
 
 /// Table lines keep their endings so quoted fields may span lines.
-fn table_lines(path: &str) -> Result<impl Iterator<Item = std::io::Result<String>>, ReadError> {
-    let mut lines = text_lines(path).map_err(ReadError::Os)?;
-    Ok(std::iter::from_fn(move || {
+fn table_lines<R: std::io::BufRead>(
+    mut lines: og_io::Lines<R>,
+) -> impl Iterator<Item = std::io::Result<String>> {
+    std::iter::from_fn(move || {
         let mut s = String::new();
         match lines.read_line(&mut s) {
             Ok(true) => Some(Ok(s)),
@@ -104,7 +106,7 @@ fn table_lines(path: &str) -> Result<impl Iterator<Item = std::io::Result<String
             }
             Err(e) => Some(Err(e)),
         }
-    }))
+    })
 }
 
 fn csv_error(e: pycompat::csv::Error) -> ReadError {
@@ -212,14 +214,20 @@ pub(super) fn vcf_fields(line: &str) -> Result<Vec<&str>, &'static str> {
 
 /// The rows of a tab-separated table with a header (`csv.DictReader`).
 pub fn rows(path: &str) -> Result<Vec<DictRow>, ReadError> {
-    DictReader::new(table_lines(path)?, '\t', Quoting::Minimal)
+    rows_from(og_io::open(path).map_err(|e| ReadError::Os(os_error(&e, path)))?)
+}
+
+pub(super) fn rows_from(reader: impl std::io::BufRead) -> Result<Vec<DictRow>, ReadError> {
+    let lines = table_lines(og_io::Lines::new(reader, og_io::Utf8::Replace));
+    DictReader::new(lines, '\t', Quoting::Minimal)
         .collect::<Result<Vec<_>, _>>()
         .map_err(csv_error)
 }
 
 /// The header of a table as `csv.reader`'s first row reads it.
 pub fn columns(path: &str) -> Result<Vec<String>, ReadError> {
-    Reader::new(table_lines(path)?, '\t', Quoting::Minimal)
+    let lines = table_lines(text_lines(path).map_err(ReadError::Os)?);
+    Reader::new(lines, '\t', Quoting::Minimal)
         .next()
         .transpose()
         .map(Option::unwrap_or_default)

@@ -39,6 +39,14 @@ fn cleanup_paths() -> MutexGuard<'static, Vec<PathBuf>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Serialize local stage entry changes with signal cleanup. The operation
+/// must finish without starting or waiting for a managed child, since the
+/// signal watcher stops and reaps those children before removing stages.
+pub(crate) fn with_stage_write<T>(operation: impl FnOnce() -> T) -> T {
+    let _cleanup = cleanup_paths();
+    operation()
+}
+
 /// Creates and registers a stage while the signal watcher cannot drain the
 /// registry. Keep the returned directory lock open until the stage is removed.
 pub(crate) fn create_cleanup_dir(path: &Path) -> io::Result<File> {
@@ -118,7 +126,7 @@ fn on_signals() -> std::io::Result<()> {
 /// Elsewhere a child bash inherits them and `trap -p` prints each as
 /// `trap -- '' SIGHUP` (bash 4.2 or later, and setup needs 4.4; the 3.2 of
 /// macOS's /bin/bash, or no bash, lists none).
-fn ignored_at_start() -> Vec<i32> {
+pub(super) fn ignored_at_start() -> Vec<i32> {
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
         return status
             .lines()
@@ -161,17 +169,38 @@ pub(crate) fn scores_guard(dir: &Path, out: &mut dyn Write) -> io::Result<File> 
 pub(crate) fn directory_guard(dir: &Path, label: &Path, out: &mut dyn Write) -> io::Result<File> {
     on_signals()?;
     let file = File::open(dir)?;
-    lock_directory(&file, label, out)?;
+    lock_directory(&file, label, out, false)?;
     Ok(file)
 }
 
-fn lock_directory(fd: impl AsFd, label: &Path, out: &mut dyn Write) -> io::Result<()> {
-    match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+fn lock_directory(
+    fd: impl AsFd,
+    label: &Path,
+    out: &mut dyn Write,
+    shared: bool,
+) -> io::Result<()> {
+    let (try_lock, wait_lock) = if shared {
+        (
+            FlockOperation::NonBlockingLockShared,
+            FlockOperation::LockShared,
+        )
+    } else {
+        (
+            FlockOperation::NonBlockingLockExclusive,
+            FlockOperation::LockExclusive,
+        )
+    };
+    match flock(&fd, try_lock) {
         Ok(()) => return Ok(()),
         Err(Errno::WOULDBLOCK) => {
+            let holder = if label.file_name().is_some_and(|name| name == "roh_af") {
+                "process"
+            } else {
+                "installer"
+            };
             let _ = writeln!(
                 out,
-                "  Waiting for {} (held by another installer)...",
+                "  Waiting for {} (held by another {holder})...",
                 label.display()
             );
             let _ = out.flush();
@@ -179,7 +208,7 @@ fn lock_directory(fd: impl AsFd, label: &Path, out: &mut dyn Write) -> io::Resul
         Err(e) => return Err(e.into()),
     }
     loop {
-        match flock(&fd, FlockOperation::LockExclusive) {
+        match flock(&fd, wait_lock) {
             Err(Errno::INTR) => continue,
             result => return result.map_err(Into::into),
         }
@@ -193,10 +222,31 @@ pub fn scores_lock_cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write
         let _ = writeln!(err, "Usage: og setup lock-scores DIR <&FD");
         return 2;
     };
-    match lock_directory(io::stdin(), &Path::new(dir).join(".setup-scores.lock"), out) {
+    match lock_directory(
+        io::stdin(),
+        &Path::new(dir).join(".setup-scores.lock"),
+        out,
+        false,
+    ) {
         Ok(()) => 0,
         Err(e) => {
             let _ = writeln!(err, "ERROR: cannot lock annotation scores in {dir}: {e}");
+            1
+        }
+    }
+}
+
+/// Hold a shared lock on the already-open ROH panel directory. The host
+/// reader retains its descriptor through the last use of the panel.
+pub fn roh_lock_cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let [dir] = args else {
+        let _ = writeln!(err, "Usage: og setup lock-roh DIR <&FD");
+        return 2;
+    };
+    match lock_directory(io::stdin(), Path::new(dir), out, true) {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(err, "ERROR: cannot lock the ROH panel directory {dir}: {e}");
             1
         }
     }
@@ -496,12 +546,10 @@ mod tests {
         {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let writer: i32 = std::fs::read_to_string(&pid_file)
-            .expect("the writer never started")
-            .trim()
-            .parse()
-            .unwrap();
-        let writer = rustix::process::Pid::from_raw(writer).unwrap();
+        let writer = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .and_then(rustix::process::Pid::from_raw);
         let og_pid = rustix::process::Pid::from_raw(og.id() as i32).unwrap();
         rustix::process::kill_process(og_pid, rustix::process::Signal::TERM).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -514,6 +562,10 @@ mod tests {
                 break og.wait().unwrap();
             }
             std::thread::sleep(Duration::from_millis(20));
+        };
+        let Some(writer) = writer else {
+            let _ = std::fs::remove_dir_all(&d);
+            panic!("the writer never started; shutdown returned {status}");
         };
         // Looked at the moment og is gone: the writer must be gone already.
         let left = rustix::process::test_kill_process(writer).is_ok();

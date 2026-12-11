@@ -384,15 +384,25 @@ pub fn build_members(
         errors.push(format!("'{p}' is named as a father and as a mother"));
     }
 
+    // Each person has one per-sample couple table. Two one-way declarations
+    // can put someone in multiple distinct couples even if they name nobody.
+    let mut named_by = HashMap::new();
     for (s, m) in &members {
-        if let Some(p) = &m.partner
-            && let Some(pm) = members.get(p)
+        let Some(p) = &m.partner else { continue };
+        if let Some(pm) = members.get(p)
             && pm.row
             && pm.partner.as_deref().is_some_and(|q| q != s)
         {
             errors.push(format!(
                 "'{s}' names '{p}' as partner, but '{p}' names '{}'",
                 pm.partner.as_deref().unwrap_or_default()
+            ));
+            continue;
+        }
+        let first = *named_by.entry(p).or_insert(s);
+        if first != s {
+            errors.push(format!(
+                "'{p}' is named as partner by both '{first}' and '{s}'; declare only one partner per sample"
             ));
         }
     }
@@ -552,9 +562,11 @@ pub fn family_rows(
             )));
         }
         for r in &rs {
-            if ["sample", "father", "mother", "partner"]
-                .iter()
-                .any(|k| r.field(k) == name)
+            if r.field("sample") == name
+                || ["father", "mother", "partner"].iter().any(|k| {
+                    let relative = r.field(k);
+                    relative == name && !missing(Some(relative))
+                })
             {
                 return Err(Die::one(format!(
                     "{path} line {}: the family name '{name}' is also a person's name; its folder would be the \

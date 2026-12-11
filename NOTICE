@@ -17,6 +17,9 @@ a file lacks the header its row names, or when this file does not name a
 third-party row. The licence texts are in
 assets/licences/ and in the sections at the end of this notice.
 
+assets/acmg_sf_extra_spans.tsv
+    GRCh38 gene spans from GENCODE release 50 basic annotation, open access.
+
 assets/acmg_sf.tsv
     ACMG SF v3.3 secondary-findings genes: Lee et al., Genet Med
     2025;27(8):101454, doi:10.1016/j.gim.2025.101454, Table 1. The gene list

@@ -84,10 +84,20 @@ pub fn clinvar(ctx: &Ctx, _rng: &mut Rng) -> Result<(), String> {
         ));
         hits.sort_by_key(|h| (chrom_index(h.0), h.1));
     }
-    let mut body = ctx.vcf_header(&[]);
+    let mut body = ctx.vcf_header(&[
+        "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">",
+        "##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">",
+        "##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"Read depth\">",
+        "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Allele depths\">",
+    ]);
     for (i, (c, p, r, a, g, s, rev)) in hits.iter().enumerate() {
+        let sample_field = if (*c, *p, *r, *a) == PLANTED.hit {
+            "GT:GQ:DP:AD\t0/1:60:36:18,18"
+        } else {
+            "GT\t0/1"
+        };
         body.push_str(&format!(
-            "{c}\t{p}\t{}\t{r}\t{a}\t50\tPASS\tGENEINFO={g};CLNSIG={s};CLNREVSTAT={rev}\tGT\t0/1\n",
+            "{c}\t{p}\t{}\t{r}\t{a}\t50\tPASS\tGENEINFO={g};CLNSIG={s};CLNREVSTAT={rev}\t{sample_field}\n",
             90000 + i
         ));
     }
@@ -141,7 +151,7 @@ pub fn couple(ctx: &Ctx, rng: &mut Rng) -> Result<(), String> {
         put(
             &vcf,
             &format!(
-                "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n{}\t{pos}\t.\t{r}\t{a}\t.\tPASS\tGENEINFO={}:1;CLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_multiple_submitters,_no_conflicts\tGT\t0/1\n",
+                "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{who}\n{}\t{pos}\t.\t{r}\t{a}\t.\tPASS\tGENEINFO={}:1;CLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_multiple_submitters,_no_conflicts\tGT\t0/1\n",
                 cell(g, "chrom"),
                 cell(g, "gene")
             ),

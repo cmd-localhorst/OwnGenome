@@ -410,10 +410,54 @@ impl T {
     }
 }
 
+/// Add explicit reference calls for synthetic fixtures that model a typed
+/// reference genome with a few planted variants. Sparse-input cases use
+/// `report` directly and therefore get no reference calls here.
+fn with_reference_calls(records: &[String], depth: &Depth) -> Vec<String> {
+    let spans: Vec<_> = records
+        .iter()
+        .filter_map(|record| {
+            let columns: Vec<_> = record.split('\t').collect();
+            let chrom = columns.first()?;
+            let start = columns.get(1)?.parse::<i64>().ok()?;
+            let end_from_ref = start + columns.get(3)?.len() as i64 - 1;
+            let end_from_info = columns
+                .get(7)?
+                .split(';')
+                .find_map(|field| field.strip_prefix("END=")?.parse::<i64>().ok());
+            Some((
+                chrom.strip_prefix("chr").unwrap_or(chrom),
+                start,
+                end_from_info.unwrap_or(end_from_ref),
+            ))
+        })
+        .collect();
+    let mut out = records.to_vec();
+    for (name, marker) in &TABLE.sites {
+        let chrom = marker["chrom"]
+            .strip_prefix("chr")
+            .unwrap_or(&marker["chrom"]);
+        let position = pos(marker);
+        let covered = depth
+            .get(name)
+            .or_else(|| depth.get("*"))
+            .copied()
+            .unwrap_or(30.0);
+        if covered >= 8.0
+            && !spans
+                .iter()
+                .any(|&(c, lo, hi)| c == chrom && (lo..=hi).contains(&position))
+        {
+            out.push(vl(name, "0/0"));
+        }
+    }
+    out
+}
+
 /// A run with reads (the table's 16 columns in the depth rows).
 fn run(records: &[String], depth: &Depth) -> T {
     T(report(
-        records,
+        &with_reference_calls(records, depth),
         Opts {
             depth: Some(depth),
             ..NO_BAM
@@ -425,7 +469,7 @@ fn run(records: &[String], depth: &Depth) -> T {
 fn run30(records: &[String]) -> T {
     static FLAT: LazyLock<Depth> = LazyLock::new(|| depth_of(&[("*", 30.0)]));
     T(report(
-        records,
+        &with_reference_calls(records, &FLAT),
         Opts {
             depth: Some(&FLAT),
             cols: Cols::Narrow,
@@ -909,12 +953,12 @@ fn s07_a_bam_without_some_contigs() {
     c.eq(
         "Kidd (chr18, called) is read as usual",
         (part.ph("Kidd"), part.cf("Kidd")),
-        ("Jk(a-b+)".into(), "high".into()),
+        ("Jk(a-b+)".into(), "medium".into()),
     );
     c.eq(
-        "Kell (chr7, covered) is read as usual",
+        "coverage without genotype gives no Kell phenotype",
         (part.ph("Kell"), part.cf("Kell")),
-        ("K-k+ Kp(a-b+) Js(a-b+)".into(), "high".into()),
+        ("not determined".into(), "not determined".into()),
     );
     let contigs: Vec<&str> = TABLE
         .sites
@@ -1314,13 +1358,13 @@ fn s11_null_alleles_in_detail() {
     );
     let cpd = run30(&[vl("LAN_01N02", "0/1"), vl("LAN_01N13", "0/1")]);
     c.eq(
-        "two different ABCB6 nulls: Lan-, confidence low (no phase), the note says so",
+        "two different ABCB6 nulls: phase could place them on either one or both chromosomes",
         (
             cpd.ph("Langereis"),
             cpd.cf("Langereis"),
-            has(&cpd.note("Langereis"), "phase is not read"),
+            has(&cpd.note("Langereis"), "phase does not resolve"),
         ),
-        ("Lan-".into(), "low".into(), true),
+        ("not determined".into(), "not determined".into(), true),
     );
     let kk = run30(&[vl("KEL_578", "0/1"), vl("KEL_02N03", "0/1")]);
     c.eq(
@@ -1355,9 +1399,9 @@ fn s11_null_alleles_in_detail() {
         "H- (para-Bombay)",
     );
     c.eq(
-        "and the ABO row says the red cells group as O",
-        has(&para.note("ABO"), "the cells usually group as O"),
-        true,
+        "and the ABO phenotype says para-Bombay with the ABO genotype preserved",
+        (para.ph("ABO"), para.gt("ABO")),
+        ("Para-Bombay".into(), "A1/O.01".into()),
     );
     let se = run30(&[vl("FUT2_01N02", "1/1")]);
     let kept: Vec<(String, String)> = se
@@ -1505,8 +1549,8 @@ fn s14_two_null_copies_need_no_pair_site() {
     );
     let two = run30(&[
         vl("JK_838", "0/1"),
-        vl("JK_02N21", "0/1"),
-        vl("JK_01N32", "0/1"),
+        vl("JK_02N21", "0|1:7").replace("\tGT\t", "\tGT:PS\t"),
+        vl("JK_01N32", "1|0:7").replace("\tGT\t", "\tGT:PS\t"),
     ]);
     c.eq(
         "two Kidd nulls with different null_on: the note names each allele's placement",

@@ -2481,6 +2481,23 @@ impl Check {
     /// names no clinvar), the conflicting subset, and the release's age.
     fn clinvar(&self, r: &mut Report) {
         let g = &self.genome;
+        let marker = format!("{g}/clinvar/.refresh-incomplete");
+        match std::fs::symlink_metadata(&marker) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                r.fail(&format!(
+                    "Cannot check ClinVar refresh marker {marker}: {e}"
+                ));
+                return;
+            }
+            Ok(_) => {
+                let genome = crate::install::shell_quote(g);
+                r.fail(&format!(
+                    "ClinVar refresh is incomplete. Run ./scripts/setup.sh --refresh clinvar {genome}"
+                ));
+                return;
+            }
+        }
         let clinvar = format!("{g}/clinvar/clinvar_chr.vcf.gz");
         let path = format!("{g}/clinvar/clinvar_pathogenic_chr.vcf.gz");
         let tools = self.env("TOOLS");
@@ -3036,8 +3053,7 @@ impl Check {
                 .map(|l| contig_lengths(l))
                 .unwrap_or_default();
             if hl.iter().any(|l| l.starts_with("##contig=<ID=1,")) {
-                r.fail("VCF uses chromosome names without the 'chr' prefix (1, 2, MT); the pipeline needs chr1, chr2, chrM");
-                r.say("       Rename them with bcftools annotate --rename-chrs: docs/vcf-first.md shows the commands.");
+                r.warn("VCF uses chromosome aliases (1, 2, MT); the pipeline normalizes supported aliases and rejects collisions");
             }
             if chr1 == "248956422" {
                 r.pass("VCF genome build: GRCh38");

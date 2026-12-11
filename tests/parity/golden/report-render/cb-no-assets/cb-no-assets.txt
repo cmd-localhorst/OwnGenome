@@ -13,10 +13,11 @@
 
 ## ClinVar Pathogenic Screen
 ---
-  Pathogenic/Likely Pathogenic hits: 8
+  Pathogenic/Likely Pathogenic hits: 5
+  Calls needing confirmation, listed separately: 3
   Low-confidence calls (GQ below 20 or DP below 8), listed but not counted above: 2
   ClinVar file date: unknown
-  By review status: 4 stars 0, 3 stars 2, 2 stars 3, 1 star 1, 0 stars 2
+  By review status: 4 stars 0, 3 stars 2, 2 stars 3, 1 star 0, 0 stars 0
   cDNA read check (alt reads clipped at exon edges): 1 flagged
   gnomAD AF from vep/S_vep.vcf.gz: 2 hit(s) above 1%
 
@@ -46,12 +47,15 @@
                reads: not checked: not in the read-check table
     BTD        chr3:15645186 G>C  het  Pathogenic/Likely pathogenic [criteria provided, conflicting classifications] 1*
                frequency: gnomAD AF unknown
+               call: No genotype quality or read depth. Confirm with clinical testing
                reads: not checked: not in the read-check table
     .          chr2:100 A>G  het  . [.] 0*
                frequency: gnomAD AF unknown
+               call: No genotype quality or read depth. Confirm with clinical testing
                reads: not checked: not in the read-check table
     GLA        chrX:101398000 C>T  1  Pathogenic [no assertion criteria provided] 0*  (possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record)
                frequency: gnomAD AF unknown
+               call: No genotype quality or read depth. Confirm with clinical testing
                reads: not checked: not in the read-check table
   cDNA scan of every exon: 1 loci with reads across two or more exon junctions (2 genes with spliced reads)
     chr1:100-200: 2 junctions, 5 reads

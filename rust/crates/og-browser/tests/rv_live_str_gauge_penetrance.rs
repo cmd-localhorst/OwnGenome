@@ -143,6 +143,7 @@ fn the_str_gauge_names_reduced_penetrance_without_stranger_thresholds() {
     );
     assert!(!second.contains("penetrance"), "{second:?}");
     let third = legend(2);
-    assert!(third.starts_with("\"normal\" up to "), "{third:?}");
+    assert!(third.starts_with("catalog \"normal\" up to "), "{third:?}");
+    assert!(third.contains(" · catalog upper cutoff "), "{third:?}");
     assert!(b.page_errors().is_empty(), "{:?}", b.page_errors());
 }

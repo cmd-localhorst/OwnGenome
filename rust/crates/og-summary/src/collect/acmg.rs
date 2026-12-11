@@ -16,40 +16,57 @@
 //! the disease ACMG lists the gene for (`phenotype`). When every condition
 //! named is another disease (a RET variant asserted for Hirschsprung
 //! disease only, not for MEN2), the row carries `condition_not_acmg: true`.
-//! It is still reported: the mark is for the reader, never a filter.
+//! The secondary-findings card sets it aside for review.
 //!
-//! A HIGH-impact record is a predicted loss of function, so it counts only
-//! in a gene where loss of function causes the disease ACMG lists it for:
-//! the `lof` column, built by `og dev build acmg-lof` from ClinGen's
+//! HIGH-impact records are predictions for review. The `lof` column guides
+//! review according to the disease mechanism. It is built from ClinGen
 //! haploinsufficiency scores and the reviewed hand rows of
-//! `assets/acmg_lof_overrides.tsv`. A PCSK9 stop-gain (PCSK9 causes familial
-//! hypercholesterolemia by gain of function) is listed under `not_reported`
-//! with the reason; TGFBR1, TGFBR2 and RBM20 count it with a
-//! `mechanism_note`. A HIGH-impact record of unknown frequency, or with no
-//! GQ, DP or AD to judge its call (`call_unverified`), counts but is not
-//! counted as rare, and a pair that needs one carries a `pair_note`.
+//! `assets/acmg_lof_overrides.tsv`. The predictions cannot supply an allele
+//! for a recessive secondary finding.
 //!
 //! The `limit` column applies two footnotes of Table 1. TTN counts only a
 //! truncating variant in its exons with high PSI (SF v3.2 footnote f); the
 //! regions come from cardiodb's exon table, through `og dev build
 //! acmg-lof`; a record lies in one when any base its REF spans does. A
 //! ClinVar hit is truncating when its record in the clinical VCF is; a
-//! hit that file does not hold is reported with a `rule_condition` to
-//! check it. An LMNA variant that may be a missense one
-//! carries the case-evidence condition in `rule_condition`.
+//! hit that file does not hold is listed for review. An LMNA variant that
+//! may be missense is listed for review when cardiac case evidence is
+//! unavailable. The unresolved condition is saved in `rule_condition`.
 
 use super::assets::{ACMG_SF_VERSION, Key, Limit, Lof, Rule, acmg_sf_rules, asset_rows};
 use super::clinvar::{
     COMMON_AF, Condition, Floor, Hit, HitRecords, condition_fields, floor_values, obj, opt_int,
     opt_s,
 };
-use super::phase::{self, Call, Context, Disease, Genotype, Quality, Rule as PhaseRule};
+use super::phase::{self, Call, Context, Decision, Disease, Genotype, Quality, Rule as PhaseRule};
 use super::text::{self, digits, format_map, gt_field, info_map};
 use super::two_hits::{DeletionInputs, locus_records};
 use indexmap::IndexMap;
+use og_vcf::Gt;
 use pycompat::json::Value;
 use pycompat::text::isdigit;
 use std::collections::{HashMap, HashSet};
+
+/// Hold a rejected dosage witness for review. A single-allele rule can
+/// still count a P/LP call independently of a stale pair.
+pub fn saved_assessment_needs_review(row: &Value) -> bool {
+    let single_allele_rule = matches!(
+        row,
+        Value::Object(fields)
+            if matches!(
+                fields.get("rule"),
+                Some(Value::Str(rule))
+                    if matches!(
+                        rule.as_str(),
+                        "All P and LP"
+                            | "All P and LP (See text)"
+                            | "All hemi, het, homozygous P and LP"
+                    )
+            )
+    );
+    phase::saved_dosage_needs_review(row)
+        || (!single_allele_rule && phase::saved_pair_needs_review(row))
+}
 
 /// The genotype check's floors: step 06's GQ and DP, the alt read share a
 /// heterozygote must lie within and a homozygous alt call must reach.
@@ -228,11 +245,12 @@ pub fn call_check(
     {
         why.push(format!("DP {d} < {}", floor.call.dp));
     }
-    let gt = f.get("GT").copied().unwrap_or("").replace('|', "/");
-    let al: Vec<&str> = gt.split('/').collect();
+    let alleles = f
+        .get("GT")
+        .and_then(|gt| Gt::parse(gt.as_bytes()))
+        .and_then(|gt| gt.called_diploid());
     let depths: Vec<&str> = ad.split(',').collect();
-    if al.len() == 2
-        && al.iter().all(|a| isdigit(a))
+    if let Some([a, b]) = alleles
         && depths.len() > 1
         && depths.iter().all(|x| isdigit(x))
     {
@@ -241,12 +259,12 @@ pub fn call_check(
         if tot != 0 {
             let ab = n[1..].iter().sum::<i128>() as f64 / tot as f64;
             let (lo, hi) = floor.het_ab;
-            if (al[0] == "0") != (al[1] == "0") && !(lo <= ab && ab <= hi) {
+            if (a == 0) != (b == 0) && !(lo <= ab && ab <= hi) {
                 why.push(format!(
                     "alt reads {} of the depth on a heterozygote",
                     pycompat::fmt::fixed(ab, 2)
                 ));
-            } else if al[0] == al[1] && al[1] != "0" && ab < floor.hom_ab {
+            } else if a == b && b != 0 && ab < floor.hom_ab {
                 why.push(format!(
                     "alt reads {} of the depth on a homozygous call",
                     pycompat::fmt::fixed(ab, 2)
@@ -280,28 +298,19 @@ pub struct HighRecord {
 }
 
 impl HighRecord {
-    /// The call has nothing to judge it by: no number in GQ or DP, and no
-    /// read total in AD on a call of two numbered alleles. Step 23 writes
-    /// such a call `CALL_CHECK=unknown` (`og vcf csq-rank`, the same rule);
-    /// the card marks it `call_unverified` and does not count it as rare.
-    /// A vendor VCF can carry such calls; DeepVariant writes GQ, DP and AD.
+    fn partial_genotype(&self) -> bool {
+        Gt::parse(self.genotype.as_bytes()).is_some_and(|gt| gt.is_partial())
+    }
+
+    /// AD can describe allele balance, but does not replace GQ or DP
+    /// for deciding whether to count a clinical genotype.
     pub fn unverified(&self) -> bool {
-        if self.weak || self.gq.is_some() || self.dp.is_some() {
-            return false;
-        }
-        let gt = self.genotype.replace('|', "/");
-        let al: Vec<&str> = gt.split('/').collect();
-        let depths: Vec<&str> = self.ad.as_deref().unwrap_or("").split(',').collect();
-        let judged = al.len() == 2
-            && al.iter().all(|a| isdigit(a))
-            && depths.len() > 1
-            && depths.iter().all(|x| isdigit(x))
-            && depths
-                .iter()
-                .filter_map(|x| crate::int(x).ok())
-                .sum::<i128>()
-                != 0;
-        !judged
+        self.gq.is_none() && self.dp.is_none()
+    }
+
+    pub(super) fn call_evidence(&self) -> Option<&'static str> {
+        let array = self.why.iter().any(|why| why == og_clinvar::ARRAY_REVIEW);
+        og_clinvar::unverified_call(array, self.gq.is_some(), self.dp.is_some())
     }
 }
 
@@ -324,9 +333,14 @@ fn same_chrom(a: &str, b: &str) -> bool {
     a.strip_prefix("chr").unwrap_or(a) == b.strip_prefix("chr").unwrap_or(b)
 }
 
-/// Whether a candidate counts under its gene's mechanism (`lof`) and
-/// footnote (`limit`): `Err` is the reason it is listed apart, `Ok` the
-/// condition a reported row must carry, if any. `high` says the candidate
+/// Compare the same allele across annotations using either chromosome spelling.
+pub(super) fn same_allele(a: &Key, b: &Key) -> bool {
+    same_chrom(&a.0, &b.0) && a.1 == b.1 && a.2 == b.2 && a.3 == b.3
+}
+
+/// Whether a candidate meets its gene's mechanism (`lof`) and footnote
+/// (`limit`). `Err` excludes it, and `Ok(Some)` gives a condition still
+/// needed for an ACMG finding. `high` says the candidate
 /// is a HIGH-impact record; `consequence` is its ranked HIGH consequence
 /// (for a ClinVar hit, that of its record in the clinical VCF, `None` when
 /// that VCF has no HIGH-impact record of it); `clinical` is `None` when no
@@ -444,6 +458,7 @@ impl ClinicalVcf {
 /// does not start with `##`.
 #[derive(Default)]
 struct HighScan {
+    array: bool,
     header: Vec<String>,
     floor: Option<Result<ClinicalFloor, String>>,
     fmt: Option<Vec<String>>,
@@ -456,6 +471,7 @@ impl HighScan {
     fn line(&mut self, line: &str) {
         if self.floor.is_none() {
             if line.starts_with("##") {
+                self.array |= super::clinvar::array_source(line);
                 self.header.push(line.to_owned());
             } else {
                 self.floor = Some(ClinicalFloor::read(&std::mem::take(&mut self.header)));
@@ -491,7 +507,7 @@ impl HighScan {
         {
             return;
         }
-        if let Err(e) = high_record(fm, line, floor, &mut self.out) {
+        if let Err(e) = high_record(fm, line, floor, self.array, &mut self.out) {
             self.err = Some(e);
         }
     }
@@ -514,6 +530,7 @@ fn high_record(
     fm: &[String],
     line: &str,
     floor: &ClinicalFloor,
+    array: bool,
     out: &mut IndexMap<Key, HighRecord>,
 ) -> Result<(), String> {
     let r: Vec<String> = line.split('\t').map(str::to_owned).collect();
@@ -529,11 +546,14 @@ fn high_record(
         return Ok(());
     }
     let gt = text::gt_of(&r).to_owned();
-    let (weak, why, gq, dp, ad) = if r.len() > 9 {
+    let (weak, mut why, gq, dp, ad) = if r.len() > 9 {
         call_check(&r[8], &r[9], floor)
     } else {
         (false, Vec::new(), None, None, None)
     };
+    if array {
+        why.push(og_clinvar::ARRAY_REVIEW.to_owned());
+    }
     let pos = text::pos(&r)?;
     out.insert(
         (r[0].clone(), pos, r[3].clone(), r[4].clone()),
@@ -584,14 +604,24 @@ struct Cand {
     flagged: bool,
     gt: String,
     disease: Disease,
+    recessive_condition: bool,
     apart: Option<String>,
+}
+
+impl Cand {
+    fn held_only(&self) -> bool {
+        matches!(
+            (&self.apart, self.fields.get("call_evidence")),
+            (Some(apart), Some(Value::Str(held))) if apart == held
+        )
+    }
 }
 
 /// `CHROM:POS:REF:ALT` joined by `|`, as step 06 writes `PGP_JOINED_FROM`.
 /// `sf_structural`: step 05's class 4 and 5 SVs in genes whose rule allows
-/// them, and the class 4 or 5 deletions over a gene's sv_regions. A common
-/// SV is left out, but not one inside a much larger common SV, nor one with
-/// no frequency data ([`SvRow::common`](super::two_hits::SvRow::common)).
+/// them, and the class 4 or 5 deletions over a gene's sv_regions. Comparable
+/// common events are excluded. A partial match or uncertain population
+/// evidence stays available for review.
 fn sf_structural(
     inp: &DeletionInputs,
     rules: &IndexMap<String, Rule>,
@@ -607,9 +637,20 @@ fn sf_structural(
         Ok(None) => return (Vec::new(), false, None),
         Ok(Some(rows)) => rows,
     };
+    if rows.iter().any(|x| !x.common && x.filter_passed.is_none()) {
+        return (
+            Vec::new(),
+            false,
+            Some("Step 5's table lacks source filter or gene disruption evidence. Rerun step 5 with source VCF FILTER values and a readable transcript BED, then verify the checked table contains Source_filter and Disrupted_genes.".into()),
+        );
+    }
     let mut out = Vec::new();
     for x in rows {
-        if x.common || !matches!(x.class(), "4" | "5") {
+        if x.common
+            || !matches!(x.class(), "4" | "5")
+            || x.filter_passed != Some(true)
+            || !x.gt.as_deref().is_some_and(phase::has_alt)
+        {
             continue;
         }
         let (chrom, span) = x.sv.split_once(':').unwrap_or((&x.sv, ""));
@@ -620,7 +661,7 @@ fn sf_structural(
             format!("chr{chrom}")
         };
         let mut hits: IndexMap<String, Option<String>> = IndexMap::new();
-        for g in &x.genes {
+        for g in x.disrupted_genes.iter().filter(|g| x.genes.contains(g)) {
             if rules.get(g).is_some_and(|r| r.sv_cn) {
                 hits.insert(g.clone(), None);
             }
@@ -634,6 +675,7 @@ fn sf_structural(
             for (c, rs, re, name) in &rule.sv_regions {
                 if let (Some(an), Some(bn)) = (an, bn)
                     && sv_type == "DEL"
+                    && x.disrupted_genes.iter().any(|gene| gene == "EPCAM")
                     && *c == chrom
                     && an <= *re
                     && bn >= *rs
@@ -655,6 +697,19 @@ fn sf_structural(
             f.insert("caller".into(), opt_s(x.caller.as_deref()));
             f.insert("support".into(), opt_int(x.support));
             f.insert("via".into(), opt_s(via.as_deref()));
+            let partial =
+                x.gt.as_deref()
+                    .and_then(|gt| Gt::parse(gt.as_bytes()))
+                    .is_some_and(|gt| gt.is_partial());
+            let apart = if partial {
+                Some("The structural variant has a partial genotype. Confirm the genotype before interpreting it.".into())
+            } else {
+                match x.clinical_common.as_deref() {
+                    Some("yes") => Some("A similar common structural variant overlaps this call. Confirm the breakpoints and coding effect before interpreting it.".into()),
+                    Some("no") => None,
+                    _ => Some("Population evidence for a comparable structural variant is incomplete. Review the breakpoints and coding effect.".into()),
+                }
+            };
             out.push(Cand {
                 kind: Kind::Sv,
                 gene: g,
@@ -667,7 +722,8 @@ fn sf_structural(
                 flagged: false,
                 gt: String::new(),
                 disease: Disease::default(),
-                apart: None,
+                recessive_condition: false,
+                apart,
             });
         }
     }
@@ -737,10 +793,62 @@ pub fn words(s: &str) -> String {
         .join(" ")
 }
 
+/// Whether the label names a disease rather than a placeholder or panel term.
+pub fn explicit_disease_name(gene: &str, name: &str) -> bool {
+    let normalized = words(name);
+    !normalized.is_empty() && !PANEL_TERMS.contains(&normalized.as_str()) && !umbrella(gene, name)
+}
+
 pub(super) fn explicit_disease(gene: &str, condition: &Condition) -> bool {
-    !condition.placeholder()
-        && !PANEL_TERMS.contains(&words(&condition.name).as_str())
-        && !umbrella(gene, &condition.name)
+    !condition.placeholder() && explicit_disease_name(gene, &condition.name)
+}
+
+/// ClinVar sometimes qualifies a MONDO identifier with an extra namespace.
+fn disease_id(id: &str) -> &str {
+    id.strip_prefix("MONDO:MONDO:")
+        .map_or(id, |_| &id["MONDO:".len()..])
+}
+
+/// ClinGen SF v3.3 lists a recessive condition as well as a dominant one
+/// for these genes. A call restricted to the recessive condition needs two
+/// alleles. Keep an independently matched dominant condition eligible.
+fn recessive_condition(gene: &str, phenotype: &Phenotype, conditions: &[Condition]) -> bool {
+    let (ids, phrases): (&[&str], &[&str]) = match gene {
+        "KCNQ1" => (
+            &["MONDO:0002441", "OMIM:220400"],
+            &["jervell and lange nielsen syndrome"],
+        ),
+        "MLH1" | "MSH2" | "MSH6" | "PMS2" => (
+            &[
+                "MONDO:0010159",
+                "OMIM:276300",
+                "OMIM:619096",
+                "OMIM:619097",
+                "OMIM:619101",
+            ],
+            &[
+                "mismatch repair cancer syndrome",
+                "constitutional mismatch repair deficiency",
+                "cmmrd",
+            ],
+        ),
+        _ => return false,
+    };
+    let is_recessive = |c: &Condition| {
+        c.ids.iter().any(|id| ids.contains(&disease_id(id)))
+            || matches_phrase(&words(&c.name), phrases.iter().copied())
+    };
+    let mut supported = conditions.iter().filter(|c| phenotype.matches(c));
+    supported
+        .next()
+        .is_some_and(|first| is_recessive(first) && supported.all(is_recessive))
+}
+
+fn matches_phrase<'a>(name: &str, phrases: impl Iterator<Item = &'a str>) -> bool {
+    phrases.into_iter().any(|p| {
+        name.match_indices(p)
+            .any(|(i, _)| i == 0 || name.as_bytes()[i - 1] == b' ')
+    })
 }
 
 impl Phenotype {
@@ -771,14 +879,15 @@ impl Phenotype {
     /// or a key phrase starts a word of its name ("multiple endocrine
     /// neoplasia type 2" is in "multiple endocrine neoplasia type 2a").
     pub fn matches(&self, c: &Condition) -> bool {
-        if c.ids.iter().any(|id| self.ids.contains(id)) {
-            return true;
-        }
-        let name = words(&c.name);
-        self.phrases.iter().any(|p| {
-            name.match_indices(p.as_str())
-                .any(|(i, _)| i == 0 || name.as_bytes()[i - 1] == b' ')
-        })
+        c.ids
+            .iter()
+            .any(|id| self.ids.iter().any(|key| disease_id(key) == disease_id(id)))
+            || self.matches_name(&c.name)
+    }
+
+    /// Whether a condition label matches one of this phenotype's configured phrases.
+    pub fn matches_name(&self, name: &str) -> bool {
+        matches_phrase(&words(name), self.phrases.iter().map(String::as_str))
     }
 
     /// The mark on a hit of `gene`: every condition ClinVar names for the
@@ -789,12 +898,43 @@ impl Phenotype {
     /// condition with ids and no name never sets the mark, but its ids can
     /// still be the ACMG disease.
     pub fn other_disease(&self, gene: &str, conditions: &[Condition]) -> bool {
-        let other = conditions.iter().any(|c| {
-            !c.placeholder()
-                && !PANEL_TERMS.contains(&words(&c.name).as_str())
-                && !umbrella(gene, &c.name)
-        });
-        other && !conditions.iter().any(|c| self.matches(c))
+        conditions.iter().any(|c| explicit_disease(gene, c))
+            && !conditions.iter().any(|c| self.matches(c))
+    }
+
+    /// The VCF class is aggregated for the variant, with no class attached
+    /// to individual conditions. Use the existing phenotype keys and shared
+    /// condition IDs so known synonyms do not look like competing diseases.
+    fn ryr1_aggregate_review(&self, conditions: &[Condition]) -> Option<String> {
+        const GENE: &str = "RYR1";
+        let matched: Vec<_> = conditions.iter().filter(|c| self.matches(c)).collect();
+        if matched.is_empty() {
+            // RYR1 also causes myopathies. An umbrella condition alone provides
+            // insufficient evidence for an ACMG malignant hyperthermia result.
+            return (!conditions.iter().any(|c| explicit_disease(GENE, c)))
+                .then(|| format!(
+                    "ClinVar's aggregate classification lacks a specific condition for {}. Check the condition-specific classification.",
+                    self.name
+                ));
+        }
+        let competing: Vec<_> = conditions
+            .iter()
+            .filter(|c| {
+                explicit_disease(GENE, c)
+                    && !self.matches(c)
+                    && !matched
+                        .iter()
+                        .any(|target| c.ids.iter().any(|id| target.ids.contains(id)))
+            })
+            .map(|c| c.name.as_str())
+            .collect();
+        (!competing.is_empty()).then(|| {
+            format!(
+                "ClinVar also lists {}. Check the condition-specific classification for {} because the VCF class is aggregated across conditions.",
+                competing.join(" / "),
+                self.name
+            )
+        })
     }
 }
 
@@ -855,6 +995,7 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
     // The list was read just above, so its phenotypes read too.
     let pheno = phenotypes(i.assets).unwrap_or_default();
     let mut clinvar: Vec<Cand> = Vec::new();
+    let mut unverified = HashMap::new();
     if let Some(h) = i.hits {
         let (floor, recs) = match h {
             Ok(x) => x,
@@ -862,6 +1003,17 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
         };
         for r in recs {
             let row = Hit::parse(r, *floor)?;
+            if let Some(reason) = row.call_evidence {
+                unverified.insert(row.key(), reason);
+            }
+            let info = info_map(&r[7]);
+            if !info.get("CLNSIG").is_some_and(|significance| {
+                significance
+                    .split('|')
+                    .any(|class| og_clinvar::conflicting::plp_class(class.as_bytes()))
+            }) {
+                continue;
+            }
             let gt = text::gt_of(r).to_owned();
             for g in row.gene.split(',') {
                 if !rules.contains_key(g) {
@@ -873,6 +1025,9 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
                 f.insert("significance".into(), Value::Str(row.significance.clone()));
                 f.insert("stars".into(), Value::Int(row.stars.into()));
                 f.insert("low_confidence".into(), Value::Bool(row.low_confidence));
+                if let Some(reason) = row.call_evidence {
+                    f.insert("call_evidence".into(), Value::Str(reason.to_owned()));
+                }
                 if row.combined_allele != "." {
                     f.insert(
                         "combined_allele".into(),
@@ -881,19 +1036,29 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
                 }
                 // The condition ClinVar names, and whether it is another
                 // disease than the one ACMG lists the gene for: GENEINFO
-                // alone puts a RET Hirschsprung hit in the MEN2 slot. The
-                // hit stays a finding either way; the mark only says so.
-                if let Some(c) = &row.conditions {
-                    for (k, v) in condition_fields(c) {
+                // alone would put a RET Hirschsprung hit in the MEN2 slot.
+                // The card keeps such evidence outside its reported hits.
+                let phenotype = pheno.get(g);
+                let conditions = row.conditions.as_deref().unwrap_or_default();
+                if row.conditions.is_some() {
+                    for (k, v) in condition_fields(conditions) {
                         f.insert(k.into(), v);
                     }
-                    if let Some(p) = pheno.get(g) {
+                    if let Some(p) = phenotype {
                         f.insert("acmg_phenotype".into(), Value::Str(p.name.clone()));
                         f.insert(
                             "condition_not_acmg".into(),
-                            Value::Bool(p.other_disease(g, c)),
+                            Value::Bool(p.other_disease(g, conditions)),
                         );
                     }
+                }
+                // An aggregate RYR1 P/LP class can reflect myopathy even
+                // when the same allele is VUS for malignant hyperthermia.
+                let review = phenotype
+                    .filter(|_| g == "RYR1")
+                    .and_then(|p| p.ryr1_aggregate_review(conditions));
+                if let Some(reason) = &review {
+                    f.insert("rule_condition".into(), Value::Str(reason.clone()));
                 }
                 clinvar.push(Cand {
                     kind: Kind::ClinVar,
@@ -906,10 +1071,12 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
                     floor: *floor,
                     flagged: false,
                     gt: gt.clone(),
-                    disease: Disease::of(g, row.conditions.as_deref().unwrap_or_default(), |c| {
-                        pheno.get(g).is_some_and(|p| p.matches(c))
+                    disease: phenotype.map_or_else(Disease::default, |p| {
+                        Disease::of(g, conditions, |c| p.matches(c))
                     }),
-                    apart: None,
+                    recessive_condition: phenotype
+                        .is_some_and(|p| recessive_condition(g, p, conditions)),
+                    apart: review.or_else(|| row.call_evidence.map(str::to_owned)),
                 });
             }
         }
@@ -941,9 +1108,23 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
                 f.insert("frequency".into(), Value::Str(x.frequency.into()));
                 f.insert(
                     "frequency_unknown".into(),
-                    Value::Bool(x.frequency == "unknown"),
+                    Value::Bool(x.frequency != "rare"),
                 );
                 f.insert("weak_call".into(), Value::Bool(x.weak));
+                let key = (ch.clone(), *pos, r.clone(), a.clone());
+                let unverified = x.call_evidence().map(|reason| {
+                    if reason == og_clinvar::ARRAY_REVIEW {
+                        reason
+                    } else {
+                        unverified.get(&key).copied().unwrap_or(reason)
+                    }
+                });
+                if let Some(reason) = unverified {
+                    f.insert("call_evidence".into(), Value::Str(reason.to_owned()));
+                }
+                if x.partial_genotype() {
+                    f.insert("partial_genotype".into(), Value::Bool(true));
+                }
                 if x.unverified() {
                     f.insert("call_unverified".into(), Value::Bool(true));
                 }
@@ -962,7 +1143,7 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
                     kind: Kind::High,
                     gene: g.clone(),
                     fields: f,
-                    key: Some((ch.clone(), *pos, r.clone(), a.clone())),
+                    key: Some(key),
                     gq: x.gq,
                     dp: x.dp,
                     ad: x.ad.clone(),
@@ -970,7 +1151,8 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
                     flagged: x.weak,
                     gt: x.genotype.clone(),
                     disease: Disease::default(),
-                    apart: None,
+                    recessive_condition: false,
+                    apart: unverified.map(str::to_owned),
                 });
             }
         }
@@ -985,8 +1167,12 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
         _ => None,
     };
     let clinical_high = clinical_vcf.and_then(|c| c.high.as_ref().ok());
-    let mut conditions: HashMap<(Kind, String, Key), String> = HashMap::new();
-    for x in clinvar.iter_mut().chain(high.iter_mut()) {
+    // A held call still gets its gene rule's review condition.
+    for x in clinvar
+        .iter_mut()
+        .chain(high.iter_mut())
+        .filter(|x| x.apart.is_none() || x.held_only())
+    {
         let Some(k) = &x.key else { continue };
         let is_high = x.kind == Kind::High;
         let consequence = if is_high {
@@ -1014,40 +1200,61 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
             held,
         ) {
             Err(why) => x.apart = Some(why),
-            Ok(Some(c)) => {
-                conditions.insert((x.kind, x.gene.clone(), k.clone()), c);
+            Ok(Some(condition)) => {
+                x.fields
+                    .insert("rule_condition".into(), Value::Str(condition.clone()));
+                x.apart = Some(condition);
             }
             Ok(None) => {}
         }
     }
     for x in clinvar.iter_mut().chain(high.iter_mut()) {
         if let Some(s) = x.key.as_ref().and_then(|k| rules[&x.gene].severity.get(k))
-            && s.kind.as_deref() == Some("pseudodeficiency")
+            && let Some(kind @ ("hypomorph" | "pseudodeficiency")) = s.kind.as_deref()
         {
-            x.apart = Some(format!("{}: pseudodeficiency allele", s.name));
+            x.fields
+                .insert("severity".into(), Value::Str(kind.to_owned()));
+            x.apart = Some(format!("{}: {kind} allele", s.name));
         }
     }
     let (svs, sv_checked, sv_note) = sf_structural(i.deletions, &rules);
 
     let (evidence, _, _) = locus_records(i.deletions);
-    let small: Vec<_> = clinvar.into_iter().chain(high).collect();
-    let mut by_gene = IndexMap::<&str, Vec<usize>>::new();
-    for (i, x) in small.iter().enumerate() {
-        by_gene.entry(&x.gene).or_default().push(i);
+    let combined = i
+        .hits
+        .and_then(|h| h.as_ref().ok())
+        .map_or_else(phase::CombinedAlleles::default, |(_, hits)| {
+            phase::CombinedAlleles::from_hits(hits)
+        });
+    let mut by_gene = IndexMap::<(&str, bool), Vec<usize>>::new();
+    let mut held_alternates = HashMap::<&str, Vec<&Key>>::new();
+    for (i, x) in clinvar.iter().enumerate() {
+        by_gene
+            .entry((&x.gene, x.recessive_condition))
+            .or_default()
+            .push(i);
+        if x.held_only()
+            && !x.disease.mismatch
+            && phase::has_alt(&x.gt)
+            && let Some(key) = &x.key
+            && !rules[&x.gene].severity.contains_key(key)
+        {
+            held_alternates.entry(&x.gene).or_default().push(key);
+        }
     }
     let mut rows = Vec::new();
-    for (gene, indexes) in by_gene {
+    for ((gene, recessive), indexes) in by_gene {
         let rule = &rules[gene];
-        let mode = match rule.report_if.as_str() {
-            "biallelic" => PhaseRule::Recessive,
-            "hemizygous" => PhaseRule::Hemizygous,
-            "hom_variant" => PhaseRule::SpecificHomozygous,
+        let mode = match (rule.report_if.as_str(), recessive) {
+            ("hom_variant", _) => PhaseRule::SpecificHomozygous,
+            ("biallelic", _) | (_, true) => PhaseRule::Recessive,
+            ("hemizygous", _) => PhaseRule::Hemizygous,
             _ => PhaseRule::Single,
         };
         let calls: Vec<_> = indexes
             .iter()
             .map(|&i| {
-                let x = &small[i];
+                let x = &clinvar[i];
                 let key = x.key.as_ref().expect("small candidate");
                 Call {
                     key,
@@ -1062,44 +1269,73 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
                     disease: &x.disease,
                     excluded: x.apart.is_some() || rule.severity.contains_key(key),
                     specific: rule.variants.contains_key(key),
-                    predicted: x.kind == Kind::High,
+                    predicted: false,
                 }
             })
             .collect();
-        let result = phase::evaluate(gene, &calls, &evidence, context, mode);
+        let mut result = phase::evaluate(gene, &calls, &evidence, context, mode, &combined);
+        if mode == PhaseRule::Recessive
+            && let Some(held) = held_alternates.get(gene)
+        {
+            for (call, row) in calls.iter().zip(&mut result.rows) {
+                if !call.excluded
+                    && !call.disease.mismatch
+                    && row.genotype == Genotype::Het
+                    && !matches!(row.decision, Some(Decision::Definitive(_)))
+                    && held.iter().any(|key| {
+                        !same_allele(key, call.key) && !combined.shares_call_sequence(key, call.key)
+                    })
+                {
+                    row.decision = Some(Decision::Unclear);
+                    row.report = false;
+                }
+            }
+        }
         rows.extend(indexes.into_iter().zip(result.rows));
     }
     rows.sort_by_key(|(i, _)| *i);
-    let mut reported: [Vec<Value>; 3] = Default::default();
+    let mut clinvar_rows = Vec::new();
+    let mut high_rows = Vec::new();
+    let mut sv_rows = Vec::new();
     let mut not_reported = Vec::new();
-    for (x, (_, row)) in small.into_iter().zip(rows) {
+    for (x, (_, row)) in clinvar.into_iter().zip(rows) {
         let rule = &rules[&x.gene];
+        let held_only = x.held_only();
         let mut f = x.fields;
         f.insert("genotype".into(), Value::Str(row.genotype.word().into()));
-        row.record(&mut f);
-        if row.report {
-            f.insert("rule".into(), Value::Str(rule.table_text.clone()));
-            f.insert("rule_note".into(), opt_s(rule.note.as_deref()));
-            if let Some(k) = x.key
-                && let Some(c) = conditions.get(&(x.kind, x.gene.clone(), k))
-            {
-                f.insert("rule_condition".into(), Value::Str(c.clone()));
-            }
-            if x.kind == Kind::High && rule.lof == Lof::Mark {
-                f.insert("mechanism_note".into(), Value::Str(format!(
-                    "{}: disease is usually caused by missense variants, so loss of function is a less certain cause; confirm with clinical testing",
-                    x.gene
-                )));
-            }
-            f.insert("severity".into(), Value::Null);
-            reported[usize::from(x.kind == Kind::High)].push(Value::Object(f));
+        if !f.contains_key("rule_condition")
+            && !f.contains_key("call_evidence")
+            && !f.contains_key("severity")
+        {
+            row.record(&mut f);
+        }
+        let rule_text = if x.recessive_condition {
+            "P and LP (2 variants)"
         } else {
-            let reason = x.apart.unwrap_or_else(|| {
-                if row.genotype == Genotype::Reference {
+            &rule.table_text
+        };
+        if row.report {
+            f.insert("rule".into(), Value::Str(rule_text.to_owned()));
+            f.insert("rule_note".into(), opt_s(rule.note.as_deref()));
+            f.insert("severity".into(), Value::Null);
+            clinvar_rows.push(Value::Object(f));
+        } else {
+            // A condition mismatch names the row before a held call does; a
+            // rule condition, a gate or a severity reason still comes first.
+            let mismatch = f.get("condition_not_acmg") == Some(&Value::Bool(true));
+            let apart = x.apart.filter(|_| !(held_only && mismatch));
+            let reason = apart.unwrap_or_else(|| {
+                if f.get("condition_not_acmg") == Some(&Value::Bool(true)) {
+                    let condition = match f.get("clinvar_condition") {
+                        Some(Value::Str(name)) => name.as_str(),
+                        _ => "unspecified",
+                    };
+                    format!("ClinVar lists {condition}. Check whether the variant is P/LP for the ACMG-listed condition.")
+                } else if row.genotype == Genotype::Reference {
                     format!("no alt copy called (GT {})", x.gt)
                 } else {
                     row.decision.as_ref().map_or_else(
-                        || format!("{} is reported for {}", x.gene, rule.table_text),
+                        || format!("{} is reported for {rule_text}", x.gene),
                         |decision| decision.message().to_owned(),
                     )
                 }
@@ -1109,24 +1345,60 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
             not_reported.push(Value::Object(f));
         }
     }
+    // Keep predictions in the review list without using them as evidence
+    // of a pathogenic allele, including in the tentative recessive pairs.
+    for x in high {
+        let mut f = x.fields;
+        f.insert(
+            "genotype".into(),
+            Value::Str(
+                String::from_utf8_lossy(&og_clinvar::zygosity(x.gt.as_bytes())).into_owned(),
+            ),
+        );
+        let excluded = x.apart.or_else(|| {
+            (!phase::has_alt(&x.gt)).then(|| format!("no alt copy called (GT {})", x.gt))
+        });
+        if let Some(why) = excluded {
+            f.insert("source".into(), Value::Str(Kind::High.source().into()));
+            f.insert("reason".into(), Value::Str(why));
+            not_reported.push(Value::Object(f));
+            continue;
+        }
+        if rules[&x.gene].lof == Lof::Mark {
+            f.insert("mechanism_note".into(), Value::Str(format!(
+                "{}: disease is usually caused by missense variants, so loss of function is a less certain cause; confirm with clinical testing",
+                x.gene
+            )));
+        }
+        high_rows.push(Value::Object(f));
+    }
     for x in svs {
         let rule = &rules[&x.gene];
         let mut f = x.fields;
+        if let Some(reason) = x.apart {
+            f.insert("source".into(), Value::Str(Kind::Sv.source().into()));
+            f.insert("reason".into(), Value::Str(reason.clone()));
+            f.insert("rule_condition".into(), Value::Str(reason));
+            not_reported.push(Value::Object(f));
+            continue;
+        }
         f.insert("rule".into(), Value::Str(rule.table_text.clone()));
         f.insert("rule_note".into(), opt_s(rule.note.as_deref()));
         f.insert("severity".into(), Value::Null);
-        reported[2].push(Value::Object(f));
+        sv_rows.push(Value::Object(f));
     }
-    let [clinvar_rows, high_rows, sv_rows] = reported;
     let flag =
         |x: &Value, k: &str| matches!(x, Value::Object(m) if m.get(k) == Some(&Value::Bool(true)));
     let sure = high_rows
         .iter()
         .filter(|x| {
-            !(flag(x, "weak_call") || flag(x, "frequency_unknown") || flag(x, "call_unverified"))
+            !(flag(x, "weak_call")
+                || flag(x, "frequency_unknown")
+                || flag(x, "call_unverified")
+                || flag(x, "partial_genotype"))
         })
         .count();
-    let unverified = high_rows
+    let unverified = not_reported
         .iter()
         .filter(|x| flag(x, "call_unverified"))
         .count();
@@ -1140,6 +1412,13 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
     let mut tail = vec![("high_impact_frequency_unknown", Value::Int(unknown as i128))];
     if unverified > 0 {
         tail.push(("high_impact_unverified", Value::Int(unverified as i128)));
+    }
+    let partial = high_rows
+        .iter()
+        .filter(|x| flag(x, "partial_genotype"))
+        .count();
+    if partial > 0 {
+        tail.push(("high_impact_partial", Value::Int(partial as i128)));
     }
     Ok(Ok(obj([
         ("version", Value::Str(ACMG_SF_VERSION.into())),
@@ -1167,6 +1446,402 @@ fn tier(i: &Inputs, context: &Context) -> Result<Result<Value, String>, String> 
 mod tests {
     use super::*;
 
+    const SF_CASE_ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets");
+
+    /// A supported P/LP call with only the supplied ClinVar condition.
+    /// The collector receives a verified normalized allele.
+    fn sf_case(
+        assets: &str,
+        gene: &str,
+        condition: &str,
+        id: Option<&str>,
+        homozygous: bool,
+        gt_override: Option<&str>,
+    ) -> Value {
+        let rules = acmg_sf_rules(assets).unwrap();
+        let rule = &rules[gene];
+        let (gt, ad, copies) = if homozygous
+            || matches!(
+                rule.report_if.as_str(),
+                "biallelic" | "hom_variant" | "hemizygous"
+            ) {
+            ("1/1", "0,35", 2)
+        } else {
+            ("0/1", "17,18", 1)
+        };
+        let gt = gt_override.unwrap_or(gt);
+        let key = match gene {
+            "HFE" => rule
+                .variants
+                .first()
+                .expect("specific HFE allele")
+                .0
+                .clone(),
+            "TTN" => {
+                let Limit::TruncatingIn { regions, .. } = &rule.limit else {
+                    panic!("TTN truncating region missing");
+                };
+                let (chrom, start, _) = &regions[0];
+                (chrom.clone(), start + 10, "C".into(), "T".into())
+            }
+            "GLA" | "OTC" | "ABCD1" => ("chrX".into(), 20_000_000, "C".into(), "T".into()),
+            _ => ("chr1".into(), 1_000_000, "C".into(), "T".into()),
+        };
+        let (chrom, pos, reference, alt) = &key;
+        let name = condition.replace(' ', "_");
+        let mut info = format!(
+            "GENEINFO={gene}:1;CLNSIG=Pathogenic;CLNREVSTAT=reviewed_by_expert_panel;CLNDN={name}"
+        );
+        if let Some(id) = id {
+            info.push_str(";CLNDISDB=");
+            info.push_str(id);
+        }
+        let hits: Result<HitRecords, String> = Ok((
+            Floor::default(),
+            vec![vec![
+                chrom.clone(),
+                pos.to_string(),
+                ".".into(),
+                reference.clone(),
+                alt.clone(),
+                ".".into(),
+                "PASS".into(),
+                info,
+                "GT:GQ:DP:AD".into(),
+                format!("{gt}:60:35:{ad}"),
+            ]],
+        ));
+        let clinical = matches!(gene, "TTN" | "LMNA").then(|| {
+            let mut record = rec(gt, Some(60), Some(35), Some(ad));
+            record.genes.insert(gene.into(), "stop_gained".into());
+            Ok(ClinicalVcf {
+                records: 1,
+                high: Ok(IndexMap::from([(key.clone(), record)])),
+                held: HashSet::from([key.clone()]),
+            })
+        });
+        let mut context = Context::production(assets);
+        context.copies = (Some(2.0), Some(0.0));
+        let normalized = (
+            chrom.strip_prefix("chr").unwrap_or(chrom).to_owned(),
+            *pos,
+            reference.clone(),
+            alt.clone(),
+        );
+        context.source = phase::SourceSites::Verified([(normalized, copies)].into_iter().collect());
+        acmg_sf_with_context(
+            &Inputs {
+                assets,
+                hits: Some(&hits),
+                clinical: clinical.as_ref(),
+                deletions: &DeletionInputs {
+                    annotsv: Ok(None),
+                    step35: Ok(None),
+                },
+            },
+            &context,
+        )
+        .unwrap()
+    }
+
+    fn qualifying_sf_row(gene: &str, condition: &str, id: Option<&str>) -> Value {
+        reported_sf_row(gene, condition, id, false)
+    }
+
+    fn reported_sf_row(gene: &str, condition: &str, id: Option<&str>, homozygous: bool) -> Value {
+        reported_sf_row_with_gt(gene, condition, id, homozygous, None)
+    }
+
+    fn reported_sf_row_with_gt(
+        gene: &str,
+        condition: &str,
+        id: Option<&str>,
+        homozygous: bool,
+        gt_override: Option<&str>,
+    ) -> Value {
+        let summary = sf_case(SF_CASE_ASSETS, gene, condition, id, homozygous, gt_override);
+        let Value::Object(fields) = &summary else {
+            panic!("{gene}: {summary:?}");
+        };
+        let Some(Value::Array(reported)) = fields.get("clinvar_hits") else {
+            panic!("{gene}: {summary:?}");
+        };
+        assert_eq!(
+            reported.len(),
+            1,
+            "{gene}, {condition}, {id:?}: {summary:?}"
+        );
+        let Value::Object(row) = &reported[0] else {
+            panic!("{gene}: {reported:?}");
+        };
+        assert_eq!(row.get("gene"), Some(&Value::Str(gene.into())));
+        assert_ne!(row.get("condition_not_acmg"), Some(&Value::Bool(true)));
+        reported[0].clone()
+    }
+
+    #[test]
+    fn hfe_specific_homozygote_has_the_same_witness_when_phased() {
+        let report = |gt| {
+            reported_sf_row_with_gt(
+                "HFE",
+                "HFE-related hemochromatosis",
+                Some("OMIM:235200"),
+                false,
+                Some(gt),
+            )
+        };
+        let unphased = report("1/1");
+        let phased = report("1|1");
+        assert_eq!(unphased, phased);
+        assert!(matches!(
+            phase::interpretation(&phased),
+            Some((phase::TWO, _))
+        ));
+    }
+
+    #[test]
+    fn every_acmg_sf_v3_3_table_one_disorder_can_report() {
+        // MIM disorder identifiers from ACMG SF v3.3 Table 1 (PMID 40568962).
+        // Keep these expectations independent of the asset edited by the pipeline.
+        let table = "
+            APC:175100 RET:155240,171400,162300 BRCA1:604370 BRCA2:612555 PALB2:114480
+            SDHD:168000 SDHAF2:601650 SDHC:605373 SDHB:115310 MAX:171300 TMEM127:171300
+            BMPR1A:174900 SMAD4:175050 TP53:151623 MLH1:609310 MSH2:120435 MSH6:614350
+            PMS2:614337 MEN1:131100 MUTYH:608456 NF2:101000 STK11:175200 PTEN:158350
+            RB1:180200 TSC1:191100 TSC2:613254 VHL:193300 WT1:194070
+            FBN1:154700 TGFBR1:609192 TGFBR2:610168 SMAD3:613795 ACTA2:611788 MYH11:132900
+            PKP2:609040 DSP:607450 DSC2:610476 TMEM43:604400 DSG2:610193
+            RYR2:604772 CASQ2:611938 TRDN:615441
+            TNNT2:601494 LMNA:115200 FLNC:617047 TTN:604145 BAG3:613881 DES:604765
+            RBM20:613172 TNNC1:611879 PLN:609909 COL3A1:130050 LDLR:143890 APOB:144010
+            PCSK9:603776 MYH7:192600 MYBPC3:115197 TNNI3:613690 TPM1:115196 MYL3:608751
+            ACTC1:612098 PRKAG2:600858 MYL2:608758 KCNQ1:192500 KCNH2:613688
+            SCN5A:603830,601144 CALM1:616247 CALM2:616249 CALM3:618782
+            BTD:253260 CYP27A1:213700 GLA:301500 HFE:235200 OTC:311250 GAA:232300
+            ABCD1:300100 ACVRL1:600376 ENG:187300 TTR:105210 RYR1:145600 CACNA1S:601887
+            HNF1A:600496 RPE65:204100,613794 ATP7B:277900
+        ";
+        let phenotypes = phenotypes(SF_CASE_ASSETS).unwrap();
+        let rules = acmg_sf_rules(SF_CASE_ASSETS).unwrap();
+        let mut seen = HashSet::new();
+        for entry in table.split_whitespace() {
+            let (gene, ids) = entry.split_once(':').unwrap();
+            assert!(seen.insert(gene), "{gene} occurs twice in the test table");
+            let phenotype = &phenotypes[gene];
+            for disorder in ids.split(',') {
+                let id = format!("OMIM:{disorder}");
+                assert!(phenotype.ids.contains(&id), "{gene} must recognize {id}");
+                qualifying_sf_row(gene, &phenotype.name, Some(&id));
+            }
+        }
+        assert_eq!(seen.len(), 84);
+        assert_eq!(seen.len(), rules.len());
+        assert!(rules.keys().all(|gene| seen.contains(gene.as_str())));
+    }
+
+    #[test]
+    fn every_clingen_sf_v3_3_reportable_pair_has_matching_keys_and_a_positive_witness() {
+        let snapshot =
+            include_str!("../../../../../tests/fixtures/acmg/clingen-sf-v3.3-reportable.tsv");
+        let phenotypes = phenotypes(SF_CASE_ASSETS).unwrap();
+        let rules = acmg_sf_rules(SF_CASE_ASSETS).unwrap();
+        let mut lines = snapshot.lines().filter(|line| !line.starts_with('#'));
+        assert_eq!(
+            lines.next(),
+            Some("gene\thgnc_id\tcondition\tmondo\tinheritance")
+        );
+        let mut pairs = HashSet::new();
+        let mut genes = HashSet::new();
+        for line in lines {
+            let fields: Vec<_> = line.split('\t').collect();
+            let [gene, _, condition, mondo, inheritance] = fields.as_slice() else {
+                panic!("{line}")
+            };
+            assert!(pairs.insert((*gene, *mondo, *inheritance)), "{line}");
+            genes.insert(*gene);
+            let phenotype = &phenotypes[*gene];
+            assert!(
+                phenotype.matches(&Condition {
+                    name: (*condition).to_owned(),
+                    ids: Vec::new()
+                }),
+                "{line}: no name alias"
+            );
+            let biallelic = *inheritance == "AR";
+            reported_sf_row(gene, condition, None, biallelic);
+            for id in [(*mondo).to_owned(), format!("MONDO:{mondo}")] {
+                assert!(
+                    phenotype.matches(&Condition {
+                        name: String::new(),
+                        ids: vec![id.clone()]
+                    }),
+                    "{line}: no ID alias for {id}"
+                );
+                let row = reported_sf_row(gene, "", Some(&id), biallelic);
+                if biallelic {
+                    let (meaning, _) = phase::interpretation(&row)
+                        .unwrap_or_else(|| panic!("{line}: no biallelic witness"));
+                    assert_eq!(meaning, phase::TWO, "{line}");
+                }
+                // A label that independently misses the keys exercises the
+                // disease veto through the MONDO alias rather than the name.
+                reported_sf_row(gene, "alternate submitted label", Some(&id), biallelic);
+            }
+            if biallelic && rules[*gene].report_if == "any" {
+                let rejected = sf_case(SF_CASE_ASSETS, gene, condition, Some(mondo), false, None);
+                let Value::Object(fields) = rejected else {
+                    panic!("{line}")
+                };
+                assert_eq!(
+                    fields["clinvar_hits"],
+                    Value::Array(Vec::new()),
+                    "{line}: one allele is insufficient"
+                );
+            }
+        }
+        assert_eq!(pairs.len(), 104);
+        assert_eq!(genes.len(), 81);
+    }
+
+    #[test]
+    fn short_qt_and_smooth_muscle_dysfunction_fail_with_the_701_keys_restored() {
+        let shipped = std::fs::read_to_string(format!("{SF_CASE_ASSETS}/acmg_sf.tsv")).unwrap();
+        let mut reverted = String::new();
+        for line in shipped.lines() {
+            let (gene, _) = line.split_once('\t').unwrap_or_default();
+            let exact = match gene {
+                "KCNH2" => "OMIM:613688; long qt; romano ward",
+                "ACTA2" => {
+                    "OMIM:611788; aortic aneurysm; thoracic aortic; aortic dissection; aortopathy"
+                }
+                _ => "",
+            };
+            if exact.is_empty() {
+                reverted.push_str(line);
+            } else {
+                let mut columns: Vec<_> = line.split('\t').collect();
+                columns[12] = exact;
+                reverted.push_str(&columns.join("\t"));
+            }
+            reverted.push('\n');
+        }
+        let dir = std::env::temp_dir().join(format!("og-sf-clingen-red-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("acmg_sf.tsv"), reverted).unwrap();
+        std::fs::copy(
+            format!("{SF_CASE_ASSETS}/par_grch38.bed"),
+            dir.join("par_grch38.bed"),
+        )
+        .unwrap();
+        let assets = dir.to_str().unwrap();
+        for (gene, condition, id, omim, continuing, other) in [
+            (
+                "KCNH2",
+                "Short QT syndrome 1",
+                "MONDO:0000453",
+                "OMIM:609620",
+                "Long QT syndrome 2",
+                "Brugada syndrome",
+            ),
+            (
+                "ACTA2",
+                "Multisystemic smooth muscle dysfunction syndrome",
+                "MONDO:0013452",
+                "OMIM:613834",
+                "Familial thoracic aortic aneurysm and aortic dissection",
+                "Moyamoya disease",
+            ),
+        ] {
+            let previous = phenotypes(assets).unwrap();
+            assert!(
+                !previous[gene].matches(&Condition {
+                    name: String::new(),
+                    ids: vec![id.to_owned()]
+                }),
+                "{gene}: previous keys must miss {id}"
+            );
+            for (name, database_id) in [(condition, None), ("alternate submitted label", Some(id))]
+            {
+                let rejected = sf_case(assets, gene, name, database_id, false, None);
+                assert!(
+                    matches!(&rejected, Value::Object(f) if f["clinvar_hits"] == Value::Array(Vec::new())),
+                    "{gene}: reverted keys must set the variant aside: {rejected:?}"
+                );
+                qualifying_sf_row(gene, name, database_id);
+            }
+            qualifying_sf_row(gene, "", Some(id));
+            qualifying_sf_row(gene, "alternate submitted label", Some(omim));
+            qualifying_sf_row(gene, continuing, None);
+            let vetoed = sf_case(SF_CASE_ASSETS, gene, other, None, false, None);
+            assert!(
+                matches!(&vetoed, Value::Object(f) if f["clinvar_hits"] == Value::Array(Vec::new())),
+                "{gene}: unrelated condition must remain in review"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_cardiac_footnote_phenotypes_can_report_by_name_alone() {
+        // Table 1 footnotes b, c, d, g and h, including ClinVar's two
+        // word orders for cardiomyopathy and CPVT.
+        for (genes, aliases) in [
+            (
+                &["DSP", "MYH7", "SCN5A"][..],
+                &["Dilated cardiomyopathy", "Cardiomyopathy, dilated"][..],
+            ),
+            (
+                &["TRDN"][..],
+                &["Long QT syndrome", "Triadin knockout syndrome"][..],
+            ),
+            (
+                &["TNNT2", "FLNC", "PLN"][..],
+                &[
+                    "Hypertrophic cardiomyopathy",
+                    "Cardiomyopathy, hypertrophic",
+                ][..],
+            ),
+            (
+                &["PLN"][..],
+                &[
+                    "Arrhythmogenic right ventricular cardiomyopathy",
+                    "Cardiomyopathy, arrhythmogenic right ventricular",
+                    "Arrhythmogenic right ventricular dysplasia",
+                ][..],
+            ),
+            (
+                &["CALM1", "CALM2", "CALM3"][..],
+                &[
+                    "Catecholaminergic polymorphic ventricular tachycardia",
+                    "Ventricular tachycardia, catecholaminergic polymorphic",
+                    "CPVT",
+                ][..],
+            ),
+        ] {
+            for gene in genes {
+                for alias in aliases {
+                    qualifying_sf_row(gene, alias, None);
+                }
+            }
+        }
+
+        qualifying_sf_row(
+            "CALM1",
+            "Catecholaminergic polymorphic ventricular tachycardia 4",
+            None,
+        );
+        qualifying_sf_row(
+            "CALM3",
+            "Ventricular tachycardia, catecholaminergic polymorphic 6",
+            None,
+        );
+
+        let row = qualifying_sf_row("TRDN", "Long QT syndrome", None);
+        let (meaning, witness) = phase::interpretation(&row).expect("homozygous TRDN witness");
+        assert_eq!(meaning, phase::TWO);
+        assert_eq!(witness, ["chr1:1000000 C>T"]);
+    }
+
     fn fmt(s: &str) -> Vec<String> {
         s.split('|').map(str::to_owned).collect()
     }
@@ -1187,6 +1862,15 @@ mod tests {
         let (c, e, q) = csq_rank(&f2, "T|HIGH|A|a&b");
         assert_eq!((c, q), ("ANY", "none"));
         assert_eq!(e[0].consequence, "a,b");
+    }
+
+    #[test]
+    fn optional_phase_prefix_cannot_bypass_alt_read_check() {
+        let floor = ClinicalFloor::default();
+        let ordinary = call_check("GT:GQ:DP:AD", "0/1:60:30:29,1", &floor);
+        let prefixed = call_check("GT:GQ:DP:AD", "/0|1:60:30:29,1", &floor);
+        assert!(ordinary.0);
+        assert_eq!(ordinary, prefixed);
     }
 
     #[test]
@@ -1281,8 +1965,7 @@ mod tests {
         }
     }
 
-    /// A call with no GQ, DP or AD read total is unverified, as step 23's
-    /// `CALL_CHECK=unknown`; any one of them makes it judged.
+    /// An allele-depth count alone leaves a clinical call unverified.
     #[test]
     fn a_call_with_nothing_to_judge_it_by_is_unverified() {
         assert!(rec("0/1", None, None, None).unverified());
@@ -1291,10 +1974,10 @@ mod tests {
         assert!(rec("1", None, None, Some("3,4")).unverified());
         assert!(!rec("0/1", Some(50), None, None).unverified());
         assert!(!rec("0/1", None, Some(30), None).unverified());
-        assert!(!rec("0|1", None, None, Some("15,15")).unverified());
+        assert!(rec("0|1", None, None, Some("15,15")).unverified());
         let mut w = rec("0/1", None, None, None);
         w.weak = true;
-        assert!(!w.unverified());
+        assert!(w.unverified());
     }
 
     #[test]
@@ -1408,8 +2091,8 @@ mod tests {
             .is_err()
         );
         // A ClinVar hit: its record in the clinical VCF decides; a record
-        // that does not truncate sets it apart, no record at all (or no
-        // clinical VCF) reports it with the condition to check.
+        // that does not truncate sets it apart, and a missing record leaves
+        // a condition to check before the allele can meet the rule.
         let e = gate("TTN", &ttn, &k("chr2", 150), false, None, Some(true)).unwrap_err();
         assert!(e.contains("does not truncate"), "{e}");
         assert_eq!(

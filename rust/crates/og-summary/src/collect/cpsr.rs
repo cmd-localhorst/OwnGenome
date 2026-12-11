@@ -2,7 +2,10 @@
 //! class beside the final class and ClinVar's, so a final P/LP class that
 //! ClinVar set over CPSR's own benign call is not hidden.
 
-use super::clinvar::{CdnaKey, Floor, cdna_checks, check_word, not_in_table, opt_int, opt_s};
+use super::acmg::ClinicalVcf;
+use super::clinvar::{
+    CdnaKey, Floor, Hit, HitsVcf, VarKey, cdna_checks, check_word, not_in_table, opt_int, opt_s,
+};
 use super::text::{self, cell, digits, stripped};
 use indexmap::IndexMap;
 use og_bam::cdna::{cpsr_variant, norm_class};
@@ -16,6 +19,18 @@ const CLASS_COLUMNS: [&str; 3] = [
     "FINAL_CLASSIFICATION",
     "CPSR_CLASSIFICATION",
 ];
+
+/// Is this CPSR label pathogenic or likely pathogenic?
+pub fn is_pathogenic_class(class: &str) -> bool {
+    PLP.contains(&norm_class(Some(class)).as_str())
+}
+
+/// Whether two available classifications disagree on pathogenicity.
+pub fn classifications_disagree(a: &str, b: &str) -> bool {
+    let a = norm_class(Some(a));
+    let b = norm_class(Some(b));
+    !a.is_empty() && !b.is_empty() && PLP.contains(&a.as_str()) != PLP.contains(&b.as_str())
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cpsr {
@@ -57,6 +72,15 @@ pub struct Inputs {
 
 impl Cpsr {
     pub fn read(i: &Inputs) -> Result<Cpsr, String> {
+        Self::read_with_call_evidence(i, None, None, false)
+    }
+
+    pub(super) fn read_with_call_evidence(
+        i: &Inputs,
+        hits: Option<&HitsVcf>,
+        clinical: Option<&ClinicalVcf>,
+        array: bool,
+    ) -> Result<Cpsr, String> {
         let html_report = !i.hide_secondary && i.html.is_some();
         let Some(tsv) = &i.tsv else {
             return Ok(Cpsr {
@@ -98,7 +122,14 @@ impl Cpsr {
             *counts.entry(k.to_owned()).or_default() += 1;
         }
         counts.sort_by(|_, a, _, b| b.cmp(a));
-        let compare = compare(i, &rows, &cols, col)?;
+        let compare = compare(
+            i,
+            &rows,
+            &cols,
+            col,
+            &unverified_alleles(hits, clinical),
+            array,
+        )?;
         Ok(Cpsr {
             html_report,
             table: Some(Table {
@@ -162,8 +193,55 @@ impl Cpsr {
     }
 }
 
+fn allele_key(chrom: &str, pos: i128, reference: &str, alt: &str) -> VarKey {
+    (
+        chrom.strip_prefix("chr").unwrap_or(chrom).to_owned(),
+        pos,
+        reference.to_owned(),
+        alt.to_owned(),
+    )
+}
+
+/// Review-only step 06 and HIGH-impact calls keyed by exact allele.
+/// Only the display prefix on the chromosome may differ between files.
+fn unverified_alleles(
+    hits: Option<&HitsVcf>,
+    clinical: Option<&ClinicalVcf>,
+) -> HashMap<VarKey, &'static str> {
+    let mut out = HashMap::new();
+    if let Some(high) = clinical.and_then(|file| file.high.as_ref().ok()) {
+        for ((chrom, pos, reference, alt), call) in high {
+            if let Some(reason) = call.call_evidence() {
+                out.insert(allele_key(chrom, *pos, reference, alt), reason);
+            }
+        }
+    }
+    if let Some((floor, rows)) = hits.and_then(|file| file.read.as_ref().ok()) {
+        for row in rows {
+            if let Ok(hit) = Hit::parse(row, *floor)
+                && let Some(reason) = hit.call_evidence
+            {
+                let entry = out.entry(allele_key(&hit.chrom, hit.pos, &hit.reference, &hit.alt));
+                if reason == og_clinvar::ARRAY_REVIEW {
+                    entry.insert_entry(reason);
+                } else {
+                    entry.or_insert(reason);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `cpsr_compare`.
-fn compare(i: &Inputs, rows: &[DictRow], cols: &[&str], col: &str) -> Result<Compare, String> {
+fn compare(
+    i: &Inputs,
+    rows: &[DictRow],
+    cols: &[&str],
+    col: &str,
+    unverified: &HashMap<VarKey, &'static str>,
+    array: bool,
+) -> Result<Compare, String> {
     let own = (cols.contains(&"CPSR_CLASSIFICATION") && col != "CPSR_CLASSIFICATION")
         .then_some("CPSR_CLASSIFICATION");
     let floor = i.floor.clone()?;
@@ -190,14 +268,27 @@ fn compare(i: &Inputs, rows: &[DictRow], cols: &[&str], col: &str) -> Result<Com
             own_benign += 1;
         }
         let is_plp = is(&final_) || is(&mine);
-        let differ =
-            own.is_some() && !clinvar.is_empty() && !mine.is_empty() && is(&clinvar) != is(&mine);
+        let differ = classifications_disagree(&clinvar, &mine);
         if !(is_plp || differ) {
             continue;
         }
         let v = cpsr_variant(cell(r, "VAR_ID"), cell(r, "GENOMIC_CHANGE"))
             .map_err(|e| format!("ValueError: {e}"))?;
         let dp = digits(Some(stripped(r, "DP_CONTROL")));
+        let call_evidence = if array {
+            Some(og_clinvar::ARRAY_REVIEW)
+        } else {
+            v.as_ref().and_then(|h| {
+                unverified
+                    .get(&allele_key(
+                        &h.chrom,
+                        i128::from(h.pos),
+                        &h.reference,
+                        &h.alt,
+                    ))
+                    .copied()
+            })
+        };
         let or_dot =
             |x: Option<&str>| Value::Str(x.filter(|v| !v.is_empty()).unwrap_or(".").to_owned());
         let mut x: IndexMap<String, Value> = IndexMap::new();
@@ -209,6 +300,12 @@ fn compare(i: &Inputs, rows: &[DictRow], cols: &[&str], col: &str) -> Result<Com
             },
         );
         x.insert("gene".into(), or_dot(cell(r, "SYMBOL")));
+        for (field, column) in [("genotype", "GENOTYPE"), ("inheritance", "CPG_MOI")] {
+            let value = stripped(r, column);
+            if !matches!(value, "" | "." | "NA") {
+                x.insert(field.into(), Value::Str(value.to_owned()));
+            }
+        }
         x.insert("final".into(), or_dot(cell(r, col)));
         x.insert(
             "cpsr".into(),
@@ -233,8 +330,11 @@ fn compare(i: &Inputs, rows: &[DictRow], cols: &[&str], col: &str) -> Result<Com
         x.insert("dp".into(), opt_int(dp));
         x.insert(
             "low_confidence".into(),
-            Value::Bool(dp.is_some_and(|d| d < floor.dp)),
+            Value::Bool(call_evidence.is_some() || dp.is_some_and(|d| d < floor.dp)),
         );
+        if let Some(reason) = call_evidence {
+            x.insert("call_evidence".into(), Value::Str(reason.to_owned()));
+        }
         if let Some(t) = &cdna
             && is_plp
         {

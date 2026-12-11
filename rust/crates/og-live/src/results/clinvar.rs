@@ -84,7 +84,11 @@ pub(super) fn card(summary: &Summary) -> Read<Adapter> {
         "ClinVar file date",
         text_or(val(dbs, "clinvar_release"), "unknown"),
     );
-    if let Some(n) = get(d, "low_confidence") {
+    let (held, below) = clinvar::call_quality_counts(&D::of(&sec))?;
+    if held > 0 {
+        out.fact(clinvar::CONFIRMATION_COUNT_LABEL, held.to_string());
+    }
+    if let Some(below) = below {
         let f = val(d, "call_floor");
         out.fact(
             format!(
@@ -92,7 +96,7 @@ pub(super) fn card(summary: &Summary) -> Read<Adapter> {
                 text(val(f, "GQ")),
                 text(val(f, "DP"))
             ),
-            cell(n),
+            cell(&below),
         );
     }
     let hits = array(d, "hits")?;
@@ -160,19 +164,52 @@ pub(super) fn findings(summary: &Summary, page: bool, found: &mut Vec<Finding>) 
                 _ => text_or(genotype, "genotype not given"),
             };
             let key = ["gene", "chrom", "pos", "ref", "alt"].map(|k| text_or_null(val(h, k)));
-            let mut finding = Finding::new(Level::Review, "clinvar",
+            let (heading, detail) = if let Some(reason) = d.opt("call_evidence")? {
+                (
+                    format!("Unconfirmed ClinVar match in {}", text(gene)),
+                    format!(
+                        "ClinVar classifies this variant as {}. {}.",
+                        text_or(significance, "").to_lowercase(),
+                        reason.text()?
+                    ),
+                )
+            } else {
+                (
+                    format!(
+                        "{} change in {}",
+                        text_or(significance, "Pathogenic"),
+                        text(gene)
+                    ),
+                    format!(
+                        "ClinVar lists this change in {} as {}; this genome has {copies}. Whether it matters depends on how the gene is inherited: a genetic counsellor reads it with the rest of this report.",
+                        text(gene),
+                        text_or(significance, "").to_lowercase()
+                    ),
+                )
+            };
+            let mut finding = Finding::new(
+                Level::Review,
+                "clinvar",
                 &["clinvar", &key[0], &key[1], &key[2], &key[3], &key[4]],
-                format!("{} change in {}", text_or(significance, "Pathogenic"), text(gene)),
-                format!("ClinVar lists this change in {} as {}; this genome has {copies}. Whether it matters depends on how the gene is inherited: a genetic counsellor reads it with the rest of this report.",
-                    text(gene), text_or(significance, "").to_lowercase()))
-                .gene(gene)
-                .variant(VariantKey::from_parts(&key[1], &key[2], &key[3], &key[4]))
-                .dominant_condition(val(h, "clinvar_condition"))
-                .detail(format!("{} {} {}", text(gene), variant(h), text_or(genotype, "")))
-                .evidence("Significance", significance).evidence("ClinVar review", &s(&stars(h, "0 stars")?))
-                .evidence("Genotype", genotype).evidence("ClinVar condition", val(h, "clinvar_condition"))
-                .evidence("Frequency", &s(&frequency(&d)?))
-                .evidence("Call", &s(&call(&d)?)).viewer(locus(h));
+                heading,
+                detail,
+            )
+            .gene(gene)
+            .variant(VariantKey::from_parts(&key[1], &key[2], &key[3], &key[4]))
+            .dominant_condition(val(h, "clinvar_condition"))
+            .detail(format!(
+                "{} {} {}",
+                text(gene),
+                variant(h),
+                text_or(genotype, "")
+            ))
+            .evidence("Significance", significance)
+            .evidence("ClinVar review", &s(&stars(h, "0 stars")?))
+            .evidence("Genotype", genotype)
+            .evidence("ClinVar condition", val(h, "clinvar_condition"))
+            .evidence("Frequency", &s(&frequency(&d)?))
+            .evidence("Call", &s(&call(&d)?))
+            .viewer(locus(h));
             finding.af = val(h, "af").clone();
             Ok(Some(finding))
         });
@@ -252,6 +289,28 @@ mod tests {
             a.iter().map(|f| f.id.clone()).collect::<Vec<_>>(),
             b.iter().map(|f| f.id.clone()).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn mixed_call_quality_counts_are_separate_in_live_facts() {
+        let summary = Summary::parse(
+            r#"{"sections":{"clinvar":{"state":"ok","data":{
+              "count":0, "by_stars":{}, "low_confidence":2, "call_floor":{"GQ":30,"DP":10},
+              "hits":[
+                {"chrom":"chr1","pos":100,"ref":"C","alt":"T","genotype":"het","gene":"GENEA",
+                 "significance":"Pathogenic","stars":1,"gq":12,"dp":6,"low_confidence":true},
+                {"chrom":"chr3","pos":10,"ref":"A","alt":"G","genotype":"hom","gene":"GENED",
+                 "significance":"Pathogenic","stars":1,"low_confidence":true,
+                 "call_evidence":"No genotype quality or read depth. Confirm with clinical testing"}
+              ]}}}}"#,
+        )
+        .unwrap();
+        let facts = card(&summary).unwrap().facts;
+        let held = "Calls needing confirmation, omitted from the confident count";
+        let numeric = "Low-confidence calls (GQ below 30 or DP below 10), not counted";
+        assert!(!facts.contains(&strings([held, "2"])), "{facts:?}");
+        assert!(facts.contains(&strings([held, "1"])), "{facts:?}");
+        assert!(facts.contains(&strings([numeric, "1"])), "{facts:?}");
     }
 
     #[test]

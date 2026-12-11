@@ -2,7 +2,7 @@
 # Steps 03 and 03e take the sample's sex:
 #   03 male    DeepVariant gets --haploid_contigs=chrX,chrY and the PAR BED;
 #              female and no sex do not; any other value stops with exit 2.
-#   03         writes a VCF and a gVCF with their indexes under temporary
+#   03         writes a VCF and a gVCF with their indexes and pair provenance under temporary
 #              names, honours THREADS, DV_MEM, VCF_OUT_DIR and keeps its
 #              intermediate files in the sample directory, removed after; a
 #              run that leaves no gVCF fails and keeps the earlier VCF.
@@ -89,7 +89,7 @@ for want in '--cpus 2 ' '--memory 20g ' '--num_shards=2 ' \
             '--intermediate_results_dir=/genome/sample1/vcf/deepvariant_tmp '; do
   grep -qF -- "$want" <<<"$L" || fail "DeepVariant call lacks '${want}': ${L}"
 done
-for f in sample1.vcf.gz sample1.vcf.gz.tbi sample1.g.vcf.gz sample1.g.vcf.gz.tbi; do
+for f in sample1.vcf.gz sample1.vcf.gz.tbi sample1.g.vcf.gz.tbi sample1.g.vcf.gz sample1.g.vcf.gz.pair.tsv; do
   [ -f "${V}/${f}" ] || fail "no ${V}/${f} after step 03"
 done
 bgzf_complete() { [ "$(tail -c 28 "$1" | od -An -v -tx1 | tr -d ' \n')" = 1f8b08040000000000ff0600424302001b0003000000000000000000 ]; }
@@ -120,9 +120,12 @@ run_expect 2 dv-outdir-bad env VCF_OUT_DIR=../x "${SCRIPTS}/03-deepvariant.sh" s
 
 # --- DeepVariant leaves no gVCF: the step fails, the old VCF stays ---------------
 before=$(od -An -tx1 < "${V}/sample1.vcf.gz" | tr -d ' \n')
+cp "${V}/sample1.g.vcf.gz.pair.tsv" "${CASE_WORK}/before.pair.tsv"
 run_rc dv-nogvcf env FAKE_DV=nogvcf FAKE_TAG=new "${SCRIPTS}/03-deepvariant.sh" sample1
 expect_rc dv-nogvcf 1
 [ "$(od -An -tx1 < "${V}/sample1.vcf.gz" | tr -d ' \n')" = "$before" ] || fail "a run without a gVCF replaced the VCF"
+cmp -s "${CASE_WORK}/before.pair.tsv" "${V}/sample1.g.vcf.gz.pair.tsv" \
+  || fail "a run without a gVCF replaced the pair provenance"
 [ -z "$(leftovers)" ] || fail "files left after the failed run: $(leftovers)"
 
 # --- 03e Clair3 ---------------------------------------------------------------------
@@ -153,6 +156,18 @@ if awk '/run_clair3/ && /--gender/ { bad = 1 } END { exit !bad }' "$FAKE_DOCKER_
 fi
 docker_log_has 'run_clair3\.sh .*--model_path=/opt/models/hifi_revio ' "Clair3 HiFi model path changed"
 run_expect 2 clair3-badsex env PLATFORM=ont "${SCRIPTS}/03e-clair3.sh" sample1 M
+
+status="${GENOME_DIR}/sample1/logs/run_status.tsv"
+mkdir -p "$(dirname "$status")"
+printf 'meta\tdeclared_sex\tmale\n' > "$status"
+: > "$FAKE_DOCKER_LOG"
+run_expect 0 clair3-saved-sex env PLATFORM=hifi "${SCRIPTS}/03e-clair3.sh" sample1
+docker_log_has 'run_clair3\.sh .*--gender=male --par_regions_bed=/pgp/par_grch38\.bed' \
+  "Clair3 did not use the recorded male ploidy settings"
+: > "$FAKE_DOCKER_LOG"
+run_expect 0 clair3-explicit-sex env PLATFORM=hifi "${SCRIPTS}/03e-clair3.sh" sample1 female
+docker_log_has 'run_clair3\.sh .*--gender=female( |$)' "Explicit sex did not override the recorded sex"
+mv "$status" "${CASE_WORK}/clair3-run-status.tsv"
 
 # --- 03e ONT: the model follows the basecaller -------------------------------------
 mkbam "$LRBAM" $'@HD\tVN:1.6\n@RG\tID:sample1\tSM:sample1\tPL:ONT\tDS:basecall_model=dna_r10.4.1_e8.2_400bps_hac@v4.1.0\n'

@@ -125,9 +125,9 @@ pub fn put_bash(d: &Sample) {
         &format!("{VCF}chr1\t1\t.\tA\tG\t50\tPASS\t.\tGT\t0/1\nchr1\t2\t.\tAT\tA\t50\tPASS\t.\tGT\t0/1\nchr1\t3\t.\tC\tT\t5\tRefCall\t.\tGT\t0/0\n"),
     );
     d.put(CLINVAR, format!(
-        "{VCF}chr1\t10\t1\tC\tT\t50\tPASS\tGENEINFO=GENEA:11;CLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_single_submitter\tGT\t0/1\n\
-         chr1\t20\t2\tT\tG\t50\tPASS\tGENEINFO=GENEB:22;CLNSIG=Likely_pathogenic;CLNREVSTAT=reviewed_by_expert_panel\tGT\t1/1\n\
-         chr2\t5\t3\tA\tG\t50\tPASS\tGENEINFO=GENEC:33;CLNSIG=Pathogenic;CLNREVSTAT=no_assertion_criteria_provided\tGT\t0|1\n"
+        "{VCF}chr1\t10\t1\tC\tT\t50\tPASS\tGENEINFO=GENEA:11;CLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_single_submitter\tGT:GQ:DP\t0/1:60:35\n\
+         chr1\t20\t2\tT\tG\t50\tPASS\tGENEINFO=GENEB:22;CLNSIG=Likely_pathogenic;CLNREVSTAT=reviewed_by_expert_panel\tGT:GQ:DP\t1/1:60:35\n\
+         chr2\t5\t3\tA\tG\t50\tPASS\tGENEINFO=GENEC:33;CLNSIG=Pathogenic;CLNREVSTAT=no_assertion_criteria_provided\tGT:GQ:DP\t0|1:60:35\n"
     ));
     let mut mito = VCF.to_owned();
     for (i, af) in ["0.02", "0.30", "0.99", "0.05", "0.949"]
@@ -220,8 +220,8 @@ pub fn put_couple(d: &Sample) {
 }
 
 pub fn put_comphet(d: &Sample, nextflow: bool) {
-    let pair_header = "GENE\tCHROM\tPOS_1\tREF_1\tALT_1\tPOS_2\tREF_2\tALT_2\tDISTANCE\tPHASE\tCIS_READS\tTRANS_READS\tPHASE_NOTE\n";
-    let trans = "G2\tchr1\t50\tA\tG\t90\tC\tT\t40\ttrans\t1\t19\tx\n";
+    let pair_header = "GENE\tCHROM\tPOS_1\tREF_1\tALT_1\tPOS_2\tREF_2\tALT_2\tDISTANCE\tPHASE\tCIS_READS\tTRANS_READS\tPHASE_NOTE\tPGP_READ_PHASE_V2\n";
+    let trans = "G2\tchr1\t50\tA\tG\t90\tC\tT\t40\ttrans\t1\t19\tx\tS\n";
     if nextflow {
         d.gzip(
             "slivar/S_prioritized.vcf.gz",
@@ -234,7 +234,7 @@ pub fn put_comphet(d: &Sample, nextflow: bool) {
             "CHROM\tPOS\tREF\tALT\tIMPACT\tSYMBOL\nchr1\t1\tA\tG\tHIGH\tX\n",
         );
         d.put("slivar/S_compound_hets.tsv", "GENE\tCHROM\tPOS\tREF\tALT\tIMPACT\tConsequence\tGT\tPHASE\nG1\tchr1\t10\tA\tG\tHIGH\tstop_gained\t0/1\t.\nG1\tchr1\t13\tA\tG\tHIGH\tstop_gained\t0/1\t.\nG2\tchr1\t50\tA\tG\tHIGH\tstop_gained\t0/1\t.\nG2\tchr1\t90\tA\tG\tHIGH\tstop_gained\t0/1\t.\n");
-        d.put(PAIRS, format!("{pair_header}G1\tchr1\t10\tA\tG\t13\tC\tT\t3\tcis\t22\t0\tx\n{trans}G3\tchr1\t100\tA\tG\t50100\tC\tT\t50000\tunknown\t0\t0\tno read or read pair covers both positions\n"));
+        d.put(PAIRS, format!("{pair_header}G1\tchr1\t10\tA\tG\t13\tC\tT\t3\tcis\t22\t0\tx\tS\n{trans}G3\tchr1\t100\tA\tG\t50100\tC\tT\t50000\tunknown\t0\t0\tno read or read pair covers both positions\tS\n"));
     }
 }
 
@@ -425,7 +425,7 @@ pub fn put_hla_qc(d: &Sample, nextflow: bool) {
 pub const DEPTH_CHECK: &str = "pypgx/S_cyp2d6_depth_check.tsv";
 pub fn put_pgx_evidence(d: &Sample, depth: &str) {
     d.put(PYP, "Gene\tDiplotype\tPhenotype\tCNV_call\tSource\tStatus\tDefining_variants\tMin_GQ\tWeakest_variant\tDefining_filter\tQuality\n\
-        CYP2D6\t*1/*2\tNormal Metabolizer\tNormal\tBAM\tcalled\t1/1 in the VCF\t50\tchr22:42126611 C>G GQ 50 AD 20,22\tPASS\tok\n\
+        CYP2D6\t*2x2/*41\tUltrarapid Metabolizer\tNormal\tBAM\tcalled\t3/3 in the VCF\t50\tchr22:42127803 C>T GQ 50 AD 33,16\tPASS\tok (defining ALT genotypes verified)\n\
         CYP2A6\t*1/*1\tno pypgx phenotype rule\tNormal\tBAM\tcalled\tnone\tN/A\tN/A\tnone\tN/A\n\
         GSTM1\t*0/*0\tno pypgx phenotype rule\tWholeDel2\tBAM\tcalled\tnone\tN/A\tN/A\tnone\tN/A\n\
         GSTT1\tN/A\tN/A\tN/A\tBAM\tnot callable on this reference\tN/A\tN/A\tN/A\tN/A\tN/A\n\
@@ -458,7 +458,6 @@ pub fn put_repeat_sizing(d: &Sample) {
 
     let spanning = "SPANNING/SPANNING";
     let (c9_counts, c9_limits, c9_reads) = ("2/8", "2-2/8-8", "10/11");
-    let genotype = "1/2";
     let mut rows = VCF.to_owned();
     for (locus, counts, source, limits, reads, status, normal, pathogenic) in [
         (
@@ -537,7 +536,11 @@ pub fn put_repeat_sizing(d: &Sample) {
             12,
         ),
     ] {
-        let no_reads = "0/0";
+        let (genotype, no_reads) = if locus == "FMR1" {
+            ("1", "0")
+        } else {
+            ("1/2", "0/0")
+        };
         writeln!(rows, "chr1\t{}\t.\tC\t<STR50>\t.\tPASS\tEND=200;REPID={locus};VARID={locus};STR_STATUS={status};STR_NORMAL_MAX={normal};STR_PATHOLOGIC_MIN={pathogenic}\tGT:SO:REPCN:REPCI:ADSP:ADFL:ADIR:LC\t{genotype}:{source}:{counts}:{limits}:{reads}:{no_reads}:{no_reads}:30.0", 100 + locus.len()).unwrap();
     }
     d.put(STR, &rows);
@@ -705,6 +708,10 @@ pub fn put_mito_calls(d: &Sample) {
         ),
     );
     d.old(MITO_CALLS);
+    d.put(
+        "mito/S_haplocheck.txt",
+        "Sample\tContamination Status\tContamination Level\nS\tNO\t0.00\n",
+    );
 }
 
 pub fn put_mito_databases(d: &Sample) {
@@ -934,12 +941,12 @@ pub fn put_somalier_ratios(d: &Sample, sites: &str, x: f64, y: f64) {
 }
 
 pub fn put_acmg_secondary_findings(d: &Sample) {
-    d.put(CLINVAR, format!("{VCF}chr13\t32340300\t1\tG\tA\t50\tPASS\tGENEINFO=BRCA2:675;CLNSIG=Pathogenic;CLNREVSTAT=reviewed_by_expert_panel\tGT\t0/1\n\
-        chr1\t10\t2\tC\tT\t50\tPASS\tGENEINFO=GENEA:11;CLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_single_submitter\tGT\t0/1\n"));
-    let header = VCF.replacen("#CHROM", "##INFO=<ID=CSQ,Number=.,Type=String,Description=\"Consequence annotations from Ensembl VEP. Format: Allele|Consequence|IMPACT|SYMBOL\">\n#CHROM", 1);
-    d.gzip(CLINICAL_VCF, &format!("{header}chr2\t178600000\t.\tC\tT\t50\tPASS\tCSQ=T|stop_gained|HIGH|TTN,T|intron_variant|MODIFIER|TTN-AS1\tGT:GQ:DP:AD\t0/1:50:30:15,15\n\
-        chr3\t100\t.\tA\tG\t50\tPASS\tCSQ=G|frameshift_variant|HIGH|GENEX\tGT\t1/1\n\
-        chr14\t23400000\t.\tG\tA\t50\tPASS\tCSQ=A|missense_variant|MODERATE|MYH7\tGT\t0/1\n"));
+    d.put(CLINVAR, format!("{VCF}chr13\t32340300\t1\tG\tA\t50\tPASS\tGENEINFO=BRCA2:675;CLNSIG=Pathogenic;CLNREVSTAT=reviewed_by_expert_panel\tGT:GQ:DP:AD\t0/1:50:30:15,15\n\
+        chr1\t10\t2\tC\tT\t50\tPASS\tGENEINFO=GENEA:11;CLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_single_submitter\tGT:GQ:DP\t0/1:60:35\n"));
+    let header = VCF.replacen("#CHROM", "##INFO=<ID=CSQ,Number=.,Type=String,Description=\"Consequence annotations from Ensembl VEP. Format: Allele|Consequence|IMPACT|SYMBOL|MAX_AF\">\n#CHROM", 1);
+    d.gzip(CLINICAL_VCF, &format!("{header}chr2\t178600000\t.\tC\tT\t50\tPASS\tCSQ=T|stop_gained|HIGH|TTN|0.0001,T|intron_variant|MODIFIER|TTN-AS1|0.0001\tGT:GQ:DP:AD\t0/1:50:30:15,15\n\
+        chr3\t100\t.\tA\tG\t50\tPASS\tCSQ=G|frameshift_variant|HIGH|GENEX|.\tGT\t1/1\n\
+        chr14\t23400000\t.\tG\tA\t50\tPASS\tCSQ=A|missense_variant|MODERATE|MYH7|.\tGT\t0/1\n"));
 }
 
 pub const BLOODTYPE: &str = "bloodtype/S_bloodtype.tsv";

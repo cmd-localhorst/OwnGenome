@@ -1,0 +1,1 @@
+- Integrate OwnGenome v1.0.0 into the fork while preserving the local live viewer behavior for results generated after a completed run.

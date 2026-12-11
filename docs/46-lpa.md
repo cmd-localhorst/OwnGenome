@@ -2,7 +2,7 @@
 
 ## What This Does
 
-Estimates how many kringle IV type 2 (KIV-2) repeats the LPA gene carries on both chromosomes together, from read depth, with a 95% interval for read sampling plus the error measured against assembled genomes. Beside the count it reads the KIV-2 4925G>A splice variant, which lowers the Lp(a) made from the chromosome that carries it. The report's Lp(a) section puts that count beside the two common LPA risk variants that [step 42](42-traits.md) reads, rs10455872 and rs3798220, and flags a genetically high Lp(a) when either points that way. Opt-in.
+Estimates how many kringle IV type 2 (KIV-2) repeats the LPA gene carries on both chromosomes together, from read depth, with a 95% interval for read sampling plus the error measured against assembled genomes. Beside the count it reads the KIV-2 4925G>A splice variant, which lowers the Lp(a) made from the chromosome that carries it. The report's Lp(a) section puts that count beside the two LPA markers that [step 42](42-traits.md) reads. The report gives the observed rs3798220 genotype and identifies findings associated with higher Lp(a) in studies. Opt-in.
 
 It is a research estimate, not a diagnostic test. The test that counts is a blood Lp(a) measurement.
 
@@ -13,7 +13,7 @@ Lp(a) is a lipoprotein particle whose level is mostly inherited, and a high leve
 Two parts of LPA predict the level:
 
 - **The KIV-2 repeat count.** The KIV-2 repeat is a 5.5 kb unit, repeated a variable number of times. Fewer repeats give a smaller apo(a) and, on average, a higher Lp(a). In a Danish population study the total over both chromosomes ranged from 6 to 99, and mean Lp(a) was 56 mg/dL in the quarter with the fewest repeats against 15 mg/dL in the quarter with the most; the count explained 21% to 27% of the variation in Lp(a) level (Kamstrup et al., JAMA 2009, PMID 19509380).
-- **Two common variants.** rs10455872 and rs3798220 were each associated with a higher Lp(a) level, a smaller apo(a) and coronary disease, with odds ratios of 1.70 and 1.92; one risk allele at either went with an odds ratio of 1.51, two or more with 2.57 (Clarke et al., NEJM 2009, PMID 20032323). The study was of people of European descent.
+- **Two LPA markers.** rs10455872 and rs3798220 were each associated with a higher Lp(a) level, a smaller apo(a) and coronary disease, with odds ratios of 1.70 and 1.92; one risk allele at either went with an odds ratio of 1.51, two or more with 2.57 (Clarke et al., NEJM 2009, PMID 20032323). The study was of people of European descent. In the Dallas Heart Study, rs3798220 C went with higher Lp(a) in White participants and lower Lp(a) in Hispanic participants, with no significant difference in Black participants. The report gives the rs3798220 genotype without assigning a direction for the individual. [Lee et al., Table 2, PMID 27831500.](https://pubmed.ncbi.nlm.nih.gov/27831500/)
 
 - **The KIV-2 4925G>A splice variant.** It sits at the donor splice site of the second KIV-2 exon and is usually in one or two of a person's KIV-2 repeats. In a European population 22% carried it, most of them with isoforms of 19 to 25 kringle IV repeats; carriers had a lower Lp(a) than non-carriers across the whole isoform range, and the variant explained 20.6% of the variation in Lp(a) among people with small isoforms (Coassin et al., Eur Heart J 2017, PMID 28444229).
 
@@ -42,7 +42,7 @@ Pinned in `versions.env`; [Image versions](versions.md) lists the current tags. 
 ./scripts/46-lpa.sh your_name
 ```
 
-With `run-all.sh`: `TOOLS=...,lpa`. It is opt-in and needs no data, so a run lists step 46 only when `TOOLS` names it, and it is skipped for a sample with no BAM. In the Nextflow pipeline: `lpa` in `--tools` (processes `LPA_REGIONS`, `LPA_DEPTH` and `LPA`, for each sample with a BAM, with the same commands). The two risk variants come from step 42 (`traits`, on by default).
+With `run-all.sh`: `TOOLS=...,lpa`. It is opt-in and needs no data, so a run lists step 46 only when `TOOLS` names it, and it is skipped for a sample with no BAM. In the Nextflow pipeline: `lpa` in `--tools` (processes `LPA_REGIONS`, `LPA_DEPTH` and `LPA`, for each sample with a BAM, with the same commands). The two markers come from step 42 (`traits`, on by default).
 
 ## How the count is made
 
@@ -231,7 +231,7 @@ What a short-read fraction cannot say: which chromosome or which repeat carries 
 | `lpa/${SAMPLE}_lpa_kiv2_depth_q1.tsv` | the same, reads of MAPQ 1 or more |
 | `lpa/${SAMPLE}_lpa_kiv2_4925_pileup.tsv` | `samtools mpileup` at the seven 4925G>A positions |
 
-Both reports have an Lp(a) section: the count with its interval and class, the two risk variants from step 42 with their risk allele counts (rs10455872 G, rs3798220 C), a flag when there is at least one risk allele or the count is low, and the advice to measure Lp(a) in blood. Without step 42's table the two variants are shown as not read. Right under the count, both reports and the live person page print the 4925G>A line: `present` or `uncertain` with the reads that carry it and the copies, `not seen` with the reads, `too little depth`, or `not assessed`; then the reader's message and the caveat that a null allele lowers the Lp(a) made from the copies it sits on and that the Lp(a) blood test is the measure. Without the 4925G>A table (a run from before this reader) or with a table that has no known status, the line says `not assessed` with the reason. The live card also lists the state as a fact. The Nextflow `HTML_REPORT` gets the table from the `LPA` process the same way.
+Both reports have an Lp(a) section: the count with its interval and class, the two markers from step 42, and the advice to measure Lp(a) in blood. An rs10455872 G copy or a low total KIV-2 count is shown as a research association. The rs3798220 genotype is shown with its study-population caveat. Without step 42's table the two variants are shown as not read. Right under the count, both reports and the live person page print the 4925G>A line: `present` or `uncertain` with the reads that carry it and the copies, `not seen` with the reads, `too little depth`, or `not assessed`; then the reader's message and the caveat that a null allele lowers the Lp(a) made from the copies it sits on and that the Lp(a) blood test is the measure. Without the 4925G>A table (a run from before this reader) or with a table that has no known status, the line says `not assessed` with the reason. The live card also lists the state as a fact. The Nextflow `HTML_REPORT` gets the table from the `LPA` process the same way.
 
 ## Runtime
 

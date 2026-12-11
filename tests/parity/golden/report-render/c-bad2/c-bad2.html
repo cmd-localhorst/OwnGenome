@@ -109,6 +109,13 @@
   .sec, .card { min-width: 0; }
   .tscroll { overflow-x: auto; max-width: 100%; }
   .tscroll:focus-visible { outline: 2px solid var(--accent); }
+  @media screen and (max-width: 900px) {
+    /* Keep words and numbers whole when sizing columns; a token longer
+       than about 24rem still wraps. A wider screen keeps the desktop
+       tables, which fit their card. */
+    .tscroll th, .tscroll td { max-width: 24rem; overflow-wrap: break-word; }
+  }
+  @media screen and (max-width: 700px) { .layout { padding: 12px; } .card { padding: 16px; } }
   .toc-fold > summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 8px 0; }
   @media (max-width: 900px) { .toc-fold .toc-title { display: none; } }
   @media (min-width: 901px) { .toc-fold { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; } }
@@ -319,6 +326,7 @@
     <div class="stat"><span class="label">chrM variants (PASS)</span><span class="value">0</span></div>
     <div class="stat"><span class="label">Heteroplasmic (AF 0.05 to 0.95, outside the D-loop poly-C tracts)</span><span class="value">0</span></div>
     <div class="stat"><span class="label">Length heteroplasmy in the D-loop poly-C tracts</span><span class="value">0</span></div>
+    <p class="note">Haplocheck has not checked these chrM calls (no mito/&lt;id&gt;_haplocheck.txt; run step 12 after step 20). The origin of disease-associated variants is unresolved.</p>
     <p class="note">ClinVar and gnomAD: not annotated (no annotation table (mito/&lt;id&gt;_chrM_annotated.tsv): step 20 ran before it annotated, or the Nextflow MITO_VARIANTS_ANNOTATE task failed (see the Nextflow log))</p>
     <div class="stat"><span class="label">Confirmed disease variants</span><span class="value"><span class="badge badge-gray">0</span></span></div>
     <p class="note">Large deletions: not looked for (no deletion table (mito/&lt;id&gt;_chrM_deletions.tsv): step 20 ran before it looked for large deletions, eKLIPse wrote no table (see the step&#x27;s log), or the Nextflow MITO_DELETIONS task failed (see the Nextflow log))</p>

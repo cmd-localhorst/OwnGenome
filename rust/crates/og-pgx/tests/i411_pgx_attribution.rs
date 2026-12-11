@@ -3,8 +3,31 @@ use pycompat::text::html_escape;
 use std::fs;
 use std::path::Path;
 
-const EXAMPLE: &str =
-    include_str!("../../../../tests/fixtures/pharmcat/pharmcat-docs-example.json");
+const EXAMPLE: &str = r#"{
+    "pharmcatVersion": "synthetic",
+    "genes": {
+        "CYP2D6": {
+            "sourceDiplotypes": [{
+                "label": "*1/*3",
+                "allele1": {"name": "*1"},
+                "allele2": {"name": "*3"},
+                "phenotypes": ["Intermediate Metabolizer"]
+            }]
+        }
+    },
+    "drugs": {
+        "CPIC Guideline Annotation": {
+            "atomoxetine": {
+                "guidelines": [{"annotations": [{
+                    "population": "adults",
+                    "classification": "Moderate",
+                    "drugRecommendation": "If &lt;200 ng/mL, review the result with your clinician.",
+                    "genotypes": [{"diplotypes": [{"gene": "CYP2D6", "label": "*1/*3"}]}]
+                }]}]
+            }
+        }
+    }
+}"#;
 const CREDIT: &str = "Recommendation text from CPIC (https://cpicpgx.org/, CC0 1.0) via PharmCAT. \
     PharmCAT also carries PharmGKB (ClinPGx) content under CC BY-SA 4.0";
 const CREDIT_LICENSE: &str = "https://creativecommons.org/licenses/by-sa/4.0/";
@@ -72,7 +95,7 @@ fn cpic_drugs_without_recommendation_text_have_no_credit() {
     let text = cpic_report("null-recommendations", &json);
     assert!(
         text.lines()
-            .any(|line| line == "      - atomoxetine [CPIC, Moderate]")
+            .any(|line| line == "      - atomoxetine [CPIC, Moderate] (adults)")
     );
     assert!(!text.contains("PharmGKB"));
 }

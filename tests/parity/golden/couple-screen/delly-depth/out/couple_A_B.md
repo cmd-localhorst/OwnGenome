@@ -4,24 +4,24 @@ A (female) and B (male), partners in the pedigree. The screen covers 3292 genes 
 
 This is a screen, not a diagnosis, and not medical advice. Before acting on a result, or on its absence, see a genetic counsellor: a clinical carrier test confirms a finding, and the counsellor can say what a negative screen leaves out for your ancestry.
 
-## Shared risk: both partners carry a change in the same gene
+## Shared findings in non-X-linked genes
 
-No gene of the list where both partners carry a change.
+No listed non-X-linked gene has findings in both partners.
 
 ## X-linked findings
 
-- **OTC** (Ornithine transcarbamylase deficiency; ACMG): B: daughters carriers
-  - B: deletion chrX:38373616-38378615 (5.0 kb) hemizygous, 1 exon of the gene (Delly)
-  - B has a change in OTC on his X chromosome (X-linked: Ornithine transcarbamylase deficiency). Every daughter inherits it and is a carrier; a son gets his Y chromosome, not this X.
+- **OTC** (Condition-specific review; ACMG): condition-specific review
+  - B: deletion chrX:38373616-38378615 (5.0 kb) hemizygous, 1 exon of the gene (Delly candidate)
+  - Review the OTC findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
-## Genes where only one partner carries a change
+## Genes with findings in one partner
 
-- **CFTR** (Cystic fibrosis; ACMG,ACOG): none shared
-  - A: deletion chr7:117501246-117501845 (600 bp) het, 1 exon of the gene (Delly)
-  - Only A carries a change in CFTR (Cystic fibrosis, autosomal recessive). A child can be a carrier like A, not affected, unless B carries a change this screen does not see.
-- **PAH** (Phenylketonuria; ACMG): none shared
-  - A: deletion chr12:77897650-127897649 (50000.0 kb) het, 1 exon of the gene (Delly)
-  - Only A carries a change in PAH (Phenylketonuria, autosomal recessive). A child can be a carrier like A, not affected, unless B carries a change this screen does not see.
+- **CFTR** (Condition-specific review; ACMG,ACOG): condition-specific review
+  - A: deletion chr7:117501246-117501845 (600 bp) het, 1 exon of the gene (Delly candidate)
+  - Review the CFTR findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
+- **PAH** (Condition-specific review; ACMG): condition-specific review
+  - A: deletion chr12:77897650-127897649 (50000.0 kb) het, 1 exon of the gene (Delly candidate)
+  - Review the PAH findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
 ## What was assessed
 
@@ -52,4 +52,4 @@ Deletions shorter than 50 bp are left to the small-variant caller. Common deleti
 - With AnnotSV's benign set, a deletion that matches a common one there (1% or more, 50% reciprocal overlap) is not counted: a rare pathogenic deletion at the same place as a common one is missed.
 - Low-level mosaicism, and whether two changes of one person in one gene sit on the same copy.
 
-A screen that finds no shared gene lowers the chance of a child with one of these conditions; it does not remove it.
+A result without shared findings leaves residual risk for the screened conditions.

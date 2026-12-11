@@ -495,6 +495,39 @@ fn lpa_summary(message: &str) -> Summary {
     ))
 }
 
+#[test]
+fn a_saved_c_only_lpa_marker_appears_without_a_high_result() {
+    let s = summary(&section(
+        "lpa",
+        "Lp(a): LPA KIV-2 repeat count and markers",
+        "46",
+        r#"{"status":"not assessed","class":".","flag":"high",
+            "flag_text":"Genetic signs of a high Lp(a).","risk_alleles":2,
+            "variants":[{"rsid":"rs3798220","genotype":"C/C","status":"called","risk_alleles":2}]}"#,
+    ));
+    let (txt, page) = reports(&s);
+    for rendered in [&txt, frame(&page, "lpa")] {
+        assert!(rendered.contains("rs3798220: C/C"), "{rendered}");
+        assert!(
+            rendered.contains("differs across study populations"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("A blood test measures your Lp(a) level."),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("risk allele"), "{rendered}");
+        assert!(
+            !rendered.contains("associated with higher Lp(a)"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("Genetic signs of a high Lp(a)"),
+            "{rendered}"
+        );
+    }
+}
+
 const SAMPLING: &str = "about 29 KIV-2 repeats in total over both copies (95% interval for read \
     sampling, 23.8 to 35.8; aligner or library bias not included): within or overlapping the range \
     most people have";
@@ -529,4 +562,225 @@ fn the_kiv2_headline_says_the_interval_is_read_sampling() {
         txt.contains("KIV-2 repeats (both chromosomes): 29.4 (95% interval 23.8 to 35.8), typical"),
         "{txt}"
     );
+}
+
+/// A step 09 summary with the given saved repeat rows.
+fn repeat_loci(rows: &[&str]) -> Summary {
+    summary(&section(
+        "expansions",
+        "Repeat expansions (ExpansionHunter)",
+        "09",
+        &format!(
+            r#"{{"records": {}, "loci": [{}], "stranger": true}}"#,
+            rows.len(),
+            rows.join(", ")
+        ),
+    ))
+}
+
+#[test]
+fn repeat_status_shows_a_no_call_without_a_stranger_grade() {
+    let (txt, page) = reports(&repeat_loci(&[
+        r#"{"locus": "HTT", "sizing": "no_call", "repeat_count": ".", "status": ""}"#,
+        r#"{"locus": "MUC1", "sizing": "no_call", "repeat_count": ".", "not_graded": "reference >300 bp"}"#,
+        r#"{"locus": "ATXN2", "sizing": "no_call", "repeat_count": ".", "status": "normal"}"#,
+    ]));
+    let card = frame(&page, "expansions");
+    for locus in ["HTT", "MUC1", "ATXN2"] {
+        assert!(
+            txt.lines().any(|line| line
+                .split_whitespace()
+                .take(4)
+                .eq([locus, ".", "no", "call"])),
+            "{locus}: {txt}"
+        );
+        assert!(
+            card.contains(&format!("<td>{locus}</td><td>.</td><td>no call</td>")),
+            "{locus}: {card}"
+        );
+    }
+}
+
+#[test]
+fn repeat_status_reserves_combined_normal_size_for_atxn8os() {
+    let (txt, page) = reports(&repeat_loci(&[
+        r#"{"locus": "ATXN8OS", "sizing": "sized", "repeat_count": "19", "clinical_status": "normal"}"#,
+        r#"{"locus": "ATXN2", "sizing": "sized", "repeat_count": "22", "clinical_status": "normal", "status": "normal"}"#,
+    ]));
+    let card = frame(&page, "expansions");
+    for (locus, count, status) in [
+        ("ATXN8OS", "19", "within the usual combined size range"),
+        (
+            "ATXN2",
+            "22",
+            "within the usual size range (Stranger: normal)",
+        ),
+    ] {
+        assert!(
+            txt.lines().any(|line| {
+                line.trim_start().starts_with(locus) && line.trim_end().ends_with(status)
+            }),
+            "{locus}: {txt}"
+        );
+        assert!(
+            card.contains(&format!(
+                "<td>{locus}</td><td>{count}</td><td>{status}</td>"
+            )),
+            "{locus}: {card}"
+        );
+    }
+}
+
+fn check_sca8_without_stranger_grades(stranger_outdated: bool, warning: &str, badge: &str) {
+    let (txt, page) = reports(&summary(&section(
+        "expansions",
+        "Repeat expansions (ExpansionHunter)",
+        "09",
+        &format!(
+            r#"{{"records": 2, "stranger": false, "stranger_outdated": {stranger_outdated},
+                "loci": [{{"locus": "ATXN8OS_CTA", "repeat_count": "10/10", "sizing": "sized"}},
+                         {{"locus": "ATXN8OS", "repeat_count": "15/20", "sizing": "sized",
+                           "clinical_status": "normal", "status": ""}}]}}"#
+        ),
+    )));
+    assert!(txt.contains(warning), "{txt}");
+    assert!(txt.contains("repeat count, interpretation, notes"), "{txt}");
+    let usual = "within the usual combined size range";
+    assert!(
+        txt.lines()
+            .any(|l| l.trim_start().starts_with("ATXN8OS ") && l.ends_with(usual)),
+        "{txt}"
+    );
+    let card = frame(&page, "expansions");
+    assert!(
+        card.contains("<span class=\"label\">Stranger grades</span>"),
+        "{card}"
+    );
+    assert!(card.contains(&format!(">{}</span>", e(badge))), "{card}");
+    assert!(card.contains("<th>Interpretation</th>"), "{card}");
+    assert!(
+        card.contains(&format!("<td>ATXN8OS</td><td>15/20</td><td>{usual}</td>")),
+        "{card}"
+    );
+}
+
+#[test]
+fn repeat_sca8_interpretation_is_visible_when_stranger_did_not_run() {
+    check_sca8_without_stranger_grades(
+        false,
+        "Stranger (step 9b) did not run. No Stranger grades are available.",
+        "not run",
+    );
+}
+
+#[test]
+fn repeat_sca8_interpretation_is_visible_when_stranger_is_stale() {
+    check_sca8_without_stranger_grades(
+        true,
+        "Stranger's result is older than ExpansionHunter's. Stranger grades are omitted. Rerun step 9b.",
+        "older than ExpansionHunter's result: rerun step 9b",
+    );
+}
+
+// --- STRchive associations without a clinical grade -----------------------------------
+
+/// An expansions section whose one locus, `locus`, Stranger flags as a
+/// premutation, with `extra` keys added to the section data.
+fn graded_by_stranger(locus: &str, extra: &str) -> Summary {
+    saved_stranger_row(locus, extra, "")
+}
+
+fn saved_stranger_row(locus: &str, extra: &str, row_extra: &str) -> Summary {
+    let row = format!(
+        r#"{{"locus": "{locus}", "repeat_count": "30", "status": "pre_mutation", "normal_max": "24",
+            "pathologic_min": "270", "support": "SPANNING", "adsp": "8", "ci": "30-30",
+            "sizing": "sized", "allele_sizing": "sized", "zone": "", "zone_label": "",
+            "zone_citation": ""{row_extra}}}"#
+    );
+    summary(&section(
+        "expansions",
+        "Repeat expansions (ExpansionHunter)",
+        "09",
+        &format!(
+            r#"{{"records": 1, "key_loci": [], "loci": [{row}], "stranger": true,
+                "stranger_outdated": false, "unsized": [], "intermediate": [], "readings": [],
+                "flagged": [{row}], "no_status": 0{extra}}}"#
+        ),
+    ))
+}
+
+const WITHHELD: &str = "not clinically graded (Stranger: pre_mutation)";
+
+#[test]
+fn a_saved_summary_withholds_the_grade_in_every_row() {
+    // An older collector left the grade in place: the flagged list and the
+    // table both withhold it.
+    // Only a boolean true marks a current summary: false or a string reads
+    // as an older one.
+    for marker in [
+        "",
+        r#", "withheld_by_source": false"#,
+        r#", "withheld_by_source": "false""#,
+    ] {
+        let (txt, page) = reports(&graded_by_stranger("DIP2B", marker));
+        assert_eq!(txt.matches(WITHHELD).count(), 2, "{marker} {txt}");
+        assert!(
+            frame(&page, "expansions").contains(&format!("<td>{WITHHELD}</td>")),
+            "{marker} {page}"
+        );
+    }
+}
+
+#[test]
+fn a_current_summary_keeps_another_catalogs_grade() {
+    // The current collector withholds by STRchive source ID, so a grade it
+    // kept comes from another catalog and reads as Stranger gave it.
+    let (txt, page) = reports(&graded_by_stranger(
+        "DIP2B",
+        r#", "withheld_by_source": true"#,
+    ));
+    assert!(!txt.contains("not clinically graded"), "{txt}");
+    assert!(txt.contains("    DIP2B    30  pre_mutation\n"), "{txt}");
+    assert!(!page.contains("not clinically graded"), "{page}");
+    assert!(
+        frame(&page, "expansions").contains("<td>pre_mutation</td>"),
+        "{page}"
+    );
+    // Control: a locus outside the four reads the same either way.
+    let (old, _) = reports(&graded_by_stranger("ATXN2", ""));
+    assert!(!old.contains("not clinically graded"), "{old}");
+}
+
+#[test]
+fn legacy_withholding_takes_precedence_over_a_saved_clinical_grade() {
+    let grade =
+        r#", "clinical_status": "action", "clinical_note": "Confirm the saved clinical grade""#;
+    let (txt, page) = reports(&saved_stranger_row("DIP2B", "", grade));
+    let card = frame(&page, "expansions");
+    for output in [&txt, card] {
+        assert!(output.contains(WITHHELD), "{output}");
+        assert!(
+            !output.contains("expanded repeat for clinical confirmation"),
+            "{output}"
+        );
+        assert!(
+            !output.contains("Confirm the saved clinical grade"),
+            "{output}"
+        );
+    }
+    let (txt, page) = reports(&saved_stranger_row(
+        "DIP2B",
+        r#", "withheld_by_source": true"#,
+        grade,
+    ));
+    for output in [&txt, frame(&page, "expansions")] {
+        assert!(
+            output.contains("expanded repeat for clinical confirmation"),
+            "{output}"
+        );
+        assert!(
+            output.contains("Confirm the saved clinical grade"),
+            "{output}"
+        );
+    }
 }

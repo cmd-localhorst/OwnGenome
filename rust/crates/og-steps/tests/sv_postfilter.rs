@@ -614,7 +614,7 @@ const ROWS7: [R7; 19] = [
 const GENES7: &str = "10\t46634910\t46635466\t+\tRHEB\tNM_990001\t46634910\t46635466\t46634910,\t46635466,\n\
 7\t151466000\t151520000\t-\tRHEB\tNM_005614\t151466100\t151519900\t151466000,151519000,\t151467000,151520000,\n";
 
-const SEX_ROWS: [R7; 10] = [
+const SEX_ROWS: [R7; 12] = [
     (
         "XDEL1", "X", 50000000, 50050000, "DEL", 4, "delly", "G20", "GT:RDCN", "1/1:1",
     ),
@@ -636,13 +636,12 @@ const SEX_ROWS: [R7; 10] = [
     (
         "YDUP2", "Y", 21000000, 21050000, "DUP", 4, "delly", "G26", "GT:RDCN", "0/1:2",
     ),
-    // PAR1 ends at chrX:2,781,479 (assets/par_grch38.bed): the last base in
-    // it, then the first base past it.
+    // Delly offsets for the last base in PAR1 and the first base past it.
     (
         "PAREDGE_IN",
         "X",
-        2781479,
-        2831479,
+        2781478,
+        2831478,
         "DUP",
         4,
         "delly",
@@ -653,8 +652,8 @@ const SEX_ROWS: [R7; 10] = [
     (
         "PAREDGE_OUT",
         "X",
-        2781480,
-        2831480,
+        2781479,
+        2831479,
         "DUP",
         4,
         "delly",
@@ -673,6 +672,12 @@ const SEX_ROWS: [R7; 10] = [
         "G29",
         "GT:RDCN",
         "0/1:1000000",
+    ),
+    (
+        "PAR2_DEL", "X", 155700200, 155702200, "DEL", 4, "delly", "G30", "GT:RDCN", "0/1:1",
+    ),
+    (
+        "PAR2_DUP", "chrX", 155700200, 155702200, "DUP", 4, "delly", "G31", "GT:RDCN", "0/1:2",
     ),
 ];
 
@@ -880,13 +885,21 @@ fn delly_depth_by_sex_and_par() {
         "PAREDGE_IN",
         "PAREDGE_OUT",
         "BIGDUP",
+        "PAR2_DEL",
+        "PAR2_DUP",
     ];
     for (sex, want) in [
-        (Sex::Male, [no, yes, no, yes, yes, no, yes, no, yes, yes]),
-        (Sex::Female, [yes, no, no, yes, yes, yes, no, no, no, yes]),
+        (
+            Sex::Male,
+            [no, yes, no, yes, yes, no, yes, no, yes, yes, yes, no],
+        ),
+        (
+            Sex::Female,
+            [yes, no, no, yes, yes, no, no, no, no, yes, yes, no],
+        ),
         (
             Sex::Unknown,
-            [yes, yes, no, yes, yes, yes, yes, no, yes, yes],
+            [yes, yes, no, yes, yes, yes, yes, no, yes, yes, yes, no],
         ),
     ] {
         let o = Opts {
@@ -903,7 +916,7 @@ fn delly_depth_by_sex_and_par() {
         assert_eq!(
             got, want,
             "sex {sex:?}: chrX and chrY RDCN against 1 copy (male), 2 (female), either (not given); \
-             inside the PAR, up to its last base, 2 copies; RDCN 1000000 is a gain ({ids:?})"
+             either breakpoint in PAR, up to its last base, gives 2 copies; RDCN 1000000 is a gain ({ids:?})"
         );
     }
 }
@@ -955,4 +968,131 @@ fn the_rule_table() {
         table.iter().filter(|r| r[3] == "tandem_repeat").count() >= 2000,
         "the rule table: at least 2,000 coding tandem repeats"
     );
+}
+
+#[test]
+fn cnvpytor_depth_support_does_not_supply_a_genotype() {
+    let scratch = Scratch::new("cnvpytor-unresolved-gt");
+    let input = scratch.put(
+        "calls.tsv",
+        concat!(
+            "ID\tSV_chrom\tSV_start\tSV_end\tSV_length\tSV_type\tACMG_class\tGene_name\tFILTER\tINFO\tFORMAT\tX\n",
+            "unresolved\t20\t31000001\t31200000\t-199999\tDEL\t5\tBRCA1\tPASS\tSVCALLER=cnvpytor\tGT\t./.\n",
+            "failed_ft\t20\t31000001\t31200000\t-199999\tDEL\t5\tBRCA1\tPASS\tSVCALLER=cnvpytor\tGT:FT\t./.:LowQual\n",
+            "reference\t20\t31000001\t31200000\t-199999\tDEL\t5\tBRCA1\tPASS\tSVCALLER=cnvpytor\tGT\t0/0\n",
+            "manta\t20\t31000001\t31200000\t-199999\tDEL\t5\tBRCA1\tPASS\tSVCALLER=manta\tGT\t./.\n",
+        ),
+    );
+    let options = opts(&input, &scratch.path("checked.tsv"));
+    let (rows, summary) = run(&options, "ID");
+    assert_eq!(rows.len(), 4, "{summary}");
+    assert_eq!(rows["unresolved"]["ACMG_class"], "5");
+    assert_eq!(rows["unresolved"]["Depth_support"], "yes");
+    assert_eq!(rows["unresolved"]["X"], "./.");
+    assert!(!rows["unresolved"]["Rule"].contains("source_call_not_supported"));
+    for id in ["failed_ft", "reference", "manta"] {
+        assert_eq!(rows[id]["ACMG_class"], "3");
+        assert!(rows[id]["Rule"].contains("source_call_not_supported"));
+    }
+}
+
+#[test]
+fn remapped_alias_is_not_a_disrupted_gene() {
+    let scratch = Scratch::new("remapped-disruption");
+    let input = scratch.put(
+        "calls.tsv",
+        concat!(
+            "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tGene_name\tFILTER\tFORMAT\tX\n",
+            "mixed\t10\t46634800\t46635600\tDEL\t5\tRHEB;SYNTH\tPASS\tGT:DHFFC\t0/1:0.3\n",
+        ),
+    );
+    let options = Opts {
+        genes: Some(scratch.put("genes.bed", &format!(
+            "{GENES7}10\t46635100\t46635500\t+\tSYNTH\tNM_990002\t46635100\t46635500\t46635100,\t46635500,\n"
+        ))),
+        rules: Some(asset("sv_rule_regions.tsv")),
+        ..opts(&input, &scratch.path("checked.tsv"))
+    };
+    let (rows, _) = run(&options, "ID");
+    let row = &rows["mixed"];
+    assert!(row["Gene_name"].split(';').any(|gene| gene == "RHEBP1"));
+    assert_eq!(row["Disrupted_genes"], "SYNTH");
+    assert_eq!(row["ACMG_class"], "5");
+}
+
+#[test]
+fn checked_rows_preserve_source_filter_and_gene_disruption() {
+    let scratch = Scratch::new("secondary-findings");
+    let input = scratch.put(
+        "calls.tsv",
+        concat!(
+            "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tGene_name\tFILTER\tFORMAT\tX\tOG_Projected_deletion\n",
+            "exonic\t17\t145\t155\tDEL\t5\tBRCA1\tPASS\tGT\t0/1\tno\n",
+            "intronic\t17\t185\t195\tDEL\t5\tBRCA1\tPASS\tGT\t0/1\tno\n",
+            "failed\t17\t145\t155\tDEL\t5\tBRCA1\tLowQual\tGT\t0/1\tno\n",
+            "intact\t17\t90\t320\tDUP\t5\tBRCA1\tPASS\tGT\t0/1\tno\n",
+            "breakpoint\t17\t250\t320\tDUP\t5\tBRCA1\tPASS\tGT\t0/1\tno\n",
+            "projected\t17\t180\t230\tDEL\t5\tBRCA1\tPASS\tGT\t0/1\tyes\n",
+            "anchor\t17\t180\t230\tDEL\t5\tBRCA1\tPASS\tGT\t0/1\tno\n"
+        ),
+    );
+    let mut options = opts(&input, &scratch.path("checked.tsv"));
+    options.genes = Some(scratch.put(
+        "genes.bed",
+        "17\t100\t300\t+\tBRCA1\tNM_000000\t140\t280\t100,230,\t180,300,\n",
+    ));
+    let (rows, summary) = run(&options, "ID");
+    assert_eq!(rows.len(), 7, "{summary}");
+    assert_eq!(rows["exonic"]["Source_filter"], "PASS");
+    assert_eq!(rows["failed"]["Source_filter"], "LowQual");
+    assert_eq!(rows["failed"]["ACMG_class"], "3");
+    assert!(rows["failed"]["Rule"].contains("source_call_not_supported"));
+    assert_eq!(rows["exonic"]["ACMG_class"], "5");
+    assert_eq!(rows["exonic"]["Disrupted_genes"], "BRCA1");
+    assert_eq!(rows["intronic"]["Disrupted_genes"], "");
+    assert_eq!(rows["intact"]["Disrupted_genes"], "");
+    assert_eq!(rows["breakpoint"]["Disrupted_genes"], "BRCA1");
+    assert_eq!(rows["projected"]["Disrupted_genes"], "BRCA1");
+    assert_eq!(rows["anchor"]["Disrupted_genes"], "");
+}
+
+#[test]
+fn exact_common_deletion_matches_use_the_affected_bases() {
+    let w = Scratch::new("exact-deletions");
+    let input = w.put(
+        "calls.tsv",
+        concat!(
+            "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tGene_name\tFILTER\tFORMAT\tX\tOG_Projected_deletion\n",
+            "prefix_projected\t17\t101\t152\tDEL\t5\tBRCA1\tPASS\tGT\t0/1\tyes\n",
+            "suffix_projected\t17\t201\t252\tDEL\t5\tBRCA1\tPASS\tGT\t0/1\tyes\n",
+            "symbolic\t17\t300\t352\tDEL\t5\tBRCA1\tPASS\tGT\t0/1\tno\n",
+            "nearby\t17\t400\t452\tDEL\t5\tBRCA1\tPASS\tGT\t0/1\tno\n",
+        ),
+    );
+    w.put(
+        "benign_Loss_SV_GRCh38.sorted.bed",
+        concat!(
+            "17\t99\t152\tgnomAD-SV_v4.1_DEL_test\t17:99-152\t0.05\n",
+            "17\t199\t252\tgnomAD-SV_v4.1_DEL_test\t17:199-252\t0.05\n",
+            "17\t300\t352\tgenomic_bed\t17:300-352\t0.05\n",
+            "17\t399\t452\tgenomic_bed\t17:399-452\t0.05\n",
+        ),
+    );
+    let out = w.path("checked.tsv");
+    assert_eq!(
+        postfilter::cli(&[
+            "--class45".into(),
+            input,
+            "--out".into(),
+            out.clone(),
+            "--benign-dir".into(),
+            w.path("."),
+        ]),
+        0
+    );
+    let (_, rows) = table(&out);
+    for row in rows {
+        let wanted = if row["ID"] == "nearby" { "no" } else { "yes" };
+        assert_eq!(row["Clinical_common_exact"], wanted, "{}", row["ID"]);
+    }
 }

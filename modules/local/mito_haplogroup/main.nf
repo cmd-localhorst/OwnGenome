@@ -3,8 +3,8 @@
     Mitochondrial Haplogroup — Determine maternal lineage from mtDNA variants
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     The chrM calls haplogrep3 reads are MITO_VARIANTS' Mutect2 calls when
-    mito_variants ran for the sample (their PASS records, one allele per
-    record), else the chrM records of the sample's
+    mito_variants ran for the sample (passing alleles, one per record),
+    else the chrM records of the sample's
     VCF; MITO_EXTRACT_CHRM writes either, and <id>_chrM.fasta, the
     sample's mtDNA sequence (the file YFull's mtDNA analysis reads; nothing
     is uploaded). MITO_HAPLOGROUP classifies them with haplogrep3;
@@ -29,6 +29,7 @@ process MITO_EXTRACT_CHRM {
     tuple val(meta), path(vcf), path(vcf_index), val(source)
     path(reference)
     path(reference_fai)
+    path(allele_filter)
 
     output:
     tuple val(meta), path("*_chrM.vcf.gz"), path("*_chrM.vcf.gz.tbi"), emit: chrm_vcf
@@ -40,13 +41,14 @@ process MITO_EXTRACT_CHRM {
 
     script:
     def extract = source == 'mutect2'
-        ? "bcftools view -f PASS ${vcf} | bcftools norm -m-any -Oz -o ${meta.id}_chrM.vcf.gz"
+        ? "gzip -dc ${vcf} | awk -f ${allele_filter} | bcftools norm -m-any -Ou | bcftools view -i 'INFO/OG_MITO_PASS=1' -Ou | bcftools annotate -x INFO/OG_MITO_PASS -Oz -o ${meta.id}_chrM.vcf.gz"
         : "bcftools view -r chrM ${vcf} -Oz -o ${meta.id}_chrM.vcf.gz"
     // The FASTA, as in scripts/12-mito-haplogroup.sh: the reference chrM with
     // the majority alleles (Mutect2 AF >= 0.5, or a haploid or homozygous ALT call of the VCF); -H A
     // writes the ALT of a kept call, never an IUPAC code.
     def keep = source == 'mutect2' ? 'FMT/AF>=0.5' : 'GT="A" || GT="AA"'
     """
+    set -o pipefail
     ${extract}
     bcftools index -t ${meta.id}_chrM.vcf.gz
 
@@ -150,6 +152,9 @@ process HAPLOCHECK {
     """
     JAVA_TOOL_OPTIONS="${xmx}" haplocheck --out ${meta.id}_haplocheck.txt ${chrm_vcf}
     [ -s ${meta.id}_haplocheck.txt ] || { echo "ERROR: haplocheck wrote no report" >&2; exit 1; }
+    awk -F'\\t' 'NR == 1 { for (i = 1; i <= NF; i++) { h = \$i; gsub(/"/, "", h); c[h] = i }; next }
+        NR == 2 { s = \$c["Contamination Status"]; gsub(/"/, "", s)
+                  if (s == "YES") print "Haplocheck found evidence of mixed mitochondrial lineages. The origin of disease-associated variants is unresolved." }' ${meta.id}_haplocheck.txt
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

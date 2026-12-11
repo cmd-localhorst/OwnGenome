@@ -151,7 +151,7 @@ pub struct Summary {
     blank: Value,
 }
 
-/// Older saved summaries used a different label for unread MEI sites.
+/// Use current observation and depth labels for older saved MEI results.
 fn normalize_mei_sites(mut data: &mut Value) {
     for key in ["sections", "mei", "data", "sites"] {
         let Value::Object(fields) = data else {
@@ -188,6 +188,10 @@ impl Summary {
     /// summary.json as read, for what reads it whole (the search index).
     pub fn root(&self) -> &Value {
         &self.root
+    }
+
+    pub(crate) fn root_mut(&mut self) -> &mut Value {
+        &mut self.root
     }
 
     /// `s[key]`.

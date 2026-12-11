@@ -116,7 +116,14 @@ docker_log_has '^run image=[^ ]*gatk.* Mutect2 ' "step 29 reused a result withou
 
 # --- step 20 ---------------------------------------------------------------------------
 : > "$FAKE_DOCKER_LOG"
+mito="${GENOME_DIR}/sample1/mito"
+mkdir -p "$mito"
+printf 'old contamination status\n' > "$mito/sample1_haplocheck.txt"
+printf 'old contamination report\n' > "$mito/sample1_haplocheck.html"
 run_expect 0 mito-no-depth "${SCRIPTS}/20-mtoolbox.sh" sample1
+[ ! -e "$mito/sample1_haplocheck.txt" ] && [ ! -e "$mito/sample1_haplocheck.html" ] \
+  || fail "step 20 kept Haplocheck evidence from the preceding callset"
+output_has mito-no-depth 'Run step 12.*Haplocheck'
 docker_log_has '^run image=[^ ]*gatk.* NuMTFilterTool .*--autosomal-coverage 0 ' "step 20 did not run NuMTFilterTool"
 output_has mito-no-depth 'WARNING: no mosdepth output'
 docker_log_has "^run image=${OG_IMAGE//./\\.} :: .* /pgp-bin/og mito annotate .*--numt-default --out " \

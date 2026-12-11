@@ -97,19 +97,21 @@ CLINT='GENE\tIMPACT\tFREQ_TIER\tCALL_CHECK\nMUTYH\tHIGH\trare\tok\nMSH2\tHIGH\tr
 # --- slivar (step 31) -------------------------------------------------------------------
 SLIV='CHROM\tPOS\tGENE\tFREQ_TIER\nchr1\t1\tA\trare\nchr1\t2\tA\tunknown\n'
 CHETS='GENE\tCHROM\nA\tchr1\nA\tchr1\nB\tchr2\n\tchr3\n'
-PAIRS='GENE\tCHROM\tPOS_1\tREF_1\tALT_1\tPOS_2\tREF_2\tALT_2\tPHASE\tTRANS_READS\tCIS_READS\n'
-for i in $(seq 1 23); do PAIRS+="G${i}\tchr1\t${i}0\tA\tG\t${i}5\tC\tT\ttrans\t${i}\t1\n"; done
-PAIRS+='H\tchr2\t1\tA\tG\t2\tC\tT\tcis\t0\t4\nK\tchr2\t3\tA\tG\nL\tchr2\t4\tA\tG\t5\tC\tT\tunknown\tx\t\n'
+PAIRS='GENE\tCHROM\tPOS_1\tREF_1\tALT_1\tPOS_2\tREF_2\tALT_2\tPHASE\tTRANS_READS\tCIS_READS\tPGP_READ_PHASE_V2\n'
+for i in $(seq 1 23); do PAIRS+="G${i}\tchr1\t${i}0\tA\tG\t${i}5\tC\tT\ttrans\t${i}\t1\tS\n"; done
+PAIRS+='H\tchr2\t1\tA\tG\t2\tC\tT\tcis\t0\t4\tS\nK\tchr2\t3\tA\tG\t\t\t\t\t\t\tS\nL\tchr2\t4\tA\tG\t5\tC\tT\tunknown\tx\t\tS\n'
 
 # --- the deletions of the two-hit rule --------------------------------------------------
-ANN='SV_chrom\tSV_start\tSV_end\tSV_length\tSV_type\tGene_name\tACMG_class\tCaller\tExon_edge\tExon_edge_detail\tPopulation_AF\tPopulation_source\tCommon\tAnnotSV_class\tFORMAT\tS\tAnnotation_mode\n'
-ANN+='1\t45338000\t45340000\t-2000\tDEL\tMUTYH\t5\tManta\tyes\t\t\t\tno\t5\tGT:PS\t1|0:45331000\tfull\n'
-ANN+='chr2\t47386000\t47388000\t-2000\tDEL\tEPCAM\t4\tDelly\tno\t\t\t\tno\t4\tGT\t0/1\tfull\n'
-ANN+='17\t43000000\t43100000\t100000\tDUP\tBRCA1;NBR2\t4\tCNVpytor\tno\t\t0.001\tgnomAD\tno\t4\tGT\t0/1\tfull\n'
-ANN+='13\t20180000\t20200000\t-20000\tDEL\tGJB2;NOTAGENE\t5\tManta\tno\t\t\t\tno\t5\tGT\t0/0\tfull\n'
-ANN+='13\t20180000\t20200000\t-20000\tDEL\tGJB2;XYZ1\t4\tManta\tno\t\t\t\tno\t4\tGT\t0/1\tfull\n'
-ANN+='3\t15600000\t15700000\t-100000\tDEL\tBTD\t3\tManta\tno\t\t\t\tno\t5\tGT\t0/1\tfull\n'
-ANN+='3\t15600000\t15700000\t-100000\tDEL\tBTD\t5\tManta\tno\t\t0.2\tgnomAD\tyes\t5\tGT\t0/1\tfull\n'
+# The synthetic table records disruption for the EPCAM deletion. The
+# BRCA1/NBR2 row supplies only gene overlaps to test the evidence requirement.
+ANN='SV_chrom\tSV_start\tSV_end\tSV_length\tSV_type\tGene_name\tACMG_class\tCaller\tExon_edge\tExon_edge_detail\tPopulation_AF\tPopulation_source\tCommon\tAnnotSV_class\tSource_filter\tDisrupted_genes\tFORMAT\tS\tAnnotation_mode\n'
+ANN+='1\t45338000\t45340000\t-2000\tDEL\tMUTYH\t5\tManta\tyes\t\t\t\tno\t5\tPASS\tMUTYH\tGT:PS\t1|0:45331000\tfull\n'
+ANN+='chr2\t47386000\t47388000\t-2000\tDEL\tEPCAM\t4\tDelly\tno\t\t\t\tno\t4\tPASS\tEPCAM\tGT\t0/1\tfull\n'
+ANN+='17\t43000000\t43100000\t100000\tDUP\tBRCA1;NBR2\t4\tCNVpytor\tno\t\t0.001\tgnomAD\tno\t4\tPASS\t\tGT\t0/1\tfull\n'
+ANN+='13\t20180000\t20200000\t-20000\tDEL\tGJB2;NOTAGENE\t5\tManta\tno\t\t\t\tno\t5\tPASS\tGJB2\tGT\t0/0\tfull\n'
+ANN+='13\t20180000\t20200000\t-20000\tDEL\tGJB2;XYZ1\t4\tManta\tno\t\t\t\tno\t4\tPASS\tGJB2\tGT\t0/1\tfull\n'
+ANN+='3\t15600000\t15700000\t-100000\tDEL\tBTD\t3\tManta\tno\t\t\t\tno\t5\tPASS\tBTD\tGT\t0/1\tfull\n'
+ANN+='3\t15600000\t15700000\t-100000\tDEL\tBTD\t5\tManta\tno\t\t0.2\tgnomAD\tyes\t5\tPASS\tBTD\tGT\t0/1\tfull\n'
 CONSV='##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tmanta\tdelly\tcnvpytor\n'
 CONSV+='chr1\t45338010\t.\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=45340020;SUPP=2;SUPP_VEC=110\n'
 CONSV+='chr1\t45338500\t.\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=45340900;SUPP=3;SUPP_VEC=111\n'
@@ -192,7 +194,7 @@ put cb-nf/annotsv/S_sv_class4_5_checked.tsv ''
 put cb-nf/paralogs/S_cn_intervals.tsv "$IV"
 put cb-nf/logs/run_status.tsv "meta\tstarted_epoch\t${T0}\nstep\t07\tfailed (exit 1)\nstep\t27\tskipped\nstep\t32\tok\nstep\t21\tok\n"
 
-# probable: pypgx alone, Cyrius not usable, the depth check ok; no consensus.
+# Legacy PyPGx evidence with no usable Cyrius call stays inconclusive despite passing depth.
 put cb-probable/pypgx/S_pypgx_summary.tsv "$PYPGX"
 put cb-probable/pypgx/S_cyp2d6_depth_check.tsv "$DEPTH"
 put cb-probable/cyrius/S_cyp2d6.tsv "${CYRIUS_HEADER}S\t*1/*3\tLowQ\n"

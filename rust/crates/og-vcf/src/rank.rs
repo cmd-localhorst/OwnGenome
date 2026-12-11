@@ -16,8 +16,9 @@
 //! - **Call.** From the first sample: GQ below `--min-gq`, DP below
 //!   `--min-dp`, an alt read fraction outside `--het-lo`..`--het-hi` on a
 //!   heterozygote or below `--hom-lo` on a homozygous alt call make the call
-//!   `weak` (`PGP_CALL_WHY` says why, e.g. `GQ11,AB0.29`); `ok` when one of
-//!   them could be judged, else `unknown`.
+//!   `weak` (`PGP_CALL_WHY` gives the reason, e.g. `GQ11,AB0.29`). A partial
+//!   genotype without a weak quality metric remains `unknown`. Other calls
+//!   are `ok` when at least one metric could be judged, else `unknown`.
 //!
 //! The floors go into the header as `##PGP_CALL_FLOOR=`, which the summary
 //! reads. Tags and header lines of an earlier pass are replaced.
@@ -28,6 +29,7 @@
 //! `og vcf csq-rank`, not the deleted awk file; a floor or `--keep` that is
 //! not a number or a known word is a usage error (exit 2), where awk read it
 //! as 0 or as `all`; and the input may be gzip.
+//! Clinical GT checks also recognize VCF 4.4 prefixes and incomplete calls.
 //!
 //! The work per record is a scan for tabs, `;`, `,` and `|`: no field is
 //! copied except into the output, and only the CSQ fields the rule reads are
@@ -37,6 +39,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead, Write};
 
+use crate::Gt;
 use memchr::{memchr, memchr_iter, memmem};
 use smallvec::SmallVec;
 
@@ -599,16 +602,11 @@ impl Ranker {
                 }
             }
         }
-        // The alt read fraction, on a diploid call of two numbered alleles.
-        let mut alleles = split(gt, b'/').flat_map(|a| a.split(|&c| c == b'|'));
-        let pair = match (alleles.next(), alleles.next(), alleles.next()) {
-            (Some(a), Some(b), None) if is_digits(a) && is_digits(b) => {
-                Some((number(a), number(b)))
-            }
-            _ => None,
-        };
+        // Phase punctuation does not change the two alleles used for balance.
+        let genotype = Gt::parse(gt);
+        let pair = genotype.as_ref().and_then(Gt::called_diploid);
         let ad_ok = memchr(b',', ad).is_some() && split(ad, b',').all(is_digits);
-        if let (Some((a, b)), true) = (pair, ad_ok) {
+        if let (Some([a, b]), true) = (pair, ad_ok) {
             let (mut total, mut alt) = (0.0f64, 0.0f64);
             for (i, v) in split(ad, b',').enumerate() {
                 let x = number(v);
@@ -620,10 +618,10 @@ impl Ranker {
             if total > 0.0 {
                 judged = true;
                 let ab = alt / total;
-                let weak = if (a == 0.0) != (b == 0.0) {
+                let weak = if (a == 0) != (b == 0) {
                     ab < f.het_lo.value || ab > f.het_hi.value
                 } else {
-                    a != 0.0 && b != 0.0 && ab < f.hom_lo.value
+                    a != 0 && b != 0 && ab < f.hom_lo.value
                 };
                 if weak {
                     let text = pycompat::fmt::fixed(ab, 2);
@@ -633,7 +631,7 @@ impl Ranker {
         }
         if !self.why.is_empty() {
             "weak"
-        } else if judged {
+        } else if judged && !genotype.is_some_and(|gt| gt.is_partial()) {
             "ok"
         } else {
             "unknown"
@@ -782,6 +780,31 @@ chr3\t700\t.\tC\tT\t50\tPASS\tCSQ=T|missense_variant|MODERATE|SCN5A|ENST8|||0.00
                 (f[1].to_owned(), t.join(";"))
             })
             .collect()
+    }
+
+    #[test]
+    fn clinical_balance_uses_dosage_and_keeps_partial_calls_unverified() {
+        let head = HEAD.replace("VCFv4.2", "VCFv4.4");
+        let mut input = head;
+        for (i, gt) in ["0/1", "/0|1", "1/.", ".|1"].iter().enumerate() {
+            input.push_str(&format!(
+                "chr17\t{}\t.\tC\tT\t50\tPASS\tCSQ=T|stop_gained|HIGH|BRCA1|ENST1|YES|NM_1|0.0001\tGT:GQ:DP:AD\t{gt}:60:30:29,1\n",
+                i + 1,
+            ));
+        }
+        let out = rank(Keep::All, Floors::default(), &input);
+        let checks: Vec<_> = tags(&out).into_iter().map(|(_, tags)| tags).collect();
+        assert_eq!(checks.len(), 4);
+        assert!(
+            checks[0].ends_with("PGP_CALL=weak;PGP_CALL_WHY=AB0.03"),
+            "{out}"
+        );
+        assert_eq!(checks[0], checks[1]);
+        for check in &checks[2..] {
+            assert!(check.ends_with("PGP_CALL=unknown"), "{out}");
+        }
+        assert!(out.contains("\t/0|1:60:30:29,1\n"), "{out}");
+        assert!(out.contains("\t1/.:60:30:29,1\n"), "{out}");
     }
 
     #[test]

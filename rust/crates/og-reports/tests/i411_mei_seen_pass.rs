@@ -1,5 +1,5 @@
-//! `og mei report` (step 50): what makes a known disease insertion site
-//! "seen" (#411 sv-33, sv-34).
+//! `og mei report` (step 50): a passing call near a known disease insertion
+//! and how filtered calls and depth affect the window status.
 //!
 //! MEGAnE writes every insertion it identifies, with its own filter result
 //! in FILTER: `PASS`, or flags such as `LC` (low confidence). A call that
@@ -106,7 +106,7 @@ fn red_first_a_filtered_call_is_not_seen() {
         status(&rows, "FKTN"),
         (
             "call filtered out (LC)".to_owned(),
-            "chr9:105639660 SVA_F 1 copy LC".to_owned()
+            "chr9:105639660–105639668 SVA_F 1 copy LC".to_owned()
         )
     );
     assert_eq!(status(&rows, "TAF1").0, "not seen");
@@ -125,7 +125,7 @@ fn red_first_a_filtered_call_at_low_depth() {
 /// A PASS call wins over a filtered one in the same window, whichever
 /// comes first.
 #[test]
-fn a_pass_call_in_the_window_is_seen() {
+fn a_pass_call_in_the_window_is_unconfirmed_evidence() {
     let rows = sites(
         "pass-and-lc",
         &[
@@ -137,14 +137,14 @@ fn a_pass_call_in_the_window_is_seen() {
     assert_eq!(
         status(&rows, "FKTN"),
         (
-            "seen".to_owned(),
-            "chr9:105639660 SVA_F 1 copy PASS".to_owned()
+            "nearby call (unconfirmed)".to_owned(),
+            "chr9:105639660–105639668 SVA_F 1 copy PASS".to_owned()
         )
     );
-    // A PASS call at low depth is still seen: the call is the evidence.
+    // A PASS call at low depth remains visible as evidence.
     let thin = "chr9\t105639155\t105640156\tFKTN\t5005\t30\n";
     let rows = sites("pass-thin", &[sva("chr9", 105_639_660, "PASS")], thin);
-    assert_eq!(status(&rows, "FKTN").0, "seen");
+    assert_eq!(status(&rows, "FKTN").0, "nearby call (unconfirmed)");
 }
 
 /// Without a call, zero depth, or no bedcov line at all, is "not assessed"

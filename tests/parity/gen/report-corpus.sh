@@ -413,18 +413,22 @@ for st in stale failed unreadable; do
   cmut "clinical-$st" ".sections.couple = $couple | reduce ($keys) as \$k (.;
     .sections[\$k].state = \"$st\" | .sections[\$k].note = \"note of \(\$k) <&>\")"
 done
+# Repeat all hit categories for the table limit without leaving single-copy totals.
 # shellcheck disable=SC2016  # jq's $h, not the shell's
-cmut clinvar-many '.sections.clinvar.data.hits as $h | .sections.clinvar.data.hits = ($h + $h + $h + $h + $h + $h)
+cmut clinvar-many '.sections.clinvar.data |= (
+    .hits as $h | .hits = ($h + $h + $h + $h + $h + $h)
+    | .count *= 6 | .low_confidence *= 6 | .by_stars |= map_values(. * 6))
   | .sections.clinvar.data.hits[55].cdna = {"check": "flagged", "note": "clipped <x>", "alt_reads": 4, "alt_clipped": 3,
     "ref_reads": 10, "ref_clipped": 0, "construct": "pcDNA3"}
   | .sections.clinvar.data.hits[57].cdna = {"check": "clear", "note": "", "alt_reads": 4, "alt_clipped": 0,
     "ref_reads": 10, "ref_clipped": 0, "construct": "EGFP"}
   | .sections.clinvar.data.hits[58].cdna = {"check": "not_checked", "note": "", "alt_reads": null, "alt_clipped": null,
     "ref_reads": null, "ref_clipped": null, "construct": "lentiviral"}'
-cmut clinvar-none '.sections.clinvar.data.hits = [] | .sections.clinvar.data.count = 0 | del(.sections.clinvar.data.deep_intronic)
+cmut clinvar-none '.sections.clinvar.data.hits = [] | .sections.clinvar.data.count = 0
+  | .sections.clinvar.data.by_stars |= map_values(0) | del(.sections.clinvar.data.deep_intronic)
   | .sections.clinvar.data.cdna_scan = {"note": "not run: no BAM", "loci": []} | del(.sections.clinvar.data.frequency)
   | del(.sections.clinvar.data.low_confidence) | del(.sections.clinvar.data.cdna_flagged)'
-cmut clinvar-freq-note '.sections.clinvar.data.frequency = {"note": "no VEP output"} | .sections.clinvar.data.call_floor = null'
+cmut clinvar-freq-note '.sections.clinvar.data.frequency = {"note": "no VEP output"}'
 cmut cpsr-noown '.sections.cpsr.data.own_class_column = false | .sections.cpsr.data.classification = {}
   | .sections.cpsr.source = "cpsr/S.cpsr.grch38.html" | del(.sections.cpsr.data.cdna_flagged)'
 cmut cpsr-none '.sections.cpsr.data = {"html_report": false}'

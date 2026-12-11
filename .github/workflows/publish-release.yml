@@ -1,0 +1,332 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v0.3.0)'
+        required: true
+        type: string
+  # A dry run: a pull request that changes this file or rust/ builds the og
+  # binaries, THIRD-PARTY-LICENSES.txt and their SHA256SUMS as an artifact;
+  # nothing is released.
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/publish-release.yml', '.github/workflows/hg002-accuracy.yml', 'scripts/ci/**', 'tests/test_release*.sh', 'rust/**']
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the immutable build revision
+        id: source
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          tag=
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) ;;
+            workflow_dispatch)
+              tag=$INPUT_TAG
+              sha=$(scripts/ci/check-release.sh release-source "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_SHA" "$tag")
+              ;;
+            push)
+              tag=${GITHUB_REF#refs/tags/}
+              sha=$(scripts/ci/check-release.sh release-source "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_SHA" "$tag")
+              ;;
+            *) exit 1 ;;
+          esac
+          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
+
+  # The og binaries every release carries (docs/rust.md): both musl builds
+  # and the macOS pair (without BAM, for a live-site host), made by
+  # scripts/setup.sh --og as a checkout makes them, with
+  # THIRD-PARTY-LICENSES.txt (the notices of every crate and C library they
+  # link) and SHA256SUMS over all five.
+  # A checkout of the tag downloads them instead of building (rust/og.sh).
+  og-binaries:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Exercise the release checks
+        run: bash tests/test_release.sh
+
+      - name: Build og and its licence notices from the resolved commit
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          # On a tag, setup.sh --og would download the release's own binaries,
+          # which this job is about to make: build them.
+          test "$(git rev-parse HEAD)" = "$SHA"
+          rust/og.sh build
+          rust/og.sh check --required
+          mkdir -p dist
+          git rev-parse HEAD > dist/source-revision.txt
+          cp bin/.og/og-linux-x86_64 bin/.og/og-linux-aarch64 bin/.og/og-darwin-arm64 bin/.og/og-darwin-x86_64 bin/.og/THIRD-PARTY-LICENSES.txt dist/
+          file dist/og-*
+          (cd dist && sha256sum og-* THIRD-PARTY-LICENSES.txt > SHA256SUMS)
+          scripts/ci/check-release.sh dist dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: og-binaries
+          path: dist/
+          overwrite: true
+          retention-days: 7
+
+  validate:
+    needs: [resolve, og-binaries]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.approved.outputs.artifact-id }}
+      approval-attempt: ${{ steps.ci.outputs.attempt }}
+      ci-checks: ${{ steps.ci.outputs.checks }}
+      accuracy-run: ${{ steps.hg002.outputs.run }}
+      accuracy-attempt: ${{ steps.hg002.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The tagged commit is on main and its checks passed
+        id: ci
+        shell: bash
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$GITHUB_SHA" = "$SHA"
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "ERROR: $TAG ($SHA) is not a commit on main" >&2
+            exit 1
+          fi
+          checks=$(scripts/ci/check-release.sh checks-fetch "$SHA" "$GITHUB_REPOSITORY" | jq -cs .)
+          printf 'checks=%s\nattempt=%s\n' "$checks" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: The tag matches manifest.version, and the notes exist
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          test "$(scripts/ci/check-release.sh tag-sha "$TAG")" = "$SHA"
+          scripts/ci/check-release.sh tag "$TAG"
+          scripts/ci/release-notes.sh "$TAG" "$SHA" > "${RUNNER_TEMP}/notes.md"
+          {
+            echo ""
+            echo "## og binaries"
+            echo ""
+            echo "og-linux-x86_64 and og-linux-aarch64 are this release's Rust binaries, with their SHA256SUMS and a build attestation. THIRD-PARTY-LICENSES.txt holds the licences of the Rust standard library, the crates and the C libraries (musl, htslib, htscodecs) the binaries link. og-darwin-arm64 and og-darwin-x86_64 run the live site's genome map on a Mac; they leave out the tools that read BAMs. \`./scripts/setup.sh --og\` on a checkout of this tag downloads and checks all four."
+          } >> "${RUNNER_TEMP}/notes.md"
+
+      - name: Select the successful HG002 run for the release SHA
+        id: hg002
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          test -s scripts/ci/hg002-accuracy-chr20.tsv
+          proof=$(scripts/ci/check-release.sh accuracy-fetch "$SHA" "$REPO" "$TAG" --with-attempt)
+          IFS=$'\t' read -r run attempt <<< "$proof"
+          printf 'run=%s\nattempt=%s\n' "$run" "$attempt" >> "$GITHUB_OUTPUT"
+          {
+            printf '\n## HG002 accuracy\n\n'
+            printf 'GitHub-hosted CI calls full GRCh38 chromosome 20 from a prealigned public HG002 BAM using the Nextflow DEEPVARIANT process from the tagged commit. It scores PASS SNVs and indels in GIAB v4.2.1 confident regions.\n\n'
+            printf '| Variant class | Precision floor | Recall floor | F1 floor |\n|---|---:|---:|---:|\n'
+            awk -F '\t' 'NR > 1 { label = ($1 == "SNP" ? "SNV" : "Indel"); printf "| %s | %s | %s | %s |\n", label, $2, $3, $4 }' scripts/ci/hg002-accuracy-chr20.tsv
+            printf '\n[Passing hosted scores and evidence](https://github.com/%s/actions/runs/%s).\n\n' "$REPO" "$run"
+            printf 'The whole-genome SNV, indel, and SV scores are an offline comparison scored on 2026-11-28 from pipeline commit 3ccca49c65f82d4b7f180cc81ef473e1b6541a24 using downsampled PCR-free Illumina FASTQs. The archive has no measured aligned depth. Whole-genome scores and SVs are outside the release gate. [Benchmark methods and scores](https://github.com/%s/blob/%s/docs/accuracy.md).\n' "$REPO" "$SHA"
+          } >> "$RUNNER_TEMP/notes.md"
+
+      - name: Download the verified HG002 artifact from that run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hg002-full-chr20-gate-${{ needs.resolve.outputs.sha }}-attempt-${{ steps.hg002.outputs.attempt }}
+          run-id: ${{ steps.hg002.outputs.run }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: ${{ runner.temp }}/hg002-accuracy
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: og-binaries
+          path: dist
+
+      - name: Approve the HG002 evidence and binary digests
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          result="$RUNNER_TEMP/hg002-accuracy/baseline"
+          scripts/ci/check-release.sh source "$SHA" "$result/source-revision.txt"
+          (cd "$result" && sha256sum --check SHA256SUMS)
+          scripts/ci/hg002-release-evidence.sh scores "$result/chr20.summary.csv"
+          scripts/ci/check-release.sh source "$SHA" dist/source-revision.txt
+          scripts/ci/check-release.sh dist dist
+          mkdir "$RUNNER_TEMP/approved"
+          mv dist "$RUNNER_TEMP/approved/"
+          mv "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/approved/"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: approved
+        with:
+          name: approved-release
+          path: ${{ runner.temp }}/approved/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  create-release:
+    needs: [resolve, validate]
+    if: needs.validate.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Require validation in this release attempt
+        env:
+          APPROVED_ATTEMPT: ${{ needs.validate.outputs.approval-attempt }}
+        run: |
+          if [ "$APPROVED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo '::error::Release approval is from a different attempt. Re-run all jobs to validate this attempt.'
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.validate.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/approved
+
+      - name: Check the attestation source and live tag
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          test "$GITHUB_SHA" = "$SHA"
+          tag_ref="refs/tags/$TAG"
+          refs=$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "$tag_ref" "$tag_ref^{}")
+          remote_sha=$(awk -v ref="$tag_ref" '$2 == ref {tag=$1} $2 == ref "^{}" {peeled=$1}
+            END {print (peeled ? peeled : tag)}' <<< "$refs")
+          test "$remote_sha" = "$SHA"
+
+      # rust/og.sh install verifies these attestations with gh when available.
+      - name: Attest the approved binaries and their licence notices
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/approved/dist/og-linux-x86_64
+            ${{ runner.temp }}/approved/dist/og-linux-aarch64
+            ${{ runner.temp }}/approved/dist/og-darwin-arm64
+            ${{ runner.temp }}/approved/dist/og-darwin-x86_64
+            ${{ runner.temp }}/approved/dist/THIRD-PARTY-LICENSES.txt
+
+      # The approved run/attempt pairs identify immutable completed job results.
+      # Re-select both kinds of evidence here, without checking out candidate code.
+      - name: Confirm the approved CI and HG002 attempts are still current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          APPROVED_CHECKS: ${{ needs.validate.outputs.ci-checks }}
+          ACCURACY_RUN: ${{ needs.validate.outputs.accuracy-run }}
+          ACCURACY_ATTEMPT: ${{ needs.validate.outputs.accuracy-attempt }}
+        run: |
+          runs() {
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/$1/runs?$2&head_sha=$SHA&per_page=100" |
+              jq -ce '
+                .[0].total_count as $total
+                | select(type == "array" and length > 0 and all(.[];
+                    .total_count == $total and (.workflow_runs | type == "array")))
+                | [.[].workflow_runs[]]
+                | select(length == $total and (unique_by(.id) | length) == $total)
+              '
+          }
+
+          ensure_current() {
+            local workflow=$1 id=$2 attempt=$3
+            if ! jq -e --arg id "$id" --arg attempt "$attempt" '
+              (.id | tostring) == $id and (.run_attempt | tostring) == $attempt
+              and .status == "completed" and .conclusion == "success"
+            ' > /dev/null; then
+              echo "::error::$workflow run $id attempt $attempt is no longer current successful evidence. Re-run all Release jobs."
+              exit 1
+            fi
+          }
+
+          rows=$(jq -er '
+            def positive_integer: type == "number" and . > 0 and floor == .;
+            select(type == "array" and length > 0 and (unique_by(.workflow) | length) == length)
+            | select(all(.[]; (.workflow | test("^[a-z0-9-]+[.]yml$"))
+                and (.id | positive_integer) and (.attempt | positive_integer)))
+            | .[] | [.workflow, .id, .attempt] | @tsv
+          ' <<< "$APPROVED_CHECKS")
+          while IFS=$'\t' read -r workflow id attempt; do
+            runs "$workflow" 'branch=main&event=push' |
+              jq -c --arg sha "$SHA" '
+                map(select(.event == "push" and .head_branch == "main" and .head_sha == $sha))
+                | max_by(.id)
+              ' | ensure_current "$workflow" "$id" "$attempt"
+          done <<< "$rows"
+
+          runs hg002-accuracy.yml 'event=workflow_dispatch' |
+            jq -c --arg sha "$SHA" --arg tag "$TAG" '
+              ".github/workflows/hg002-accuracy.yml" as $path
+              | map(select(.head_sha == $sha and .event == "workflow_dispatch" and (
+                  (.head_branch == "main" and (.path == $path or .path == ($path + "@main")
+                    or .path == ($path + "@refs/heads/main")))
+                  or (.head_branch == $tag and (.path == $path or .path == ($path + "@" + $tag)))
+                  or ((.head_branch == $tag or .head_branch == ("refs/tags/" + $tag) or .head_branch == null)
+                    and .path == ($path + "@refs/tags/" + $tag))
+                )))
+              | max_by(.run_number)
+            ' | ensure_current hg002-accuracy.yml "$ACCURACY_RUN" "$ACCURACY_ATTEMPT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ needs.resolve.outputs.tag }}
+          name: ${{ needs.resolve.outputs.tag }}
+          body_path: ${{ runner.temp }}/approved/notes.md
+          draft: false
+          fail_on_unmatched_files: true
+          files: |
+            ${{ runner.temp }}/approved/dist/og-linux-x86_64
+            ${{ runner.temp }}/approved/dist/og-linux-aarch64
+            ${{ runner.temp }}/approved/dist/og-darwin-arm64
+            ${{ runner.temp }}/approved/dist/og-darwin-x86_64
+            ${{ runner.temp }}/approved/dist/THIRD-PARTY-LICENSES.txt
+            ${{ runner.temp }}/approved/dist/SHA256SUMS

@@ -458,16 +458,14 @@ else
 fi
 if ! run_in --cpus 1 --memory 2g -v "${PGP_ROOT}/bin:/pgp-bin:ro" -w "$(cpath "$OUTDIR")" "$PYPGX_IMAGE" \
   /pgp-bin/og comphet phase --vcf "$(cpath "$COMPHET_VCF")" --out "${COMPHET_PAIRS_TSV##*/}.part" \
-    --variants "$(cpath "${COMPHET_TSV}.unphased")" --variants-out "${COMPHET_TSV##*/}.part" "${PHASE_ARGS[@]}"; then
+    --variants "$(cpath "${COMPHET_TSV}.unphased")" --variants-out "${COMPHET_TSV##*/}.part" \
+    --evidence-sample "$SAMPLE" "${PHASE_ARGS[@]}"; then
   echo "ERROR: the phase of the compound-het pairs failed (og comphet phase)." >&2
   echo "  Input: ${COMPHET_VCF} and ${PHASE_ARGS[*]}; would write ${COMPHET_PAIRS_TSV} and ${COMPHET_TSV}." >&2
   rm -f "${COMPHET_PAIRS_TSV}.part" "${COMPHET_TSV}.part"
   exit 1
 fi
-awk -v sample="$SAMPLE" 'BEGIN { OFS="\t" } NR == 1 { print $0, "PGP_READ_PHASE_V1"; next } { print $0, sample }' \
-  "${COMPHET_PAIRS_TSV}.part" > "${COMPHET_PAIRS_TSV}.tagged"
-mv "${COMPHET_PAIRS_TSV}.tagged" "$COMPHET_PAIRS_TSV"
-rm -f "${COMPHET_PAIRS_TSV}.part"
+mv "${COMPHET_PAIRS_TSV}.part" "$COMPHET_PAIRS_TSV"
 mv "${COMPHET_TSV}.part" "$COMPHET_TSV"
 rm -f "${COMPHET_TSV}.unphased"
 PHASE_TRANS=$(awk -F'\t' 'NR > 1 && $10 == "trans"' "$COMPHET_PAIRS_TSV" | wc -l | tr -d ' ')

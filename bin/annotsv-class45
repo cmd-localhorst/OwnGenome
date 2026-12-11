@@ -1,0 +1,49 @@
+#!/usr/bin/awk -f
+# Keep the original AnnotSV table intact. A clinical candidate also needs a
+# usable source call. CNVpytor can supply read-depth evidence without GT.
+BEGIN { FS = "\t" }
+
+NR == 1 {
+    for (i = 1; i <= NF; i++) columns[$i] = i
+    if (!("ACMG_class" in columns) || !("Annotation_mode" in columns)) {
+        print "no ACMG_class or Annotation_mode column" > "/dev/stderr"
+        exit 2
+    }
+    print
+    next
+}
+
+$columns["Annotation_mode"] != "full" ||
+    ($columns["ACMG_class"] != "4" && $columns["ACMG_class"] != "5") { next }
+
+"FILTER" in columns && $columns["FILTER"] !~ /^(PASS|\.)$/ { next }
+
+{
+    if (!("FORMAT" in columns) || columns["FORMAT"] + 1 >= columns["Annotation_mode"]) {
+        print
+        next
+    }
+
+    n = split($columns["FORMAT"], keys, ":")
+    split($(columns["FORMAT"] + 1), values, ":")
+    gt = ""
+    ft = ""
+    for (i = 1; i <= n; i++) {
+        if (keys[i] == "GT") gt = values[i]
+        if (keys[i] == "FT") ft = values[i]
+    }
+    if (ft != "" && ft != "." && ft != "PASS") next
+    missing_gt = (gt == "" || gt == "." || gt == "./." || gt == ".|.")
+    if (missing_gt && "INFO" in columns && $columns["INFO"] ~ /(^|;)SVCALLER=cnvpytor(;|$)/) {
+        print
+        next
+    }
+
+    n = split(gt, alleles, /[\/|]/)
+    for (i = 1; i <= n; i++) {
+        if (alleles[i] ~ /^[0-9]*[1-9][0-9]*$/) {
+            print
+            break
+        }
+    }
+}

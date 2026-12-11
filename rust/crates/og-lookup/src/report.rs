@@ -138,6 +138,26 @@ fn filtered(r: &Rec) -> bool {
     !matches!(r.filter.as_str(), "PASS" | "." | "")
 }
 
+/// Evidence that prevents a genotype from being used as a call. A missing
+/// depth or quality field is common in imported genotype files.
+fn call_problem(r: &Rec) -> Option<&'static str> {
+    let value = |key| r.fmt(key).and_then(|v| v.parse::<i64>().ok());
+    let depth = if r.is_block() {
+        value("MIN_DP").or_else(|| value("DP"))
+    } else {
+        value("DP")
+    };
+    if depth == Some(0) {
+        Some("zero read depth")
+    } else if value("GQ").is_some_and(|gq| gq < 20) {
+        Some("genotype quality below 20")
+    } else if filtered(r) {
+        Some("record failed the caller's filter")
+    } else {
+        None
+    }
+}
+
 /// True when a `GT=0` reference block at `chrom:pos` is biologically haploid:
 /// mitochondrial contigs always, and non-PAR chrX/chrY unless the sample is known
 /// to be female. Autosomes and PAR regions are diploid.
@@ -167,34 +187,42 @@ fn site_genotype(
         .collect();
     if cover.is_empty() {
         return Ok(vec![
-            "genotype: no call (no gVCF record covers this position: no reads there, or the caller made no call)"
-                .into(),
+            "genotype: no call (no gVCF record covers this position)".into(),
         ]);
     }
     let has_alt = |r: &&Rec| r.has_alt_call().unwrap_or(false);
+    let usable_alt = |r: &&Rec| has_alt(r) && call_problem(r).is_none();
     let r = cover
         .iter()
-        .find(|r| r.pos == pos && !r.is_block() && !filtered(r) && has_alt(r))
+        .find(|r| r.pos == pos && !r.is_block() && usable_alt(r))
         .or_else(|| cover.iter().find(|r| r.pos == pos && !r.is_block()))
+        .or_else(|| cover.iter().find(|r| !r.is_block() && usable_alt(r)))
+        // A held spanning ALT conflicts with an overlapping reference block.
+        .or_else(|| cover.iter().find(|r| !r.is_block() && has_alt(r)))
         .or_else(|| {
             cover
                 .iter()
-                .find(|r| !r.is_block() && !filtered(r) && has_alt(r))
+                .find(|r| r.is_block() && call_problem(r).is_none())
         })
-        .or_else(|| cover.iter().find(|r| r.is_block() && !filtered(r)))
         .or_else(|| cover.iter().find(|r| r.is_block()))
-        .or_else(|| cover.iter().find(|r| !r.is_block() && has_alt(r)))
         .unwrap_or(&cover[0]);
     let (bases, phased) = r.bases()?;
     let mut lines = Vec::new();
     let at = format!("{}:{}-{}", contig_name(&r.chrom), r.pos, r.end);
-    if r.is_block() {
-        let (idx, _) = r.gt()?;
-        if idx.iter().all(Option::is_none) {
+    if let Some(problem) = call_problem(r)
+        && bases.iter().any(Option::is_some)
+    {
+        let raw_gt = r.fmt("GT").unwrap_or(".");
+        lines.push(format!(
+            "genotype: no usable call ({problem}; VCF GT {raw_gt})"
+        ));
+    } else if r.is_block() {
+        if !r.has_call()? {
             lines.push(format!(
                 "genotype: no call (reference block {at} has no genotype)"
             ));
         } else {
+            let (idx, phased) = r.gt()?;
             // The table's base, else the block's own when it starts here;
             // an empty one reads as none.
             let base = if !ref_.is_empty() && ref_ != "." {
@@ -210,7 +238,7 @@ fn site_genotype(
                 .iter()
                 .map(|i| if is_ref(i) { base } else { "." })
                 .collect::<Vec<_>>()
-                .join("/");
+                .join(if phased { "|" } else { "/" });
             let what = if idx.iter().all(is_ref) {
                 if idx.len() == 1 && biologically_haploid(chrom, pos, summary) {
                     "hemizygous reference"
@@ -405,33 +433,58 @@ fn site(a: &Ask, out: &mut String) -> Result<(), Error> {
     Ok(())
 }
 
-/// The bases of `[start, end]` that some called gVCF record covers: the
-/// union of the records' spans, so overlapping records (a deletion and the
-/// reference block after it) count each base once.
+/// Count intervals covered by a usable variant or an uncontradicted reference block.
 fn covered(gvcf: &Region, chrom: &str, start: u64, end: u64) -> Result<u64, Error> {
-    let mut spans = Vec::new();
+    enum Evidence {
+        Variant,
+        Block,
+        HeldAlt,
+    }
+
+    let mut bounds = Vec::new();
     for r in &gvcf.records {
-        if r.chrom != chrom || r.end < start || r.pos > end {
+        let first = r.pos.max(start);
+        let last = r.end.min(end);
+        if r.chrom != chrom || first > last {
             continue;
         }
-        if r.has_call()? {
-            let (b, e) = (r.pos.max(start), r.end.min(end));
-            if b <= e {
-                spans.push((b, e));
-            }
-        }
+        let usable = if call_problem(r).is_none() {
+            let (bases, _) = r.bases()?;
+            !bases.is_empty()
+                && bases
+                    .iter()
+                    .all(|base| !matches!(base, None | Some("<*>" | "<NON_REF>" | "*")))
+        } else {
+            false
+        };
+        let evidence = match (usable, r.is_block()) {
+            (true, true) => Evidence::Block,
+            (true, false) => Evidence::Variant,
+            // A half call containing a real ALT contradicts reference
+            // coverage even though it cannot establish full coverage.
+            (false, false) if r.has_alt_call().unwrap_or(false) => Evidence::HeldAlt,
+            _ => continue,
+        };
+        let after_last = u128::from(last) + 1;
+        let source = evidence as usize;
+        bounds.push((u128::from(first), source, 1));
+        bounds.push((after_last, source, -1));
     }
-    spans.sort_unstable();
+    bounds.sort_unstable();
+    let mut active = [0_i64; 3];
     let mut total = 0;
-    let mut reach = 0; // the last base counted so far
-    for (b, e) in spans {
-        let b = b.max(reach + 1);
-        if b <= e {
-            total += e - b + 1;
-            reach = e;
+    let mut previous = u128::from(start);
+    for (position, source, change) in bounds {
+        // As in a site query, a held ALT masks a reference block. A
+        // separate usable variant can still support a call at that position.
+        let [variants, blocks, held_alts] = active;
+        if variants > 0 || (blocks > 0 && held_alts == 0) {
+            total += position - previous;
         }
+        active[source] += change;
+        previous = position;
     }
-    Ok(total)
+    u64::try_from(total).map_err(|_| Error::other("genotype coverage exceeds the coordinate limit"))
 }
 
 fn gene(a: &Ask, out: &mut String) -> Result<(), Error> {
@@ -458,8 +511,7 @@ fn gene(a: &Ask, out: &mut String) -> Result<(), Error> {
     push(
         out,
         format!(
-            "  gVCF: {} of {} bases have a genotype call ({}%); a variant can only be missing from the list \
-             below where there is no call",
+            "  gVCF: {} of {} bases have a usable genotype call ({}%)",
             fmt::int_grouped(i128::from(cov)),
             fmt::int_grouped(i128::from(span)),
             fmt::fixed(100.0 * cov as f64 / span as f64, 1)
@@ -532,10 +584,7 @@ fn gene(a: &Ask, out: &mut String) -> Result<(), Error> {
         }
     }
     if listed == 0 {
-        push(
-            out,
-            "  - none: the sample matches the reference wherever the gene has a call",
-        );
+        push(out, "  - no variants listed in this file");
     }
     push(out, "  in the reports:");
     let genes = BTreeSet::from([gene.to_owned()]);
@@ -576,12 +625,93 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_alt_masks_a_reference_block_but_not_a_usable_variant() {
+        let rec = |line: &str| Rec::parse(&line.split('\t').collect::<Vec<_>>()).unwrap();
+        let mut g = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chr7\t100\t.\tACGTA\tA\t50\tPASS\t.\tGT:DP:GQ\t1/.:30:50"),
+                rec("chr7\t101\t.\tC\t<*>\t0\t.\tEND=103\tGT:GQ:MIN_DP\t0/0:40:28"),
+            ],
+        };
+        assert_eq!(covered(&g, "7", 101, 103).unwrap(), 0);
+        g.records
+            .push(rec("chr7\t102\t.\tG\tC\t50\tPASS\t.\tGT:DP:GQ\t0/1:30:50"));
+        assert_eq!(covered(&g, "7", 101, 103).unwrap(), 1);
+    }
+
+    #[test]
+    fn reversed_intervals_do_not_subtract_from_valid_coverage() {
+        let rec = |line: &str| Rec::parse(&line.split('\t').collect::<Vec<_>>()).unwrap();
+        let g = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chr7\t100\t.\tA\t<*>\t0\t.\tEND=200\tGT:GQ:MIN_DP\t0/0:40:28"),
+                rec("chr7\t150\t.\tA\t<*>\t0\t.\tEND=121\tGT:GQ:MIN_DP\t0/0:40:28"),
+            ],
+        };
+        assert_eq!(covered(&g, "7", 100, 200).unwrap(), 101);
+    }
+
+    #[test]
+    fn site_and_gene_require_reference_evidence() {
+        let rec = |line: &str| Rec::parse(&line.split('\t').collect::<Vec<_>>()).unwrap();
+        let g = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chr7\t100\t.\tA\t<*>\t0\t.\tEND=109\tGT:GQ:MIN_DP\t0/0:1:0"),
+                rec("chr7\t110\t.\tA\t<*>\t0\t.\tEND=119\tGT:GQ:MIN_DP\t0/0:19:25"),
+                rec("chr7\t120\t.\tA\t<*>\t0\t.\tEND=129\tGT:GQ:DP:MIN_DP\t0/0:50:30:0"),
+                rec("chr7\t130\t.\tA\t<*>\t0\t.\tEND=139\tGT:GQ:MIN_DP\t0/.:50:25"),
+                rec("chr7\t140\t.\tA\t<*>\t0\t.\tEND=149\tGT:GQ:MIN_DP\t0/0:50:25"),
+                rec("chr7\t150\t.\tA\tC,<*>\t0\tRefCall\t.\tGT:GQ:DP\t0/0:50:0"),
+            ],
+        };
+        let site = |pos| site_genotype(&g, "7", pos, "A", None).unwrap();
+        let uncovered = site(105);
+        assert_eq!(
+            uncovered[0],
+            "genotype: no usable call (zero read depth; VCF GT 0/0)"
+        );
+        assert!(uncovered[1].contains("lowest depth in the block 0, genotype quality 1"));
+        assert!(site(115)[0].contains("genotype quality below 20"));
+        assert!(site(125)[0].contains("zero read depth"));
+        assert!(site(135)[0].contains("A/. (half call"));
+        assert!(site(145)[0].contains("A/A (homozygous reference"));
+        assert!(site(150)[0].contains("zero read depth"));
+        assert_eq!(covered(&g, "7", 100, 109).unwrap(), 0);
+        assert_eq!(covered(&g, "7", 100, 150).unwrap(), 10);
+    }
+
+    #[test]
     fn zygosity_names() {
         assert_eq!(zygosity(&[Some("A"), Some("T")]), "heterozygous");
         assert_eq!(zygosity(&[Some("A"), None]), "half call");
         assert_eq!(zygosity(&[Some("A")]), "hemizygous");
         assert_eq!(zygosity::<&str>(&[None, None]), "no call");
         assert_eq!(zygosity::<&str>(&[]), "no call");
+    }
+
+    #[test]
+    fn site_genotype_prefers_usable_same_position_alt() {
+        let rec = |line: &str| Rec::parse(&line.split('\t').collect::<Vec<_>>()).unwrap();
+        let g = Region {
+            csq: Csq::default(),
+            records: vec![
+                rec("chr7\t115\t.\tA\tG\t50\tPASS\t.\tGT:DP:GQ\t0/1:0:40"),
+                rec("chr7\t115\t.\tA\tT\t50\tPASS\t.\tGT:DP:GQ\t0/1:30:50"),
+            ],
+        };
+        let site = |region| site_genotype(region, "7", 115, "A", None).unwrap();
+        assert_eq!(site(&g)[0], "genotype: A/T (heterozygous; REF A, ALT T)");
+        let held_only = Region {
+            csq: Csq::default(),
+            records: vec![rec("chr7\t115\t.\tA\tG\t50\tPASS\t.\tGT:DP:GQ\t0/1:0:40")],
+        };
+        assert_eq!(
+            site(&held_only)[0],
+            "genotype: no usable call (zero read depth; VCF GT 0/1)"
+        );
     }
 
     #[test]
@@ -624,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn site_genotype_does_not_let_uncalled_or_filtered_upstream_indel_hide_ref_block() {
+    fn site_genotype_distinguishes_uncalled_and_held_overlapping_alleles() {
         let rec = |l: &str| Rec::parse(&l.split('\t').collect::<Vec<_>>()).unwrap();
         // Probe 1a: RefCall 0/0 upstream candidate deletion + passing 0/0 ref block.
         let g_refcall = Region {
@@ -654,19 +784,26 @@ mod tests {
             "genotype: G/G (homozygous reference, inside the reference block chr7:101-103)"
         );
 
-        // Filtered 0/1 deletion does not hide a passing 0/0 ref block.
-        let g_filt_alt = Region {
-            csq: Csq::default(),
-            records: vec![
-                rec("chr7\t100\t.\tACGTA\tA\t10\tLowQual\t.\tGT:DP:GQ\t0/1:10:10"),
-                rec("chr7\t101\t.\tC\t<*>\t0\t.\tEND=103\tGT:GQ:MIN_DP\t0/0:40:28"),
-            ],
-        };
-        let lines = site_genotype(&g_filt_alt, "7", 102, "G", None).unwrap();
-        assert_eq!(
-            lines[0],
-            "genotype: G/G (homozygous reference, inside the reference block chr7:101-103)"
-        );
+        // A held 0/1 deletion conflicts with the overlapping 0/0 block.
+        for filter in ["PASS", "LowQual"] {
+            let held = Region {
+                csq: Csq::default(),
+                records: vec![
+                    rec(&format!(
+                        "chr7\t100\t.\tACGTA\tA\t10\t{filter}\t.\tGT:DP:GQ\t0/1:10:10"
+                    )),
+                    rec("chr7\t101\t.\tC\t<*>\t0\t.\tEND=103\tGT:GQ:MIN_DP\t0/0:40:28"),
+                ],
+            };
+            let lines = site_genotype(&held, "7", 102, "G", None).unwrap();
+            assert_eq!(
+                lines[0], "genotype: no usable call (genotype quality below 20; VCF GT 0/1)",
+                "{filter}"
+            );
+            assert_eq!(covered(&held, "7", 100, 105).unwrap(), 0, "{filter}");
+        }
+        assert_eq!(covered(&g_refcall, "7", 100, 105).unwrap(), 3);
+        assert_eq!(covered(&g_lowqual, "7", 100, 105).unwrap(), 3);
 
         // Passing called variant wins over an earlier filtered called variant.
         let g_pass_over_filt = Region {
@@ -682,6 +819,7 @@ mod tests {
             lines[0],
             "genotype: this position lies inside the variant called at chr7:100 ACGTA>AC, genotype ACGTA/AC (heterozygous)"
         );
+        assert_eq!(covered(&g_pass_over_filt, "7", 100, 105).unwrap(), 5);
     }
 
     #[test]

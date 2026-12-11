@@ -12,10 +12,11 @@
 
 ## ClinVar Pathogenic Screen
 ---
-  Pathogenic/Likely Pathogenic hits: 8
+  Pathogenic/Likely Pathogenic hits: 5
+  Calls needing confirmation, listed separately: 3
   Low-confidence calls (GQ below 20 or DP below 8), listed but not counted above: 2
   ClinVar file date: unknown
-  By review status: 4 stars 0, 3 stars 2, 2 stars 3, 1 star 1, 0 stars 2
+  By review status: 4 stars 0, 3 stars 2, 2 stars 3, 1 star 0, 0 stars 0
   gnomAD AF: unknown for every hit (vep/S_vep.vcf.gz has no .tbi index)
 
   Hits (best-reviewed first, up to 50): gene, position, genotype, significance [review status] stars
@@ -37,20 +38,23 @@
                call: low-confidence call (GQ 40, DP 5): check the reads
     BTD        chr3:15645186 G>C  het  Pathogenic/Likely pathogenic [criteria provided, conflicting classifications] 1*
                frequency: gnomAD AF unknown
+               call: No genotype quality or read depth. Confirm with clinical testing
     .          chr2:100 A>G  het  . [.] 0*
                frequency: gnomAD AF unknown
+               call: No genotype quality or read depth. Confirm with clinical testing
     GLA        chrX:101398000 C>T  1  Pathogenic [no assertion criteria provided] 0*  (possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record)
                frequency: gnomAD AF unknown
+               call: No genotype quality or read depth. Confirm with clinical testing
   Check every P/LP hit's population frequency, a heterozygous hit in a dominant gene as well as a homozygous one: a hit above 1% in gnomAD is unlikely to be a high-penetrance finding, and a hit whose frequency is unknown has not been checked.
 
 ## Secondary-Findings Genes
 ---
-  Secondary-findings genes (ACMG SF v3.3, 84 genes; ClinVar only, HIGH-impact not checked): 2 ClinVar P/LP, 3 not reported by the gene's rule
-    BRCA1    chr17:43057100 C>T  unknown  ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-    GLA      chrX:101398000 C>T  unknown  ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-    MUTYH chr1:45331556 C>T unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing
-    HFE chr6:26092913 G>A unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing
-    BTD chr3:15645186 G>C unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing
+  Secondary-findings genes (ACMG SF v3.3, 84 genes; ClinVar only, HIGH-impact not checked): 0 ClinVar P/LP, 1 findings need review, 4 listed separately for review
+    BRCA1    chr17:43057100 C>T  unknown  ClinVar Pathogenic; result unclear; confirm with clinical testing
+    MUTYH chr1:45331556 C>T unknown (ClinVar): not reported, result unclear; confirm with clinical testing
+    HFE chr6:26092913 G>A unknown (ClinVar): not reported, result unclear; confirm with clinical testing
+    BTD chr3:15645186 G>C unknown (ClinVar): not reported, p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency: hypomorph allele; No genotype quality or read depth. Confirm with clinical testing
+    GLA chrX:101398000 C>T unknown (ClinVar): not reported, No genotype quality or read depth. Confirm with clinical testing
     Rare HIGH-impact variants were not screened: step 23 (clinical filter) did not run; it needs VEP's annotation (step 13) and the VEP cache. This card holds the ClinVar P/LP hits and the class 4 and 5 structural variants only, so it can miss a predicted loss-of-function variant that is not in ClinVar, alone or as the second hit of a recessive gene.
     A list to review with a clinician, not a diagnosis. Each gene's ACMG SF v3.3 reporting rule (assets/acmg_sf.tsv) is applied: one variant in a dominant gene; two in a recessive gene such as MUTYH, BTD or ATP7B, even when their phase is unknown; HFE only as homozygous p.C282Y. A variant the rule does not report is listed apart with the reason. A rare HIGH-impact record is not a ClinVar classification.
 
@@ -61,15 +65,15 @@
 ## Carrier List (this sample)
 ---
   Carrier list (3292 genes): 0 finding(s), 8 requiring confirmation, 1 set aside
-  MUTYH (MUTYH-related polyposis; AR): chr1:45331556 C>T unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  HFE (Symptomatic form of HFE-related hemochromatosis; AR): chr6:26092913 G>A unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  CFTR (Cystic fibrosis; AR): chr7:117559590 ATCT>A unknown, ClinVar Pathogenic; low-confidence call: check the reads; two variants found, phase not determined; confirm with clinical testing
-  GJB2 (Nonsyndromic hearing loss, recessive (DFNB1A); AR): chr13:20189473 C>T unknown, ClinVar Likely pathogenic; low-confidence call: check the reads; two variants found, phase not determined; confirm with clinical testing
-  BRCA1 (Fanconi anemia; AR): chr17:43057100 C>T unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  GLA (Fabry disease; XL): chrX:101398000 C>T unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  HBA1 (Alpha-thalassemia; AR): chr16:176700 G>A unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  SMN1 (Spinal muscular atrophy; AR): chr5:70951946 C>T unknown, ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-  Set aside: BTD chr3:15645186 G>C unknown: p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency is a hypomorph allele, shown separately; two variants found, phase not determined; confirm with clinical testing
+  MUTYH (MUTYH-related polyposis; AR): chr1:45331556 C>T unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  HFE (Symptomatic form of HFE-related hemochromatosis; AR): chr6:26092913 G>A unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  CFTR (Cystic fibrosis; AR): chr7:117559590 ATCT>A unknown, ClinVar Pathogenic; low-confidence call: check the reads; result unclear; confirm with clinical testing
+  GJB2 (Nonsyndromic hearing loss, recessive (DFNB1A); AR): chr13:20189473 C>T unknown, ClinVar Likely pathogenic; low-confidence call: check the reads; result unclear; confirm with clinical testing
+  BRCA1 (Fanconi anemia; AR): chr17:43057100 C>T unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  GLA (Fabry disease; XL): chrX:101398000 C>T unknown, ClinVar Pathogenic (No genotype quality or read depth. Confirm with clinical testing)
+  HBA1 (Alpha-thalassemia; AR): chr16:176700 G>A unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  SMN1 (Spinal muscular atrophy; AR): chr5:70951946 C>T unknown, ClinVar Pathogenic; result unclear; confirm with clinical testing
+  Set aside: BTD chr3:15645186 G>C unknown: p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency is a hypomorph allele, shown separately (No genotype quality or read depth. Confirm with clinical testing)
   Deletion and sequence findings across callers: none found; deletions read from step 35's HBA1/HBA2 count; not read: AnnotSV (step 05): no table; step 35's interval table: none; Parascopy's SMN1 count: not resolved
   Carrier list: the ClinVar P/LP hits of this sample in the genes of assets/carrier_genes.tsv (autosomal recessive and X-linked conditions), one person, no partner needed. A carrier of one recessive change is usually healthy; the result matters for a child when a partner carries a change in the same gene (step 39). A hypomorph or pseudodeficiency allele is set aside.
 

@@ -4,7 +4,10 @@ use super::phase::{Evidence, Scope};
 use super::text::{self, EvidenceRows, cell, rows};
 use indexmap::IndexMap;
 use og_cn::catalog::{Catalog, Locus};
-use og_steps::sv::postfilter::{BENIGN_MATCH, CLINICAL_COMMON, ConsensusSupport, Membership};
+use og_steps::sv::postfilter::{
+    CLINICAL_COMMON, CLINICAL_COMMON_EXACT, ConsensusSupport, DISRUPTED_GENES, Membership,
+    SOURCE_FILTER,
+};
 use pycompat::csv::DictRow;
 use pycompat::text::isdigit;
 use std::collections::HashMap;
@@ -35,12 +38,15 @@ pub struct SvRow {
     pub ps: Option<String>,
     pub acmg_class: Option<String>,
     pub genes: Vec<String>,
+    pub filter_passed: Option<bool>,
+    pub disrupted_genes: Vec<String>,
     pub caller: Option<String>,
     /// Callers supporting it in step 22's consensus; `None` without one.
     pub support: Option<i128>,
-    /// The clinical rules set aside SVs with a common reciprocal BED match.
-    /// Legacy checked tables without either evidence column use `Common`.
+    /// The secondary-findings rule sets aside SVs with a common same-type
+    /// BED record at identical boundaries.
     pub common: bool,
+    pub clinical_common: Option<String>,
 }
 
 impl SvRow {
@@ -153,12 +159,20 @@ pub(super) fn read_annotsv_with_rows(
                     .filter(|g| !g.is_empty())
                     .map(str::to_owned)
                     .collect(),
+                filter_passed: evidence(SOURCE_FILTER)
+                    .zip(evidence(DISRUPTED_GENES))
+                    .map(|(filter, _)| matches!(filter, None | Some("" | "." | "PASS"))),
+                disrupted_genes: evidence(DISRUPTED_GENES)
+                    .flatten()
+                    .unwrap_or_default()
+                    .split(';')
+                    .filter(|gene| !gene.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
                 caller: cell(r, "Caller").map(str::to_owned),
                 support,
-                common: match evidence(CLINICAL_COMMON) {
-                    Some(value) => value == Some("yes"),
-                    None => evidence(BENIGN_MATCH).is_none() && cell(r, "Common") == Some("yes"),
-                },
+                common: evidence(CLINICAL_COMMON_EXACT).flatten() == Some("yes"),
+                clinical_common: evidence(CLINICAL_COMMON).flatten().map(str::to_owned),
             }
         })
         .filter(|x| matches!(x.class(), "4" | "5"))
@@ -505,11 +519,14 @@ pub(super) fn read_step35(
     s: &str,
     assets: &str,
     catalog: &str,
+    index: &super::scan::FolderIndex,
     evidence: &mut Evidence,
 ) -> Result<Option<Step35>, String> {
     let paralogs = crate::join(dir, "paralogs");
     let mut tables: Vec<(String, String)> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&paralogs) {
+    if index.allows(&paralogs)
+        && let Ok(entries) = std::fs::read_dir(&paralogs)
+    {
         for e in entries.flatten() {
             let Ok(name) = e.file_name().into_string() else {
                 continue;
@@ -521,7 +538,7 @@ pub(super) fn read_step35(
                 continue;
             };
             let p = crate::join(&paralogs, &name);
-            if !NOT_CATALOG_TABLES.contains(&t) && crate::is_file(&p) {
+            if !NOT_CATALOG_TABLES.contains(&t) && index.is_file(&p) {
                 tables.push((t.to_owned(), p));
             }
         }
@@ -534,12 +551,7 @@ pub(super) fn read_step35(
         side("cyp21a2_psv.tsv"),
         side("cn_dosage.tsv"),
     );
-    let smn = tables
-        .iter()
-        .find(|(t, _)| t == "smn")
-        .map(|(_, p)| p.clone());
-    let any =
-        smn.is_some() || !tables.is_empty() || [&hp, &ip, &cp, &dp].iter().any(crate::is_file);
+    let any = !tables.is_empty() || [&hp, &ip, &cp, &dp].iter().any(|p| index.is_file(p));
     if !any {
         return Ok(None);
     }
@@ -549,7 +561,7 @@ pub(super) fn read_step35(
     } else {
         read_paralog_loci(assets, evidence).unwrap_or_default()
     };
-    let hba = if crate::is_file(&hp) {
+    let hba = if index.is_file(&hp) {
         let table = evidence
             .read_file(
                 Scope::All,
@@ -576,7 +588,7 @@ pub(super) fn read_step35(
     } else {
         None
     };
-    let mut intervals = if crate::is_file(&ip) {
+    let mut intervals = if index.is_file(&ip) {
         evidence
             .read_file(
                 Scope::All,
@@ -671,7 +683,7 @@ pub(super) fn read_step35(
         }
     }
     let mut measured = Vec::new();
-    if crate::is_file(&cp) {
+    if index.is_file(&cp) {
         let table = evidence
             .read_file(
                 Scope::All,
@@ -686,7 +698,7 @@ pub(super) fn read_step35(
             table.get("status").is_some_and(|s| s == "called"),
         ));
     }
-    if crate::is_file(&dp)
+    if index.is_file(&dp)
         && let Some(data) = evidence.read_file(
             Scope::All,
             "Step 35 dosage",
@@ -1101,35 +1113,54 @@ mod tests {
     }
 
     #[test]
-    fn a_call_inside_a_much_larger_common_sv_is_not_read_as_common() {
-        let head = "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tCaller\tExon_edge\tPopulation_AF\tCommon\tBenign_match\tClinical_common\tFORMAT\tS1\n";
+    fn source_filters_agree_with_the_sv_postfilter() {
+        let mut text = String::from(
+            "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tCaller\tExon_edge\tPopulation_AF\tCommon\tGene_name\tSource_filter\tDisrupted_genes\tFORMAT\tS1\n",
+        );
+        for (i, filter) in ["", ".", "PASS", "LowQual"].into_iter().enumerate() {
+            text.push_str(&format!(
+                "{i}\t1\t100\t200\tDEL\t4\tmanta\tno\t\tno\tTEST\t{filter}\tTEST\tGT\t0/1\n"
+            ));
+        }
+        let rows = annotsv("source-filter", &text);
+        assert_eq!(
+            rows.iter().map(|row| row.filter_passed).collect::<Vec<_>>(),
+            [Some(true), Some(true), Some(true), Some(false)]
+        );
+    }
+
+    #[test]
+    fn only_exact_benign_bed_evidence_sets_aside_a_secondary_finding() {
+        let head = "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tCaller\tExon_edge\tPopulation_AF\tCommon\tBenign_match\tClinical_common\tClinical_common_exact\tFORMAT\tS1\n";
         let rows = annotsv(
             "benign-match",
             &[
                 head,
-                "SAME\t1\t100\t200\tDEL\t4\tmanta\tno\t0.05\tyes\tsame\tyes\tGT\t0/1\n",
-                "NESTED\t1\t120\t180\tDEL\t4\tmanta\tno\t0.05\tyes\tcontained\tno\tGT\t0/1\n",
-                "NODATA\t1\t120\t180\tDEL\t4\tmanta\tno\t\tno\tnone\tunknown\tGT\t0/1\n",
+                "SAME\t1\t100\t200\tDEL\t4\tmanta\tno\t0.05\tyes\tsame\tyes\tyes\tGT\t0/1\n",
+                "SHIFTED\t1\t110\t210\tDEL\t4\tmanta\tno\t0.05\tyes\tsame\tyes\tno\tGT\t0/1\n",
+                "NESTED\t1\t120\t180\tDEL\t4\tmanta\tno\t0.05\tyes\tcontained\tno\tno\tGT\t0/1\n",
+                "NODATA\t1\t120\t180\tDEL\t4\tmanta\tno\t\tno\tnone\tunknown\tunknown\tGT\t0/1\n",
             ]
             .concat(),
         );
         let common: Vec<bool> = rows.iter().map(|r| r.common).collect();
-        assert_eq!(common, [true, false, false], "same, contained, no data");
-        // A table written before Benign_match: Common alone decides.
+        assert_eq!(common, [true, false, false, false]);
+        // A table written before exact matches were recorded cannot confirm
+        // that the call has the same boundaries as the common record.
         let rows = annotsv(
             "no-benign-match",
             "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tCaller\tExon_edge\tPopulation_AF\tCommon\n\
              OLD\t1\t120\t180\tDEL\t4\tmanta\tno\t0.05\tyes\n",
         );
-        assert!(rows[0].common);
-        // The two-hit rule: the nested deletion is a second hit, the same-size
-        // common one is not.
+        assert!(!rows[0].common);
+        // Both records still count as local SV evidence when checking whether
+        // a small variant's dosage can be determined.
         let rows = annotsv(
             "benign-match-hits",
             &[
                 head,
-                "SAME\t1\t100\t200\tDEL\t4\tmanta\tno\t0.05\tyes\tsame\tyes\tGT\t0/1\n",
-                "NESTED\t1\t120\t180\tDEL\t4\tmanta\tno\t0.05\tyes\tcontained\tno\tGT\t0/1\n",
+                "SAME\t1\t100\t200\tDEL\t4\tmanta\tno\t0.05\tyes\tsame\tyes\tyes\tGT\t0/1\n",
+                "NESTED\t1\t120\t180\tDEL\t4\tmanta\tno\t0.05\tyes\tcontained\tno\tno\tGT\t0/1\n",
             ]
             .concat(),
         );

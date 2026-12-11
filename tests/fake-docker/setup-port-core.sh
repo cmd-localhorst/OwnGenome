@@ -76,8 +76,11 @@ compare() {
     fi
     echo "$RC" > "${CASE_WORK}/${name}-${side}.rc"
     sed "s|${g}|G|g" "${CASE_WORK}/${name}-${side}.out" > "${CASE_WORK}/${name}-${side}.said"
+    # The installer identifies a container by process ID, timestamp and sequence.
+    # Compare its operation and sequence across the two invocations.
     tail -n "+$((start + 1))" "$FAKE_DOCKER_LOG" |
-      sed -E "s|${g}|G|g; s/\.bwa-index\.[A-Za-z0-9]{6}/.bwa-index.STAGE/g" > "${CASE_WORK}/${name}-${side}.calls"
+      sed -E "s|${g}|G|g; s/\.bwa-index\.[A-Za-z0-9]{6}/.bwa-index.STAGE/g" |
+      sed -E 's/og-setup-[0-9]+-[0-9]+-([0-9]+)([[:space:]]|$)/og-setup-PID-TIME-\1\2/g' > "${CASE_WORK}/${name}-${side}.calls"
     if [ -d "$g" ]; then side_tree "$g" > "${CASE_WORK}/${name}-${side}.tree"; else : > "${CASE_WORK}/${name}-${side}.tree"; fi
     want_calls=$calls
     [ "$side" = og ] && want_calls=$((calls + 1))

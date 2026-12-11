@@ -12,6 +12,8 @@
 # sha256sum gives the files setup.sh checks by digest their pinned values.
 # shellcheck source=../../scripts/ci/fake-docker/lib.sh
 . "${REPO_ROOT:?}/scripts/ci/fake-docker/lib.sh"
+
+use_output_hook
 # shellcheck source=../../versions.env
 . "${REPO_ROOT}/versions.env"
 seed_clinical_downloads
@@ -67,11 +69,13 @@ seed_installed() {
     printf 'x\n' > "${r}/${u}"
   done
   printf 'x\n' > "${g}/gnomad_mito/${GNOMAD_MITO_URL##*/}"
-  # Step 11's panel with its index, as setup.sh leaves it.
+  # Step 11's panel with its index and setup's record of that index, as
+  # setup.sh leaves them.
   mkdir -p "${g}/roh_af"
   printf 'x\n' > "${g}/roh_af/${ROH_AF_PANEL_URL##*/}"
   printf 'x\n' > "${g}/roh_af/${ROH_AF_PANEL_URL##*/}.tbi"
-  printf 'release=%s eh=%s loci=%s converter=og-str-catalog-1 extra=off\n' \
+  printf 'panel=%s tbi=%s\n' "$fixture_sha" "$fixture_sha" > "${g}/roh_af/${ROH_AF_PANEL_URL##*/}.tbi.checked"
+  printf 'release=%s eh=%s loci=%s converter=og-str-catalog-3 extra=off\n' \
     "$STRCHIVE_VERSION" "$STRCHIVE_EH_SHA256" "$STRCHIVE_LOCI_SHA256" > "${r}/strchive-${STRCHIVE_VERSION}/catalog.stamp"
   [ "${2:-}" = no-annotsv ] && return 0
   mkdir -p "${a}/Annotations_Human/Genes/GRCh38" "${a}/Annotations_Human/SVincludedInFt/BenignSV/GRCh38"
@@ -246,6 +250,31 @@ output_has empty-pcgr '^  - PCGR/CPSR bundle .* \(step 17\)$'
 output_has empty-pcgr '^      retry: .* --clinical-data '
 output_lacks empty-pcgr 'PCGR/CPSR bundle already present'
 [ ! -e "$G/pcgr_data/${PCGR_DATA_BUNDLE}/data/grch38" ] || fail 'og overlaid an incomplete PCGR bundle'
+
+# A PCGR bundle can become ready after an unsuccessful disk check. The run
+# still exits 3 even with no missing items, and has no cleanup to perform.
+G="${CASE_WORK}/pcgr-disk-failure"
+seed_parity "$G"
+bundle="$G/pcgr_data/${PCGR_DATA_BUNDLE}"
+rmdir "$bundle/data/grch38" "$bundle/data" "$bundle"
+mkdir -p "${CASE_WORK}/pcgr-bin"
+cat > "${CASE_WORK}/pcgr-bin/df" <<'DF'
+#!/usr/bin/env bash
+set -eu
+if [ "$2" = "${PCGR_FIXTURE_BUNDLE%/*}" ]; then
+  mkdir -p "$PCGR_FIXTURE_BUNDLE/data/grch38"
+  exit 1
+fi
+exec "$REAL_DF" "$@"
+DF
+chmod +x "${CASE_WORK}/pcgr-bin/df"
+run_expect 3 pcgr_disk_failure env PATH="${CASE_WORK}/pcgr-bin:$PATH" \
+  PCGR_FIXTURE_BUNDLE="$bundle" REAL_DF="$(command -v df)" "$SETUP" "$G"
+output_has pcgr_disk_failure 'Cannot read free space for PCGR/CPSR bundle'
+output_has pcgr_disk_failure '^  Setup finished: core ready, clinical data setup incomplete$'
+output_has pcgr_disk_failure 'Setup exits with status 3: a partial setup'
+output_lacks pcgr_disk_failure 'cleanup pending|Fix the download cleanup problem|Setup complete|^Missing \('
+[ -d "$bundle/data/grch38" ] || fail 'the failed disk check did not publish the synthetic PCGR bundle'
 
 # Run a fresh VEP extraction through the default entry point. A Bash writer
 # would trip the hook in common.sh, or pass a stage outside homo_sapiens.

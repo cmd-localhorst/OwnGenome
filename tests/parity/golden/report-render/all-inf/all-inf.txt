@@ -27,11 +27,14 @@
 ## Repeat Expansions (ExpansionHunter)
 ---
   Loci in output: 9
-  Outside the normal range (Stranger): 2
-    FMR1     58  premutation
+  Repeat results to review: 3
+    FMR1     58  clinical significance uncertain (Stranger: premutation)
+      The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://doi.org/10.1038/s41436-021-01115-y)
       FMR1 motif count: interrupted: AGG
     RFC1     >=400/>=500  full_mutation
       RFC1 motif count: pathogenic: AAGGG dominant
+    ATXN1    30/37  clinical significance uncertain (Stranger: normal)
+      The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://www.ncbi.nlm.nih.gov/books/NBK1184/)
   Not graded (no thresholds in the catalog): 1 (EXTRA1: no published range)
   Not graded: the repeat catalog gives these loci no thresholds (for MUC1, CEL, TYMS and PLIN4 the reference repeat is longer than 300 bases, so no short read spans it), so Stranger gives them no status. Not graded is not normal (docs/09-str-expansions.md).
   CFTR intron 9 (legacy IVS8) TG and poly-T tract: TG11/TG12 5T/7T
@@ -45,9 +48,9 @@
   Every locus (key loci first): repeat count, Stranger status, notes
     DMPK     not in output -
     HTT      17/20      normal,normal  normal max 26
-    FMR1     58         premutation  low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 55-60; normal max 44; FMR1 motif count: interrupted: AGG
-    C9ORF72  .          -  no call
-    ATXN1    30/37      not sized  size not determined (flanking reads only), interval 30-30/35-40; normal max 35
+    FMR1     58         clinical significance uncertain (Stranger: premutation)  low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 55-60; Stranger normal max 44; The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://doi.org/10.1038/s41436-021-01115-y); FMR1 motif count: interrupted: AGG
+    C9ORF72  .          no call  no call
+    ATXN1    30/37      clinical significance uncertain (Stranger: normal)  size not determined (flanking reads only), interval 30-30/35-40; Stranger normal max 35; The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://www.ncbi.nlm.nih.gov/books/NBK1184/)
     CFTR_T   5/7        -
     CFTR_TG  11/12      -
     EXTRA1   8/9        not graded  low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 8-8/9-9; no thresholds in the catalog (no published range)

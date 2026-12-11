@@ -13,7 +13,7 @@
 
 B="${GENOME_DIR}/${SAMPLE}/pypgx"
 N="${GENOME_DIR}/nf-hardening/${SAMPLE}/pypgx"
-HEAD=$'Gene\tDiplotype\tPhenotype\tCNV_call\tSource\tStatus\tDefining_variants\tMin_GQ\tWeakest_variant\tDefining_filter\tQuality'
+HEAD=$'Gene\tDiplotype\tPhenotype\tCNV_call\tSource\tStatus\tDefining_variants\tMin_GQ\tWeakest_variant\tDefining_filter\tQuality\tCore_dosage'
 for side in "step 32:${B}" "PYPGX module:${N}"; do
   name=${side%%:*} dir=${side#*:}
   tsv="${dir}/${SAMPLE}_pypgx_summary.tsv"

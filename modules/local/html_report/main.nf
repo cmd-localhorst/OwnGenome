@@ -26,7 +26,8 @@
     (the confirmed mtDNA variants step 20's section names), the paralog
     catalogs assets/paralog_loci.tsv and assets/paraphase_genes.tsv,
     assets/steps.tsv (the step catalogue) and assets/pgs_scores.tsv (the PGS
-    score list, which names the academic-only scores a run left out). Every
+    score list, which names the academic-only scores a run left out), and
+    assets/str_penetrance_ranges.tsv (the reduced-penetrance ranges). Every
     <id>_<table>_copy_number.tsv of step 35 goes to paralogs/, and so
     do step 35's <id>_cn_intervals.tsv, <id>_cn_dosage.tsv,
     <id>_cyp21a2_psv.tsv and <id>_smn1_marker.tsv; step 46's <id>_lpa_kiv2.tsv
@@ -131,7 +132,7 @@ def report_layout(meta) {
             ${id}_mei.tsv|${id}_mei_sites.tsv|${id}_megane.vcf)            place mei "\$f" ;;
             ${id}_mocha.tsv|${id}_mocha_summary.tsv)      place mosaic "\$f" ;;
             ${id}_couple_carrier.tsv)                     place couple "\$f" ;;
-            acmg_sf.tsv|carrier_genes.tsv|callability_genes.tsv|mito_confirmed.tsv|paralog_loci.tsv|paraphase_genes.tsv|steps.tsv|pgs_scores.tsv|par_grch38.bed) mkdir -p assets && ln -s "\$(readlink -f "\$f")" assets/ ;;
+            acmg_sf.tsv|carrier_genes.tsv|callability_genes.tsv|mito_confirmed.tsv|paralog_loci.tsv|paraphase_genes.tsv|steps.tsv|pgs_scores.tsv|par_grch38.bed|str_penetrance_ranges.tsv) mkdir -p assets && ln -s "\$(readlink -f "\$f")" assets/ ;;
             *) echo "ERROR: HTML_REPORT got an input it has no place for: \$(basename "\$f")" >&2; exit 1 ;;
         esac
     done

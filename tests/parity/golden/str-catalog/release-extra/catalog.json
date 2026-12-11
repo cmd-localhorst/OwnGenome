@@ -675,8 +675,13 @@
   "LocusStructure": "(CGG)*",
   "ReferenceRegion": "chr12:50505001-50505024",
   "VariantType": "Repeat",
-  "NormalMax": 23,
-  "PathologicMin": 273,
+  "NoThresholds": "STRchive evidence is Disputed",
+  "Evidence": [
+   "Disputed"
+  ],
+  "AssociationType": [
+   "Mendelian"
+  ],
   "Disease": "FRA12A",
   "InheritanceMode": "AD",
   "Source": "STRchive",
@@ -803,8 +808,13 @@
   "LocusStructure": "(CGG)*",
   "ReferenceRegion": "chr15:22786677-22786703",
   "VariantType": "Repeat",
-  "NormalMax": 10,
-  "PathologicMin": 11,
+  "NoThresholds": "STRchive evidence is Disputed",
+  "Evidence": [
+   "Disputed"
+  ],
+  "AssociationType": [
+   "Modifier"
+  ],
   "Disease": "ALS",
   "InheritanceMode": "AD",
   "Source": "STRchive",
@@ -816,8 +826,13 @@
   "LocusStructure": "(CT)*",
   "ReferenceRegion": "chr15:34419425-34419451",
   "VariantType": "Repeat",
-  "NormalMax": 13,
-  "PathologicMin": 190,
+  "NoThresholds": "STRchive describes a risk association without a Mendelian classification",
+  "Evidence": [
+   "Provisional"
+  ],
+  "AssociationType": [
+   "Risk"
+  ],
   "Disease": "aFTLD-U",
   "Source": "STRchive",
   "SourceId": "aFTLD-U_GOLGA8A",
@@ -1263,8 +1278,13 @@
    "DMD",
    "DMD_T"
   ],
-  "NormalMax": 33,
-  "PathologicMin": 59,
+  "NoThresholds": "STRchive evidence is Refuted",
+  "Evidence": [
+   "Refuted"
+  ],
+  "AssociationType": [
+   "Mendelian"
+  ],
   "PathologicRegion": "chrX:31284557-31284605",
   "Disease": "DMD",
   "InheritanceMode": "XR",
@@ -1290,10 +1310,7 @@
   "LocusStructure": "(AGAGGG)*",
   "ReferenceRegion": "chrX:71453054-71453131",
   "VariantType": "Repeat",
-  "NormalMax": 12,
-  "PathologicMin": 35,
-  "Disease": "XDP",
-  "InheritanceMode": "XR",
+  "NoThresholds": "the reference repeat is outside the disease-associated TAF1 SVA insertion",
   "Source": "STRchive",
   "SourceId": "XDP_TAF1",
   "SourceDisplay": "STRchive-pinned"

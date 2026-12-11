@@ -6,28 +6,22 @@
     so every stop names the sample and says how to fix the file. The
     sample count, build and FORMAT order checks stop here on invalid input.
 
-    FILTER values. ClinVar screen, clinical filter and slivar keep only
-    FILTER=PASS records. A VCF from a caller that leaves FILTER as '.'
-    (unfiltered GATK HaplotypeCaller, FreeBayes) would give zero records
-    everywhere and a report with zero hits. FILTER_STATUS:
-      pass        — at least one PASS record; the VCF is used as given
-      no_pass     — no PASS record; main.nf stops the run naming the sample
-                    (also with --allow_unfiltered when no record has FILTER '.',
-                    since the relaxed copy would still have no PASS record)
-      unfiltered  — no PASS record, at least one FILTER '.' record, and
-                    --allow_unfiltered is set: a copy with
-                    FILTER '.' rewritten to PASS is emitted, which is what
-                    `bcftools view -f .,PASS` would select (records with any
-                    other FILTER value stay excluded)
+    FILTER values. Clinical filter and slivar keep only FILTER=PASS records.
+    FILTER_STATUS:
+      pass         — at least one PASS record; the VCF is used as given
+      no_pass      — no PASS record and neither fallback applies; main.nf
+                     stops the run naming the sample
+      unfiltered   — --allow_unfiltered enables the PASS copy for all steps
+                     when the VCF has FILTER '.' records
+      array_review — a tagged all-dot chip-to-vcf export gets a PASS copy
+                     for clinical filter and slivar. PGx requires opt-in.
+    The working copy rewrites FILTER '.' to PASS and preserves other FILTER
+    values and the source tag.
     The fallback applies only when the file has no PASS record at all, and
     the log says so. A file with some PASS records is never relaxed.
 
-    Contig names. The steps expect GRCh38 names with chr (chr1, chrM). With
-    Ensembl names (1, MT) the mito haplogroup file comes out empty and chrX
-    segments leak into the autosomal ROH summary, both with exit 0.
-    CONTIG_STYLE is chr when any contig holding records starts with chr,
-    other when none does, unknown when the index lists none; CONTIGS_SEEN
-    holds the first five, for the message.
+    Contig names. Harmonize supported primary aliases with the GRCh38
+    reference. A canonical name and one of its aliases cannot coexist.
 
     gVCF. PharmCAT refuses a gVCF, and it decides by the file name too
     (.g.vcf, .genomic.vcf). GVCF:
@@ -75,10 +69,12 @@ process VCF_PRECHECK {
     tuple val(meta), path(vcf), path(vcf_index)
     path reference
     path reference_fai
+    path validator
 
     output:
-    tuple val(meta), env('FILTER_STATUS'), env('FILTER_COUNTS'),
-                     env('CONTIG_STYLE'), env('CONTIGS_SEEN'), env('GVCF'),  emit: status
+    tuple val(meta), env('FILTER_STATUS'), env('FILTER_COUNTS'), env('GVCF'), emit: status
+    tuple val(meta), path("checked/${vcf.name}"),
+                     path("checked/${vcf.name}.${vcf_index.name.tokenize('.').last()}"), emit: prepared
     tuple val(meta), path("${meta.id}.unfiltered_as_pass.vcf.gz"),
                      path("${meta.id}.unfiltered_as_pass.vcf.gz.tbi"), emit: relaxed, optional: true
     path "versions.yml",                                              emit: versions
@@ -87,17 +83,14 @@ process VCF_PRECHECK {
     task.ext.when == null || task.ext.when
 
     script:
-    def allow_unfiltered = params.allow_unfiltered ? 'true' : 'false'
+    def allow_unfiltered = params.allow_unfiltered?.toString() == 'true' ? 'true' : 'false'
+    def index_type = vcf_index.name.endsWith('.csi') ? 'csi' : 'tbi'
     """
-    # Contigs that hold records, from the index (no pass over the file)
-    bcftools index -s ${vcf} | awk '\$3 > 0 { print \$1 }' > contigs.txt || true
-    CONTIGS_SEEN=\$(awk 'NR <= 5' contigs.txt | paste -sd, -)
-    if grep -q '^chr' contigs.txt; then
-        CONTIG_STYLE=chr
-    elif [ -s contigs.txt ]; then
-        CONTIG_STYLE=other
-    else
-        CONTIG_STYLE=unknown
+    mkdir checked
+    bash "${validator}" normalize "${vcf}" "${reference_fai}" VCF "checked/${vcf.name}" ${index_type}
+    if [ ! -e "checked/${vcf.name}" ]; then
+        ln -s "\$PWD/${vcf}" "checked/${vcf.name}"
+        ln -s "\$PWD/${vcf_index}" "checked/${vcf.name}.${index_type}"
     fi
 
     # gVCF: by name (PharmCAT's own rule), by header, or by reference blocks
@@ -105,7 +98,7 @@ process VCF_PRECHECK {
     case "${vcf.name}" in
         *.g.vcf*|*.genomic.vcf*) GVCF=name ;;
     esac
-    bcftools view -h ${vcf} > header.txt
+    bcftools view -h "checked/${vcf.name}" > header.txt
 
     # One sample per row: the #CHROM columns after FORMAT are the samples
     awk -F'\\t' '/^#CHROM/ { for (i = 10; i <= NF; i++) print \$i }' header.txt > samples.txt
@@ -167,7 +160,7 @@ process VCF_PRECHECK {
     # spot VCF declares the reference's contigs, which bcftools norm needs to
     # write a record.
     if [ "\$(cat build_lengths.txt)" -eq 0 ]; then
-        bcftools head -h 0 -n 1000 ${vcf} \\
+        bcftools head -h 0 -n 1000 "checked/${vcf.name}" \\
             | awk -F'\\t' 'NR == FNR { ref[\$1] = 1; next } (\$1 in ref)' ${reference_fai} - \\
             > spot_records.txt
         awk -F'\\t' 'NR == FNR { c = c "##contig=<ID=" \$1 ",length=" \$2 ">\\n"; next }
@@ -210,7 +203,7 @@ process VCF_PRECHECK {
     # One streaming pass: FILTER counts, reference blocks and FORMAT order.
     # Consume every record even on error, so pipefail returns exit 2 instead
     # of an upstream SIGPIPE. Keep only the first offending locus, not rows.
-    bcftools view -H ${vcf} \\
+    bcftools view -H "checked/${vcf.name}" \\
         | awk -F'\\t' -v has_end="\${HAS_END}" -v sample='${meta.id}' -v file='${vcf.name}' '
             { if (\$7 == "PASS") p++; else if (\$7 == ".") d++; else o++ }
             has_end && \$8 ~ /(^|;)END=[0-9]+(;|\$)/ && (\$5 == "<*>" || \$5 == "<NON_REF>" || \$5 == ".") { b++ }
@@ -234,19 +227,26 @@ process VCF_PRECHECK {
     if [ "\${N_BLOCKS}" -gt 0 ]; then
         GVCF=blocks
     fi
-    echo "${meta.id}: contigs \${CONTIG_STYLE} (\${CONTIGS_SEEN}), gVCF \${GVCF}, reference-block records \${N_BLOCKS}"
+    echo "${meta.id}: gVCF \${GVCF}, reference-block records \${N_BLOCKS}"
 
     if [ "\${N_PASS}" -gt 0 ]; then
         FILTER_STATUS=pass
-    elif [ "${allow_unfiltered}" = "true" ] && [ "\${N_DOT}" -gt 0 ]; then
+    elif [ "\${N_DOT}" -eq 0 ]; then
+        FILTER_STATUS=no_pass
+    elif [ "${allow_unfiltered}" = "true" ]; then
         FILTER_STATUS=unfiltered
-        echo "WARNING: ${meta.id} has no PASS record; --allow_unfiltered set, treating FILTER '.' as PASS" >&2
-        bcftools view ${vcf} \\
+    elif [ "\${N_OTHER}" -eq 0 ] && grep -Fxq '##source=OwnGenome-chip-to-vcf' header.txt; then
+        FILTER_STATUS=array_review
+    else
+        FILTER_STATUS=no_pass
+    fi
+
+    if [ "\${FILTER_STATUS}" = "unfiltered" ] || [ "\${FILTER_STATUS}" = "array_review" ]; then
+        echo "WARNING: ${meta.id} has no PASS record (\${FILTER_STATUS}), treating FILTER '.' as PASS in the working copy" >&2
+        bcftools view "checked/${vcf.name}" \\
             | awk -F'\\t' -v OFS='\\t' '/^#/ { print; next } \$7 == "." { \$7 = "PASS" } { print }' \\
             | bcftools view -Oz -o ${meta.id}.unfiltered_as_pass.vcf.gz
         bcftools index -t ${meta.id}.unfiltered_as_pass.vcf.gz
-    else
-        FILTER_STATUS=no_pass
     fi
 
     cat <<-END_VERSIONS > versions.yml
@@ -259,9 +259,9 @@ process VCF_PRECHECK {
     """
     FILTER_STATUS=pass
     FILTER_COUNTS="stub"
-    CONTIG_STYLE=chr
-    CONTIGS_SEEN=stub
     GVCF=none
+    mkdir checked
+    touch "checked/${vcf.name}" "checked/${vcf.name}.${vcf_index.name.tokenize('.').last()}"
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

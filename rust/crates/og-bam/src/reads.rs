@@ -64,6 +64,8 @@ pub trait ReadView {
     fn seq_len(&self) -> usize;
     /// The read base at `i`, `None` past the sequence's end.
     fn base(&self, i: usize) -> Option<u8>;
+    /// The Phred base quality, when one was recorded.
+    fn base_quality(&self, i: usize) -> Option<u8>;
     fn qname(&self) -> &[u8];
     /// The SA tag's text; `None` when the read has none, or one that is not text.
     fn sa(&self) -> Option<&str>;
@@ -92,6 +94,9 @@ impl ReadView for Record {
     fn base(&self, i: usize) -> Option<u8> {
         (i < Record::seq_len(self)).then(|| self.seq()[i])
     }
+    fn base_quality(&self, i: usize) -> Option<u8> {
+        self.qual().get(i).copied().filter(|&q| q != u8::MAX)
+    }
     fn qname(&self) -> &[u8] {
         Record::qname(self)
     }
@@ -119,7 +124,7 @@ impl Filter {
         skip_supplementary: false,
         min_mapq: 0,
     };
-    /// `og comphet phase`: primary alignments of MAPQ 20 or more.
+    /// `og comphet phase`: primary alignments with known MAPQ of at least 20.
     pub const PHASE: Filter = Filter {
         skip_supplementary: true,
         min_mapq: 20,
@@ -130,7 +135,8 @@ impl Filter {
         !(r.has(never)
             || r.raw_cigar().is_empty()
             || (self.skip_supplementary && r.has(flag::SUPPLEMENTARY))
-            || r.mapq() < self.min_mapq)
+            || r.mapq() < self.min_mapq
+            || (self.min_mapq > 0 && r.mapq() == u8::MAX))
     }
 }
 
@@ -220,6 +226,22 @@ enum Cell {
 /// when every gap base is aligned; an insertion by the bases inserted after
 /// the last anchor base, its reference when none are.
 pub fn allele_at(r: &impl ReadView, site: &Site) -> Option<Seen> {
+    allele_at_with(r, site, |i| r.base(i))
+}
+
+/// What the read shows when every supporting base has sufficient quality.
+pub fn allele_at_with_quality(r: &impl ReadView, site: &Site, min_baseq: u8) -> Option<Seen> {
+    allele_at_with(r, site, |i| {
+        r.base_quality(i).filter(|&q| q >= min_baseq)?;
+        r.base(i)
+    })
+}
+
+fn allele_at_with(
+    r: &impl ReadView,
+    site: &Site,
+    read_base: impl Fn(usize) -> Option<u8>,
+) -> Option<Seen> {
     if r.seq_len() == 0 || site.shape == Shape::Never {
         return None;
     }
@@ -227,7 +249,7 @@ pub fn allele_at(r: &impl ReadView, site: &Site) -> Option<Seen> {
     let hi = site.pos0 + site.ref_len; // inclusive: the base after REF
     let width = usize::try_from(hi - lo + 1).ok()?;
     let mut cells = vec![Cell::Absent; width];
-    let mut ins: Vec<Option<Vec<u8>>> = vec![None; width];
+    let mut ins = vec![None; width];
     let at = |p: i64| usize::try_from(p - lo).ok().filter(|&i| i < width);
     let (mut rp, mut q) = (r.pos(), 0usize);
     for (code, len) in ops(r.raw_cigar()) {
@@ -239,26 +261,30 @@ pub fn allele_at(r: &impl ReadView, site: &Site) -> Option<Seen> {
             op::M | op::EQ | op::DIFF => {
                 for p in rp.max(lo)..(rp + len).min(hi + 1) {
                     let i = usize::try_from(p - rp).ok()?;
-                    cells[at(p)?] = Cell::Base(r.base(q + i)?);
+                    if let Some(b) = read_base(q + i) {
+                        cells[at(p)?] = Cell::Base(b);
+                    }
                 }
                 rp += len;
                 q += n;
             }
             op::INS => {
                 if let Some(k) = at(rp - 1) {
-                    let got = ins[k].get_or_insert_with(Vec::new);
-                    for i in 0..n {
-                        got.push(r.base(q + i)?);
-                    }
+                    // Retain the presence of an insertion even when a
+                    // low-quality inserted base makes its sequence unknown.
+                    ins[k]
+                        .get_or_insert_with(Vec::new)
+                        .extend((q..q + n).map(&read_base));
                 }
                 q += n;
             }
-            op::DEL | op::SKIP => {
+            op::DEL => {
                 for p in rp.max(lo)..(rp + len).min(hi + 1) {
                     cells[at(p)?] = Cell::Deleted;
                 }
                 rp += len;
             }
+            op::SKIP => rp += len,
             op::SOFT => q += n,
             _ => {}
         }
@@ -290,19 +316,14 @@ pub fn allele_at(r: &impl ReadView, site: &Site) -> Option<Seen> {
             bases(lo, lo + site.anchor)?;
             if let Shape::Ins(inserted) = shape {
                 base(last + 1)?;
-                let got: String = ins[at(last)?]
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|b| char::from(b.to_ascii_uppercase()))
-                    .collect();
-                return if &got == inserted {
-                    Some(Seen::Alt)
-                } else if got.is_empty() {
-                    Some(Seen::Ref)
-                } else {
-                    None
+                let Some(got) = &ins[at(last)?] else {
+                    return Some(Seen::Ref);
                 };
+                let matches = got.len() == inserted.len()
+                    && got.iter().zip(inserted.bytes()).all(|(base, expected)| {
+                        base.is_some_and(|base| base.eq_ignore_ascii_case(&expected))
+                    });
+                return matches.then_some(Seen::Alt);
             }
             if ins[at(last)?].is_some() || base(hi).is_none() {
                 return None;
@@ -423,6 +444,7 @@ pub struct SamRead {
     pub mapq: u8,
     pub cigar: Vec<u32>,
     pub seq: Vec<u8>,
+    pub qual: Vec<u8>,
     pub sa: Option<String>,
 }
 
@@ -455,6 +477,11 @@ impl SamRead {
                 Vec::new()
             } else {
                 f[9].as_bytes().to_vec()
+            },
+            qual: if f[10] == "*" {
+                Vec::new()
+            } else {
+                f[10].bytes().map(|q| q.saturating_sub(b'!')).collect()
             },
             sa: f[11..]
                 .iter()
@@ -493,6 +520,9 @@ impl ReadView for SamRead {
     fn base(&self, i: usize) -> Option<u8> {
         self.seq.get(i).copied()
     }
+    fn base_quality(&self, i: usize) -> Option<u8> {
+        self.qual.get(i).copied()
+    }
     fn qname(&self) -> &[u8] {
         &self.qname
     }
@@ -519,12 +549,17 @@ pub(crate) mod tests {
     /// A mapped read at 0-based `pos` with a CIGAR and bases.
     pub(crate) fn read(name: &str, pos: i64, cigar: &str, seq: &[u8]) -> SamRead {
         let line = format!(
-            "{name}\t0\tchrT\t{}\t60\t{cigar}\t*\t0\t0\t{}\t*",
+            "{name}\t0\tchrT\t{}\t60\t{cigar}\t*\t0\t0\t{}\t{}",
             pos + 1,
             if seq.is_empty() {
                 "*".to_owned()
             } else {
                 String::from_utf8_lossy(seq).into_owned()
+            },
+            if seq.is_empty() {
+                "*".into()
+            } else {
+                "I".repeat(seq.len())
             }
         );
         SamRead::parse(&line).unwrap()

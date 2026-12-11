@@ -223,6 +223,8 @@ fn html_problems(page: &str, what: &str) -> Vec<String> {
     for rule in [
         ".tscroll { overflow-x: auto; max-width: 100%; }",
         "main { overflow-wrap: anywhere; }",
+        // On screen a table cell keeps its words and numbers whole (#698).
+        ".tscroll th, .tscroll td { max-width: 24rem; overflow-wrap: break-word; }",
         ".sec, .card { min-width: 0; }",
         ".skip:focus { top: 8px; }",
         "@media print { .toc-fold, .skip { display: none; } .tscroll { overflow: visible; } }",
@@ -275,6 +277,10 @@ fn the_detectors_fail_on_the_old_frame() {
         mangle(REGION, "<div class=\"x\" aria-label=\""),
         mangle("</table></div>", "</table>"),
         mangle("main { overflow-wrap: anywhere; }", ""),
+        mangle(
+            ".tscroll th, .tscroll td { max-width: 24rem; overflow-wrap: break-word; }",
+            "",
+        ),
         // A second region named like the first.
         mangle(
             "</table></div>",

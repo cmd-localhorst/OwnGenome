@@ -23,7 +23,7 @@ fn table() -> Vec<Contraindication> {
 
 fn hit(gene: &str, pos: &str, alt: &str, genotype: &str) -> ClinvarHit {
     ClinvarHit {
-        chrom: "chr13".to_owned(),
+        chrom: if gene == "HPRT1" { "chrX" } else { "chr13" }.to_owned(),
         pos: pos.to_owned(),
         ref_: "G".to_owned(),
         alt: alt.to_owned(),
@@ -67,8 +67,25 @@ fn one_heterozygous_urea_cycle_hit_is_a_note() {
 }
 
 #[test]
+fn isolated_heterozygous_hprt1_does_not_trigger_a_deficiency_warning() {
+    for gt in ["0/1", "1|0", "1/."] {
+        let out = lines(&[hit("HPRT1", "134499000", "A", gt)]);
+        assert!(warnings(&out).is_empty(), "{gt}: {out:#?}");
+        assert!(out.iter().any(|l| l.contains("NOTE:")), "{gt}: {out:#?}");
+    }
+    for gt in ["1", "1/1", "1|1", "hom"] {
+        let out = lines(&[hit("HPRT1", "134499000", "A", gt)]);
+        assert_eq!(warnings(&out).len(), 1, "{gt}: {out:#?}");
+        assert!(
+            warnings(&out)[0].contains("mycophenolic acid"),
+            "{gt}: {out:#?}"
+        );
+    }
+}
+
+#[test]
 fn both_copies_or_two_variants_in_a_urea_cycle_gene_warn() {
-    for gt in ["1/1", "1|1", "1"] {
+    for gt in ["1/1", "1|1", "hom"] {
         let out = lines(&[hit("ASS1", "40000000", "A", gt)]);
         assert_eq!(warnings(&out).len(), 1, "{gt}: {out:#?}");
         assert!(
@@ -76,18 +93,16 @@ fn both_copies_or_two_variants_in_a_urea_cycle_gene_warn() {
             "{gt}: {out:#?}"
         );
     }
-    // Step 06 splits a 1/2 record into 1/. and ./1: the missing allele is
-    // the other ALT, so both copies are changed.
-    for gt in ["1/.", "./1"] {
+    // One pathogenic row can only establish the allele it describes.
+    for gt in ["1/.", "./1", "1", "1/2"] {
         let out = lines(&[hit("ASS1", "40000000", "A", gt)]);
-        assert_eq!(
-            warnings(&out),
-            [format!(
-                "WARNING: valproic acid -- ASS1 chr13:40000000 G>A, genotype {gt}, ClinVar Pathogenic, both copies changed in this recessive gene (the other copy is not the reference); ON THE MEDICATION LIST."
-            )],
+        assert!(warnings(&out).is_empty(), "{gt}: {out:#?}");
+        assert!(out.iter().any(|l| l.contains("NOTE:")), "{gt}: {out:#?}");
+        assert!(
+            out.iter()
+                .any(|l| l.contains("second pathogenic copy is unresolved")),
             "{gt}: {out:#?}"
         );
-        assert!(!out.iter().any(|l| l.contains("NOTE:")), "{gt}: {out:#?}");
     }
     // Two variants in trans, at two positions or as the two alleles of one
     // split multi-allelic site: one WARNING for each.

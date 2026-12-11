@@ -12,7 +12,8 @@
 
 use super::text::{self, ReadError, digits, format_map, gt_of, info_map, py_max};
 use indexmap::IndexMap;
-use og_clinvar::{ReviewStatus, combined_note, zygosity};
+pub use og_clinvar::array_source;
+use og_clinvar::{ReviewStatus, combined_note, unverified_call, zygosity};
 use pycompat::json::Value;
 use std::collections::HashMap;
 
@@ -70,6 +71,10 @@ pub type VarKey = (String, i128, String, String);
 /// The hits VCF's call floor and data lines.
 pub type HitRecords = (Floor, Vec<Vec<String>>);
 
+// Carry a file-level array declaration with the parsed hits. This internal
+// token keeps HitRecords and all published VCF/TSV fields compatible.
+const ARRAY_ROW: &str = "PGP_OWNGENOME_ARRAY";
+
 /// The hits VCF, read once: its call floor and its data lines.
 #[derive(Debug, Clone)]
 pub struct HitsVcf {
@@ -99,9 +104,11 @@ impl HitsVcf {
     ) -> HitsVcf {
         let mut floor = Floor::default();
         let mut header = true;
+        let mut array = false;
         let mut recs: Vec<Vec<String>> = Vec::new();
         let read = text::each_line(&path, |l| {
             header &= l.starts_with("##");
+            array |= header && array_source(l);
             if header && l.starts_with("##PGP_CALL_FLOOR=") {
                 floor_values(l, false, &mut floor);
             }
@@ -109,13 +116,35 @@ impl HitsVcf {
                 && !l.is_empty()
                 && let Some(fields) = rows.row(text::vcf_fields(l))
             {
-                recs.push(fields.into_iter().map(str::to_owned).collect());
+                let mut record: Vec<String> = fields.into_iter().map(str::to_owned).collect();
+                if array && let Some(info) = record.get_mut(7) {
+                    if info.as_str() == "." {
+                        info.clear();
+                    } else if !info.is_empty() {
+                        info.push(';');
+                    }
+                    info.push_str(ARRAY_ROW);
+                }
+                recs.push(record);
             }
         })
         .map(|()| (floor, recs))
         .map_err(|e: ReadError| e.unreadable(&path));
         HitsVcf { path, rel, read }
     }
+}
+
+/// Check source metadata without reading a whole sample VCF.
+pub(super) fn has_array_header(path: &str) -> bool {
+    use std::io::BufRead;
+    let Ok(reader) = og_io::open(path) else {
+        return false;
+    };
+    reader
+        .lines()
+        .map_while(Result::ok)
+        .take_while(|line| line.starts_with("##"))
+        .any(|line| array_source(&line))
 }
 
 /// One hit as `clinvar_row` reads it.
@@ -134,12 +163,23 @@ pub struct Hit {
     pub dp: Option<i128>,
     pub gq: Option<i128>,
     pub low_confidence: bool,
+    pub call_evidence: Option<&'static str>,
     pub frequency: Option<Frequency>,
     pub cdna: Option<Value>,
     /// The conditions ClinVar names for the allele; `None` when the record
     /// carries neither `CLNDN` nor `CLNDISDB` (a hits VCF written before
     /// step 06 kept them, or a hand-built ClinVar file without them).
     pub conditions: Option<Vec<Condition>>,
+}
+
+/// Whether the condition labels ClinVar gives for an allele explicitly name
+/// dominant or semidominant inheritance.
+pub fn names_dominant_condition(condition: &str) -> bool {
+    condition
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            word.eq_ignore_ascii_case("dominant") || word.eq_ignore_ascii_case("semidominant")
+        })
 }
 
 /// One condition ClinVar names for an allele: its name (`CLNDN`, `_` read
@@ -237,6 +277,11 @@ impl Hit {
     /// `clinvar_row`: an error is the collector's note (a POS that is no
     /// integer).
     pub fn parse(r: &[String], floor: Floor) -> Result<Hit, String> {
+        Self::parse_with_source(r, floor, false)
+    }
+
+    /// Read a standalone VCF hit using the original file's array provenance.
+    pub fn parse_with_source(r: &[String], floor: Floor, array: bool) -> Result<Hit, String> {
         if r.len() < 8 {
             return Err("a ClinVar hit has fewer than eight VCF fields".into());
         }
@@ -260,6 +305,8 @@ impl Hit {
         };
         let dp = digits(fmt.get("DP").copied());
         let gq = digits(fmt.get("GQ").copied());
+        let array = array || r[7].split(';').any(|item| item == ARRAY_ROW);
+        let call_evidence = unverified_call(array, gq.is_some(), dp.is_some());
         let pos = text::pos(r)?;
         let s = |v: &str| v.replace('_', " ");
         let or_dot = |v: String| if v.is_empty() { ".".to_owned() } else { v };
@@ -282,7 +329,10 @@ impl Hit {
             .into_owned(),
             dp,
             gq,
-            low_confidence: gq.is_some_and(|v| v < floor.gq) || dp.is_some_and(|v| v < floor.dp),
+            low_confidence: call_evidence.is_some()
+                || gq.is_some_and(|v| v < floor.gq)
+                || dp.is_some_and(|v| v < floor.dp),
+            call_evidence,
             frequency: None,
             cdna: None,
             conditions: conditions(&info),
@@ -336,6 +386,9 @@ impl Hit {
         put(&mut m, "dp", opt_int(self.dp));
         put(&mut m, "gq", opt_int(self.gq));
         put(&mut m, "low_confidence", Value::Bool(self.low_confidence));
+        if let Some(evidence) = self.call_evidence {
+            put(&mut m, "call_evidence", Value::Str(evidence.to_owned()));
+        }
         if let Some(c) = &self.conditions {
             for (k, v) in condition_fields(c) {
                 put(&mut m, k, v);
@@ -851,19 +904,19 @@ impl ClinVar {
     /// another of step 06's or 13's outputs, found in the folder.
     pub fn read(
         hits: &HitsVcf,
-        dir: &str,
+        _dir: &str,
         side: &dyn Fn(&str) -> Option<(String, String)>,
         s: &str,
     ) -> Result<ClinVar, String> {
-        Self::read_with_visibility(hits, dir, side, s, false)
+        Self::read_with_visibility(hits, side, s, false, &super::scan::FolderIndex::default())
     }
 
     pub(super) fn read_with_visibility(
         hits: &HitsVcf,
-        dir: &str,
         side: &dyn Fn(&str) -> Option<(String, String)>,
         s: &str,
         hide: bool,
+        index: &super::scan::FolderIndex,
     ) -> Result<ClinVar, String> {
         let (floor, recs) = match &hits.read {
             Ok((f, r)) => (*f, r),
@@ -879,7 +932,7 @@ impl ClinVar {
                 .then_with(|| a.chrom.cmp(&b.chrom))
                 .then_with(|| a.pos.cmp(&b.pos))
         });
-        let frequency = frequencies(dir, side, s, &mut rows);
+        let frequency = frequencies(side, s, &mut rows, index);
         let mut cdna = false;
         if let Some((p, _)) = side(&format!("clinvar/{s}_clinvar_cdna_check.tsv")) {
             let table = cdna_checks(&p)?;
@@ -979,18 +1032,22 @@ impl ClinVar {
 /// `clinvar_frequencies`: puts the frequencies on each hit and says where
 /// they came from.
 fn frequencies(
-    dir: &str,
     side: &dyn Fn(&str) -> Option<(String, String)>,
     s: &str,
     rows: &mut [Hit],
+    index: &super::scan::FolderIndex,
 ) -> FrequencySource {
     let vep = side(&format!("vep/{s}_vep.vcf.gz"));
-    let _ = dir;
     let mut note = None;
     let mut found = HashMap::new();
     match &vep {
         None => note = Some("no VEP output (step 13) in this folder".to_owned()),
-        Some((p, rel)) if !std::path::Path::new(&format!("{p}.tbi")).exists() => {
+        Some((p, rel))
+            if {
+                let tbi = format!("{p}.tbi");
+                !index.allows(&tbi) || !std::path::Path::new(&tbi).exists()
+            } =>
+        {
             note = Some(format!("{rel} has no .tbi index"));
         }
         Some((p, rel)) => {

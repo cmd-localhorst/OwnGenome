@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Step 26b (fine-grained ancestry) against a reduced panel, read from gnomAD's
 # bucket by setup.sh --ancestry-fine-panel for the fixture's slices plus
-# chr22:20-35 Mb (the slices are too short to paint: the painting needs 5 cM):
+# chr22:20-35 Mb and chr9:36-68 Mb (the slices are too short to paint: the painting
+# needs 5 cM):
 #   - without the panel, step 26b says so in one line and exits 0;
 #   - the panel installs: both levels of the model, painting references, and
-#     none of the three people left out (A, B and C below) in it. Oceania, which has one
+#     none of the people left out (A to D below, and the Karitiana and Surui
+#     references) in it. Oceania, which has one
 #     unrelated person in the panel's metadata, is left out of the model at
 #     both levels (5 continental and 17 regional groups), and the install log
 #     and HG002T's report name it;
@@ -28,7 +30,12 @@
 #     each, the painting of chr22:20-35 Mb must have the copies of each group
 #     right on enough of its bases and few false breakpoints per Morgan, and
 #     the fractions must be near the truth (floors measured on this panel,
-#     with a margin); a painting with its breakpoints moved must fail them;
+#     with a margin); a painting with its breakpoints moved must fail them.
+#     A fourth genome, SIMAM, is D (HGDP00843, a Surui) with no mix, and the
+#     panel holds no Karitiana or Surui reference: it must also be painted
+#     Native American on chr9:36-68 Mb, whose flat map the painter before
+#     balanced evidence painted East Asian for a person of a group with few
+#     references;
 #   - TWO, a two-sample gVCF whose first sample is MIX and second HG002T: the
 #     step reads the first sample column, so it must stop with the reason and
 #     write no fractions, instead of reporting MIX's ancestry under TWO's name;
@@ -48,8 +55,11 @@
 command -v nextflow >/dev/null || { fail "nextflow is not on PATH"; finish; }
 G="$GENOME_DIR"
 PANEL="${G}/reference/ancestry_fine/${ANCESTRY_FINE_PANEL}"
-A=NA18486 B=NA18525 C=NA06984
+A=NA18486 B=NA18525 C=NA06984 D=HGDP00843
+# The Karitiana and Surui references, left out so that D's populations have none.
+KS=HGDP00838,HGDP00995,HGDP01009
 LONG_CHR=chr22 LONG_START=20000000 LONG_END=35000000 JUNCTION=27500000
+FLAT_CHR=chr9 FLAT_START=36000000 FLAT_END=68000000
 
 frac() {  # frac SAMPLE LEVEL CODE: the fraction column of that row
   awk -F'\t' -v l="$2" -v c="$3" '$1 == l && $2 == c {print $4}' "${G}/$1/ancestry_fine/$1_ancestry_fine.tsv" 2>/dev/null
@@ -71,10 +81,10 @@ check "that line says it was skipped and how to install the panel" has '^Step 26
 
 # --- the reduced panel ----------------------------------------------------------------
 REGIONS="${CASE_TMP}/regions.bed"
-{ cat "${FIXTURE_DIR}/regions.bed"; printf '%s\t%s\t%s\n' "$LONG_CHR" "$LONG_START" "$LONG_END"; } > "$REGIONS"
-echo "+ ANCESTRY_FINE_REGIONS=... ANCESTRY_FINE_EXCLUDE=${A},${B},${C} scripts/setup.sh --ancestry-fine-panel"
+{ cat "${FIXTURE_DIR}/regions.bed"; printf '%s\t%s\t%s\n' "$LONG_CHR" "$LONG_START" "$LONG_END" "$FLAT_CHR" "$FLAT_START" "$FLAT_END"; } > "$REGIONS"
+echo "+ ANCESTRY_FINE_REGIONS=... ANCESTRY_FINE_EXCLUDE=${A},${B},${C},${D},${KS} scripts/setup.sh --ancestry-fine-panel"
 T0=$(date +%s)
-ANCESTRY_FINE_REGIONS="$REGIONS" ANCESTRY_FINE_EXCLUDE="${A},${B},${C}" \
+ANCESTRY_FINE_REGIONS="$REGIONS" ANCESTRY_FINE_EXCLUDE="${A},${B},${C},${D},${KS}" \
   "${REPO}/bin/og" setup install --ancestry-fine-panel "$G" 2>&1 | tee "$STEP_LOG"
 check_eq "setup.sh --ancestry-fine-panel exits 0" "${PIPESTATUS[0]}" 0
 T_SETUP=$(( $(date +%s) - T0 ))
@@ -88,8 +98,8 @@ check "the install log names Oceania as left out" \
 check_ge "SNVs of the model" "$(wc -l < "${PANEL}/model/ref.bim" 2>/dev/null | tr -d ' ')" 500
 check_ge "painting references" "$(wc -l < "${PANEL}/model/paint_map.tsv" 2>/dev/null | tr -d ' ')" 150
 # shellcheck disable=SC2016 # $1 is awk's field
-check "the three people left out (the mix and the simulated genomes) are not in the panel" \
-  awk -F'\t' -v a="$A" -v b="$B" -v c="$C" '$1 == a || $1 == b || $1 == c {bad = 1} END {exit bad}' "${PANEL}/samples.tsv"
+check "the people left out (the mix, the simulated genomes and the Karitiana and Surui references) are not in the panel" \
+  awk -F'\t' -v ids="${A},${B},${C},${D},${KS}" 'BEGIN {n = split(ids, x, ","); for (i = 1; i <= n; i++) out[x[i]] = 1} ($1 in out) || (($2 == "Karitiana" || $2 == "Surui") && $5 == 1) {bad = 1} END {exit bad}' "${PANEL}/samples.tsv"
 printf '#### Step 26b reduced panel (fixture slices plus %s:%s-%s)\n\n%s s to install, %s on disk, %s SNVs, %s in the model\n\n' \
   "$LONG_CHR" "$LONG_START" "$LONG_END" "$T_SETUP" "$(du -sh "$PANEL" | cut -f1)" \
   "$(wc -l < "${PANEL}/panel/sites.tsv" | tr -d ' ')" "$(wc -l < "${PANEL}/model/ref.bim" | tr -d ' ')" >> "$E2E_NOTES"
@@ -129,6 +139,7 @@ check_ge "HG002T: GIAB genotypes at panel SNVs" "$(vcf_count HG002T/vcf/HG002T.v
 T0=$(date +%s)
 run_step 26b-ancestry-fine.sh HG002T
 check_step_exit "26b-ancestry-fine.sh HG002T"
+check "HG002T: the all-sites VCF is sufficient without a companion" has 'No gVCF beside the VCF:' "$(cat "$STEP_LOG")"
 echo "step 26b on HG002T (painting ${LONG_CHR}): $(( $(date +%s) - T0 )) s" >> "$E2E_NOTES"
 cat "${G}/HG002T/ancestry_fine/HG002T_ancestry_fine.txt" 2>/dev/null
 WEA_T=$(frac HG002T continent WEA) PAINT_T=$(side HG002T "$LONG_CHR" "$LONG_START" "$LONG_END" WEA)
@@ -159,7 +170,7 @@ check "HG002T: the painting wrote its fitted parameters" \
   "${G}/HG002T/ancestry_fine/work/paint/params.tsv"
 
 # --- MIX: half a Yoruba, half a Han Chinese ---------------------------------------------
-# Their phased genotypes at the panel's SNVs, and those of C for the
+# Their phased genotypes at the panel's SNVs, and those of C and D for the
 # simulated genomes below, from the same bucket (the panel holds none of
 # them), kept in MIX/tmp/held/<chrom>.vcf.gz. MIX gets A's and B's unphased:
 # the step phases them itself.
@@ -172,13 +183,23 @@ docker run --rm -u "$(id -u):$(id -g)" -v "${G}:/genome" -w /genome/MIX/tmp "$BC
       "https://storage.googleapis.com/gcp-public-data--gnomad/resources/hgdp_1kg/phased_haplotypes_v2/hgdp1kgp_${c}.filtered.SNV_INDEL.phased.shapeit5.bcf" \
       -Oz -o "held/${c}.vcf.gz" 2>/dev/null && bcftools index -t "held/${c}.vcf.gz" \
       && bcftools query -H -s "$4" -f "%CHROM\t%POS\t%REF\t%ALT[\t%GT]\n" "held/${c}.vcf.gz"
-  done; rm -f ./*.csi' _ "/genome/reference/ancestry_fine/${ANCESTRY_FINE_PANEL}/panel/positions.tsv" "${A},${B},${C}" \
+  done; rm -f ./*.csi' _ "/genome/reference/ancestry_fine/${ANCESTRY_FINE_PANEL}/panel/positions.tsv" "${A},${B},${C},${D}" \
   "/genome/reference/ancestry_fine/${ANCESTRY_FINE_PANEL}/regions.bed" "${A},${B}" > "${CASE_TMP}/ab.tsv"
 check_ge "genotypes of ${A} and ${B} at the panel's SNVs" "$(grep -vc '^#' "${CASE_TMP}/ab.tsv" || true)" 3000
 # The first half of each region (of chr22:20-35 Mb, below 27.5 Mb) from A,
 # the rest from B; the columns are found by name in bcftools' -H header.
 { printf '##fileformat=VCFv4.2\n##FILTER=<ID=PASS,Description="All filters passed">\n'
-  cut -f1 "${PANEL}/panel/sites.tsv" | uniq | awk -F'\t' 'NR == FNR {u[$1] = 1; next} ($1 in u) {printf "##contig=<ID=%s,length=%s>\n", $1, $2}' - "${G}/reference/GRCh38_no_alt_analysis_set.fasta.fai"
+  # Fixture .fai omits chromosomes outside its slices (e.g. FLAT_CHR=chr9), so
+  # read ##contig lines in panel order from the held-out GRCh38 VCFs that ab.tsv came from.
+  # shellcheck disable=SC2016  # $1 and $c belong to the inner bash
+  in_genome "$BCFTOOLS_IMAGE" bash -c 'for c in $(cut -f1 "$1" | uniq); do bcftools view -h "MIX/tmp/held/${c}.vcf.gz"; done' _ "/genome/reference/ancestry_fine/${ANCESTRY_FINE_PANEL}/panel/sites.tsv" </dev/null \
+    | awk -v sites="${PANEL}/panel/sites.tsv" '
+        BEGIN { while ((getline l < sites) > 0) { split(l, f, "\t"); if (!(f[1] in u)) { u[f[1]] = 1; ord[++no] = f[1] } } }
+        /^##contig=<ID=/ {
+          s = $0; sub(/^##contig=<ID=/, "", s); sub(/[,>].*$/, "", s)
+          if ((s in u) && !(s in line)) line[s] = $0
+        }
+        END { for (i = 1; i <= no; i++) if (ord[i] in line) print line[ord[i]] }'
   printf '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tMIX\n'
   awk -F'\t' -v OFS='\t' -v regions="$REGIONS" -v a="$A" -v b="$B" '
     BEGIN { while ((getline l < regions) > 0) { split(l, f, "\t"); n++; rc[n] = f[1]; rs[n] = f[2]; re[n] = f[3] } }
@@ -193,6 +214,7 @@ in_genome "$BCFTOOLS_IMAGE" bash -c 'bcftools sort -Oz -o MIX/vcf/MIX.vcf.gz MIX
 T0=$(date +%s)
 run_step 26b-ancestry-fine.sh MIX
 check_step_exit "26b-ancestry-fine.sh MIX"
+check "MIX: the all-sites VCF is sufficient without a companion" has 'No gVCF beside the VCF:' "$(cat "$STEP_LOG")"
 echo "step 26b on MIX: $(( $(date +%s) - T0 )) s" >> "$E2E_NOTES"
 cat "${G}/MIX/ancestry_fine/MIX_ancestry_fine.txt" 2>/dev/null
 check "MIX: Africa 25% to 75% ($(frac MIX continent AFR))" between "$(frac MIX continent AFR)" 0.25 0.75
@@ -218,24 +240,33 @@ check "MIX: the right side is not African ($(side MIX "$LONG_CHR" $((JUNCTION + 
 # the truth: the share of the bases whose copies of each group are right,
 # and the false breakpoints per Morgan; the continental fractions are scored
 # against the truth's share of the bases of every simulated chromosome. The
-# floors and ceilings are a regression check of og's code on these three
+# floors and ceilings are a regression check of og's code on these four
 # fixed genomes, not a bound on its accuracy on other genomes: each is that
 # genome's own score on this reduced panel with a margin, accuracy 0.03
 # below the measured share and fraction error 0.03 above; false breakpoints
 # one more than measured, per Morgan of the painted region (0.29 Morgan, so
-# one breakpoint is 3.4 per Morgan), rounded up. Two of the three people, B
-# and C, are also among the 19 people of the benchmark genomes the painter's
-# evidence weight was chosen on (HELDOUT in tests/bench/ancestry-engines.sh);
-# the benchmark measures accuracy. Measured: SIMAE 0.9837, 0 false of 1
-# called, 0.0867; SIMWE 0.9557, 2 of 5, 0.0466; SIMW 1.0000, 0 of 0, 0.0645.
-# Three red controls must fail them: SIMAE against the rotated labels (in
-# the red control below), SIMWE's painting with every breakpoint moved
-# 1.5 Mb (about 3 cM), and SIMWE's painting over-segmented.
+# one breakpoint is 3.4 per Morgan), rounded up. Two of the four people, B
+# and C, are also among the 19 people of the benchmark genomes the painter
+# was tuned on (HELDOUT in tests/bench/ancestry-engines.sh); D is not, and
+# the benchmark measures accuracy. Measured: SIMAE 0.9898, 0 false of 1
+# called, 0.0883; SIMWE 0.9424, 0 of 1, 0.0099; SIMW 1.0000, 0 of 0, 0.0228;
+# SIMAM 1.0000, 0 of 0, 0.0183, and 1.0000 on FLAT_CHR's block (0.06
+# Morgan) with no false breakpoint, where the painter before balanced
+# evidence scored 0.1597: it painted one copy East Asian on most of the
+# block. That block also has a false-breakpoint ceiling, one more than
+# measured per Morgan of the block, rounded up. Five red controls must fail
+# them: SIMAE against the rotated labels (in the red control below),
+# SIMWE's painting with every breakpoint moved 1.5 Mb (about 3 cM), SIMWE's
+# painting over-segmented, SIMAM's block with four short wrong calls
+# planted, and the old painter on SIMAM's block (run by hand: the case runs
+# the og it is given).
 #   name   mu                T   seed  acc   false/M  |q-t|
-SIM_CASES="SIMAE  AFR=0.5,EAS=0.5  6   1     0.9537  3.5      0.1167
-SIMWE  WEA=0.5,EAS=0.5  20  2     0.9257  10.3     0.0766
-SIMW   WEA=1            1   3     0.9700  3.5      0.0945"
-printf '%s\tAFR\n%s\tEAS\n%s\tWEA\n' "$A" "$B" "$C" > "${CASE_TMP}/held_people.tsv"
+SIM_CASES="SIMAE  AFR=0.5,EAS=0.5  6   1     0.9598  3.5      0.1183
+SIMWE  WEA=0.5,EAS=0.5  20  2     0.9124  3.5      0.0399
+SIMW   WEA=1            1   3     0.9700  3.5      0.0528
+SIMAM  AMR=1            1   4     0.9700  3.5      0.0483"
+AM_FLAT_ACC=0.9700 AM_FLAT_FBPM=16
+printf '%s\tAFR\n%s\tEAS\n%s\tWEA\n%s\tAMR\n' "$A" "$B" "$C" "$D" > "${CASE_TMP}/held_people.tsv"
 # sim_score SAMPLE TRUTH [SHIFT]: SAMPLE's painting of LONG_CHR from
 # LONG_START to LONG_END against TRUTH, as "accuracy false-per-Morgan false
 # called true Morgans". A base is right when its two painted groups are its
@@ -332,15 +363,50 @@ while read -r n mu t seed acc_min fbpm_max q_max <&3; do
   printf '| %s (%s, T %s) | %s (%s) | %s (%s) | %s (%s) | %s / %s |\n' "$n" "$mu" "$t" "$s_acc" "$acc_min" \
     "$s_fbpm" "$fbpm_max" "$s_q" "$q_max" "$s_called" "$s_true" >> "$E2E_NOTES"
 done 3<<< "$SIM_CASES"
+# SIMAM on FLAT_CHR's block, whose genetic map is flat across the centromere:
+# one call decides the whole block there.
+flat_score() { LONG_CHR=$FLAT_CHR LONG_START=$FLAT_START LONG_END=$FLAT_END sim_score "$@"; }
+read -r f_acc f_fbpm _ f_called f_true _ <<< "$(flat_score SIMAM "${CASE_TMP}/SIMAM.truth.bed")"
+check "SIMAM: painted Native American on ${AM_FLAT_ACC} or more of ${FLAT_CHR}:${FLAT_START}-${FLAT_END} (${f_acc:-none})" ge "$f_acc" "$AM_FLAT_ACC"
+check "SIMAM: at most ${AM_FLAT_FBPM} false breakpoints per Morgan on that block (${f_fbpm:-none}, ${f_called:-?} called)" \
+  test "$(ge "$f_fbpm" 0 && ! below "$AM_FLAT_FBPM" "$f_fbpm" && echo pass)" = pass
+printf '| SIMAM on %s:%s-%s | %s (%s) | %s (%s) | | %s / %s |\n' "$FLAT_CHR" "$FLAT_START" "$FLAT_END" "$f_acc" "$AM_FLAT_ACC" \
+  "$f_fbpm" "$AM_FLAT_FBPM" "$f_called" "$f_true" >> "$E2E_NOTES"
+# Red control: SIMAM's painting with the first copy called East Asian on
+# four 50 kb stretches of the block, 6 Mb apart. That is 0.6% of the
+# block's bases, inside the accuracy margin, and eight false breakpoints:
+# the ceiling must catch them.
+mkdir -p "${G}/SIMAF/ancestry_fine"
+# shellcheck disable=SC2016 # $2 to $5 are awk's fields
+awk -F'\t' -v OFS='\t' -v c="$FLAT_CHR" -v lo="$FLAT_START" '
+  BEGIN { for (k = 1; k <= 4; k++) { ps[k] = lo + k * 6000000; pe[k] = ps[k] + 50000 } }
+  /^#/ || $1 != c { print; next }
+  h == "" { h = $4 }
+  $4 != h { print; next }
+  {
+    a = $2; b = $3; g = $5; o = g == "EAS" ? "AFR" : "EAS"; x = a
+    for (k = 1; k <= 4; k++) {
+      if (pe[k] <= x || ps[k] >= b) continue
+      s0 = ps[k] > x ? ps[k] : x; e0 = pe[k] < b ? pe[k] : b
+      if (s0 > x) { $2 = x; $3 = s0; $5 = g; print }
+      $2 = s0; $3 = e0; $5 = o; print; x = e0
+    }
+    if (x < b) { $2 = x; $3 = b; $5 = g; print }
+  }' "${G}/SIMAM/ancestry_fine/SIMAM_painting.bed" > "${G}/SIMAF/ancestry_fine/SIMAF_painting.bed" 2>/dev/null
+read -r p_acc p_fbpm _ p_called _ <<< "$(flat_score SIMAF "${CASE_TMP}/SIMAM.truth.bed")"
+check "red: SIMAM's block with four planted 50 kb calls keeps the accuracy floor (${p_acc:-none} >= ${AM_FLAT_ACC})" ge "$p_acc" "$AM_FLAT_ACC"
+check "red: and fails the block's false-breakpoint ceiling (${p_fbpm:-none} > ${AM_FLAT_FBPM}, ${p_called:-?} called)" \
+  test "$(ge "$p_fbpm" 0 && below "$AM_FLAT_FBPM" "$p_fbpm" && echo pass)" = pass
 check_ge "SIMWE: the truth has breakpoints on ${LONG_CHR} to find" \
   "$(sim_score SIMWE "${CASE_TMP}/SIMWE.truth.bed" | awk '{print $5}')" 2
 # Red control: SIMWE's painting moved 1.5 Mb to the right, so each called
-# breakpoint is about 3 cM from where it belongs, fails its floors.
-read -r r_acc r_fbpm _ <<< "$(sim_score SIMWE "${CASE_TMP}/SIMWE.truth.bed" 1500000)"
+# breakpoint is about 3 cM from where it belongs, fails its accuracy floor.
+# og calls one breakpoint there, so the move makes one false breakpoint,
+# which the ceiling's margin of one allows: the over-segmented painting
+# below is the ceiling's red control.
+read -r r_acc _ <<< "$(sim_score SIMWE "${CASE_TMP}/SIMWE.truth.bed" 1500000)"
 WE_ACC=$(awk '$1 == "SIMWE" {print $5}' <<< "$SIM_CASES") WE_FBPM=$(awk '$1 == "SIMWE" {print $6}' <<< "$SIM_CASES")
 check "red: SIMWE's painting moved 1.5 Mb fails the accuracy floor (${r_acc:-none} < ${WE_ACC})" below "$r_acc" "$WE_ACC"
-check "red: and the false-breakpoint ceiling (${r_fbpm:-none} > ${WE_FBPM})" \
-  test "$(ge "$r_fbpm" 0 && below "$WE_FBPM" "$r_fbpm" && echo pass)" = pass
 # Red control: SIMWE's painting over-segmented. The first copy is flipped to
 # another group for 3 kb in every 300 kb, which adds about 100 breakpoints
 # with no true one near them. That changes about 1% of the bases, inside the
@@ -364,7 +430,7 @@ awk -F'\t' -v OFS='\t' -v c="$LONG_CHR" -v lo="$LONG_START" '
 read -r _ o_fbpm _ o_called _ <<< "$(sim_score SIMWO "${CASE_TMP}/SIMWE.truth.bed")"
 check "red: SIMWE's painting over-segmented fails the false-breakpoint ceiling (${o_fbpm:-none} > ${WE_FBPM}, ${o_called:-?} called)" \
   test "$(ge "$o_fbpm" 0 && below "$WE_FBPM" "$o_fbpm" && echo pass)" = pass
-printf '\nSimulated genomes: %s s for the three\n\n' "$(( $(date +%s) - T_SIM ))" >> "$E2E_NOTES"
+printf '\nSimulated genomes: %s s for the four\n\n' "$(( $(date +%s) - T_SIM ))" >> "$E2E_NOTES"
 
 # --- TWO: a two-sample gVCF ------------------------------------------------------------
 # Its VCF is HG002T's (one sample), so the check that stops the run is the gVCF's.
@@ -373,9 +439,18 @@ in_genome "$BCFTOOLS_IMAGE" bash -c 'bcftools merge -Oz -o TWO/vcf/TWO.g.vcf.gz 
 cp "${G}/HG002T/vcf/HG002T.vcf.gz" "${G}/TWO/vcf/TWO.vcf.gz"
 cp "${G}/HG002T/vcf/HG002T.vcf.gz.tbi" "${G}/TWO/vcf/TWO.vcf.gz.tbi"
 check_eq "TWO: the gVCF holds MIX then HG002T" "$(bcf query -l TWO/vcf/TWO.g.vcf.gz | paste -sd, -)" "MIX,HG002T"
+# Record this deliberately invalid pair so the shared gate checks the gVCF
+# sample count rather than falling back to the one-sample VCF.
+docker run --rm -v "${G}:/genome:ro" -w /genome \
+  -v "${REPO}/scripts/lib/input-validation.sh:/input-validation.sh:ro" \
+  "$BCFTOOLS_IMAGE" bash /input-validation.sh record-pair synthetic "${CASE_NAME}/TWO" \
+  "Single-sample VCF and deliberately merged two-sample gVCF for the rejection check" \
+  TWO/vcf/TWO.vcf.gz TWO/vcf/TWO.vcf.gz.tbi TWO/vcf/TWO.g.vcf.gz TWO/vcf/TWO.g.vcf.gz.tbi \
+  > "${G}/TWO/vcf/TWO.g.vcf.gz.pair.tsv"
+check "TWO: the rejection fixture has a provenance record" test -s "${G}/TWO/vcf/TWO.g.vcf.gz.pair.tsv"
 ANCESTRY_FINE_BOOTSTRAP=0 run_step 26b-ancestry-fine.sh TWO
 check "TWO: step 26b stops on the two-sample gVCF (exit ${STEP_RC})" test "$STEP_RC" -ne 0
-check "TWO: and says why" has 'holds 2 samples; step 26b reads a one-sample file' "$(cat "$STEP_LOG")"
+check "TWO: and says why" has 'must hold exactly one sample to use a companion gVCF' "$(cat "$STEP_LOG")"
 check "TWO: and writes no fractions" test ! -e "${G}/TWO/ancestry_fine/TWO_ancestry_fine.tsv"
 
 # --- red control: the reference labels moved to the next group ------------------------
@@ -399,6 +474,7 @@ cp "${G}/SIMAE/vcf/SIMAE.vcf.gz" "${G}/SIMAR/vcf/SIMAR.vcf.gz"
 cp "${G}/SIMAE/vcf/SIMAE.vcf.gz.tbi" "${G}/SIMAR/vcf/SIMAR.vcf.gz.tbi"
 ANCESTRY_FINE_DIR="$RED" ANCESTRY_FINE_BOOTSTRAP=0 run_step 26b-ancestry-fine.sh SIMAR
 check_step_exit "26b-ancestry-fine.sh SIMAR (SIMAE against the rotated labels)"
+check "SIMAR: the all-sites VCF is sufficient without a companion" has 'No gVCF beside the VCF:' "$(cat "$STEP_LOG")"
 # A painting that failed or wrote nothing would also score 0: the low score
 # counts only for a finished painting of both haplotypes of LONG_CHR.
 check "red: SIMAR painted ${LONG_CHR} with no failure" test ! -e "${G}/SIMAR/ancestry_fine/work/paint/failed.txt"
@@ -410,11 +486,11 @@ r_q=$(sim_qerr SIMAR "${CASE_TMP}/SIMAE.truth.bed")
 AE_ACC=$(awk '$1 == "SIMAE" {print $5}' <<< "$SIM_CASES") AE_Q=$(awk '$1 == "SIMAE" {print $7}' <<< "$SIM_CASES")
 check "red: SIMAE against the rotated labels fails the accuracy floor (${r_acc:-none} < ${AE_ACC})" below "$r_acc" "$AE_ACC"
 check "red: and the fraction ceiling (${r_q:-none} > ${AE_Q})" test "$(ge "$r_q" 0 && below "$AE_Q" "$r_q" && echo pass)" = pass
-# The genetic map of the long chromosome is then taken out of the red copy, so
+# The genetic maps of the two long chromosomes are then taken out of the red copy, so
 # no chromosome passes the 5 cM rule and the red run stops after the fractions:
 # this control is for the fraction checks, and the painting checks have theirs
 # in the two swapped sides above.
-rm -f "${RED}/maps/${LONG_CHR}.map"
+rm -f "${RED}/maps/${LONG_CHR}.map" "${RED}/maps/${FLAT_CHR}.map"
 check_eq "setup.sh refits the model on the rotated labels" "$RED_RC" 0
 check "and reuses the panel's genotypes (no chromosome read again)" lacks 'reading the panel' "$(cat "${CASE_TMP}/red_setup.log")"
 mkdir -p "${G}/HG002R/vcf"
@@ -422,7 +498,8 @@ cp "${G}/HG002T/vcf/HG002T.vcf.gz" "${G}/HG002R/vcf/HG002R.vcf.gz"
 cp "${G}/HG002T/vcf/HG002T.vcf.gz.tbi" "${G}/HG002R/vcf/HG002R.vcf.gz.tbi"
 ANCESTRY_FINE_DIR="$RED" ANCESTRY_FINE_BOOTSTRAP=0 run_step 26b-ancestry-fine.sh HG002R
 check_step_exit "26b-ancestry-fine.sh HG002R (HG002T against the rotated labels)"
-check "red: without the map of ${LONG_CHR} the red run paints nothing" has 'No chromosome has 100 genotyped SNVs' "$(cat "$STEP_LOG")"
+check "HG002R: the all-sites VCF is sufficient without a companion" has 'No gVCF beside the VCF:' "$(cat "$STEP_LOG")"
+check "red: without the maps of ${LONG_CHR} and ${FLAT_CHR} the red run paints nothing" has 'No chromosome has 100 genotyped SNVs' "$(cat "$STEP_LOG")"
 WEA_R=$(frac HG002R continent WEA)
 check "red: with rotated labels West Eurasia is no longer first" \
   test "$(awk -F'\t' '$1 == "continent" {print $2; exit}' "${G}/HG002R/ancestry_fine/HG002R_ancestry_fine.tsv" 2>/dev/null)" != WEA
@@ -468,9 +545,8 @@ check "its painting is the bash step's" \
 check "the HTML report has the fine-grained ancestry card with its painting" \
   bash -c 'grep -qF "Fine-Grained Ancestry" "$1" && grep -qF "data:image/png;base64," "$1"' _ "${NF_OUT}/HG002T/HG002T_report.html"
 
-# The module on TWO's two-sample gVCF: ANCESTRY_FINE_GENOTYPE stops, the
-# pipeline ignores the failure of a report-only step and names it in
-# failed_tasks.tsv, and nothing is published for TWO.
+# Nextflow rejects the two-sample gVCF at the shared input gate, before
+# the ancestry module can publish any result.
 NF2="${CASE_TMP}/nf-two"
 mkdir -p "$NF2"
 printf 'sample,vcf,vcf_index,gvcf,gvcf_index\nTWO,%s,%s,%s,%s\n' "${G}/TWO/vcf/TWO.vcf.gz" "${G}/TWO/vcf/TWO.vcf.gz.tbi" \
@@ -485,10 +561,11 @@ printf 'sample,vcf,vcf_index,gvcf,gvcf_index\nTWO,%s,%s,%s,%s\n' "${G}/TWO/vcf/T
     --outdir "${NF2}/out" \
     --max_cpus 4 --max_memory 14.GB
 ) 2>&1 | tee "$STEP_LOG"
-echo "+ exit ${PIPESTATUS[0]}"
-check "TWO (Nextflow): failed_tasks.tsv names ANCESTRY_FINE_GENOTYPE" has 'ANCESTRY_FINE_GENOTYPE' "$(cat "${NF2}/failed_tasks.tsv" 2>/dev/null)"
+NF_RC=${PIPESTATUS[0]}
+check "TWO (Nextflow): the shared input gate stops the run (exit ${NF_RC})" test "$NF_RC" -ne 0
+check "TWO (Nextflow): Nextflow names the input gate" has 'GVCF_PRECHECK' "$(cat "$STEP_LOG")"
 check "TWO (Nextflow): the task says why" \
-  has 'holds 2 samples; step 26b reads a one-sample file' "$(cat "${E2E_WORK}"/nf-work-ancestry-fine-two/*/*/.command.err 2>/dev/null)"
+  has 'must hold exactly one sample to use a companion gVCF' "$(cat "${E2E_WORK}"/nf-work-ancestry-fine-two/*/*/.command.err 2>/dev/null)"
 check "TWO (Nextflow): no fractions published" test ! -e "${NF2}/out/TWO/ancestry_fine/TWO_ancestry_fine.tsv"
 
 finish

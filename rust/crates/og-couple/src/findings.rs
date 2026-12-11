@@ -2,13 +2,17 @@
 //! ClinVar hits, step 19's Delly deletions, step 09's repeats, step 35's
 //! SMN1 copy number and CYP21A2 table.
 
-use crate::files::{each_line, each_record, info_get, int, is_digits};
+use crate::files::{each_line, info_get, int, is_digits, sample_vcf};
 use crate::list::{CarrierList, GeneIndex};
 use og_io::Utf8;
 use og_pedigree::{Die, Par};
-use og_steps::sv::{DEPTH_MIN_SIZE, Rdcn, Sex, SvKind, depth_contradicts};
-use og_summary::collect::clinvar::{Floor, Hit, floor_values};
-use std::collections::HashMap;
+use og_steps::sv::{
+    DEPTH_MIN_SIZE, Rdcn, Sex, SvKind, delly_par, depth_contradicts, sample_call_holds,
+};
+use og_summary::collect::clinvar::{Condition, Floor, Hit, floor_values};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 /// A structural variant is 50 bp or longer. A shorter Delly deletion is
 /// left to the small-variant caller and counts only through ClinVar.
@@ -22,8 +26,6 @@ pub const COMMON_OVERLAP_PERCENT: i64 = 50;
 /// A Delly deletion longer than this needs read depth to show the loss
 /// (`og_steps::sv::depth_contradicts`).
 pub const DEPTH_MIN: i64 = DEPTH_MIN_SIZE;
-/// FMR1: 55 to 200 CGG is a premutation, more than 200 a full mutation.
-const FMR1_FULL: i64 = 201;
 /// The repeat loci of the list: the smallest repeat count counted as a
 /// carrier finding, and the repeat unit.
 const REPEATS: [(&str, i64, &str); 2] = [("FMR1", 55, "CGG"), ("FXN", 66, "GAA")];
@@ -64,7 +66,7 @@ impl Pars {
 }
 
 /// One carrier finding of one person in one gene.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
     pub gene: String,
     pub text: String,
@@ -75,6 +77,14 @@ pub struct Finding {
     pub hypomorph: Option<String>,
     /// A call below step 06's floor (GQ or DP): it still counts, marked.
     pub low: bool,
+    /// A single condition from an unambiguous P/LP ClinVar record.
+    pub condition: Option<Condition>,
+    /// FMR1 CGG evidence has its own transmission rules.
+    pub fmr1_repeat: Option<usize>,
+    /// Expanded FMR1 alleles whose interval lies in the premutation band.
+    pub fmr1_premutations: u8,
+    /// A complete genotype eligible for a transmission model.
+    pub modelable_gt: bool,
 }
 
 impl Finding {
@@ -85,6 +95,10 @@ impl Finding {
             copies,
             hypomorph: None,
             low: false,
+            condition: None,
+            fmr1_repeat: None,
+            fmr1_premutations: 0,
+            modelable_gt: false,
         }
     }
 }
@@ -160,16 +174,22 @@ fn haploid(gt: &str) -> bool {
     !gt.is_empty() && !gt.contains(['/', '|'])
 }
 
-/// ClinVar's condition for the allele (`CLNDN`), as words, without its
-/// placeholders "not provided" and "not specified"; `None` when nothing is
-/// left.
-fn condition(info: &str) -> Option<String> {
-    let names: Vec<String> = info_get(info, "CLNDN")?
-        .split('|')
-        .map(|n| n.replace('_', " "))
-        .filter(|n| !n.is_empty() && n != "not provided" && n != "not specified")
-        .collect();
-    (!names.is_empty()).then(|| names.join(" / "))
+/// Step 06 gets aggregate VCV classification. Require one named or identified
+/// condition before treating it as evidence for an explicit gene–disease pair.
+fn single_condition(hit: &Hit) -> Option<Condition> {
+    if !matches!(
+        hit.significance.as_str(),
+        "Pathogenic" | "Likely pathogenic" | "Pathogenic/Likely pathogenic"
+    ) {
+        return None;
+    }
+    let mut conditions = hit
+        .conditions
+        .as_deref()?
+        .iter()
+        .filter(|c| !c.placeholder() || (c.name.is_empty() && !c.ids.is_empty()));
+    let condition = conditions.next()?;
+    conditions.next().is_none().then(|| condition.clone())
 }
 
 /// The mark of a call below step 06's floor, as the reports word it.
@@ -186,26 +206,47 @@ fn stars_text(n: u8) -> String {
     format!("{n} star{}", if n == 1 { "" } else { "s" })
 }
 
+/// Q318X as defined by step 35's GRCh38 CYP21A2 PSV catalog.
+fn cyp21a2_q318x(hit: &Hit) -> bool {
+    static SITE: LazyLock<(String, og_cn::catalog::PsvSite)> = LazyLock::new(|| {
+        let row = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../bin/cn_loci.tsv"
+        ))
+        .lines()
+        .find(|row| row.starts_with("CYP21A2\t"))
+        .expect("the bundled copy-number catalog contains CYP21A2");
+        let locus = og_cn::catalog::parse_row(&row.split('\t').collect::<Vec<_>>())
+            .expect("the bundled CYP21A2 catalog row is valid");
+        let site = locus
+            .psv
+            .into_iter()
+            .find(|site| site.name == "PSV_Q318X")
+            .expect("CYP21A2 defines the Q318X PSV");
+        (locus.chrom, site)
+    });
+    let (chrom, site) = &*SITE;
+    plain_chrom(&hit.chrom) == plain_chrom(chrom)
+        && i64::try_from(hit.pos).ok() == Some(site.gene_pos + 1)
+        && hit.reference.as_bytes().eq_ignore_ascii_case(&site.gene)
+        && hit.alt.as_bytes().eq_ignore_ascii_case(&site.pseudo)
+}
+
 /// Step 06's hits of one person.
 pub struct Clinvar {
     pub findings: Vec<Finding>,
     /// Every hit, in a listed gene or not.
     pub total: usize,
-    /// The hits the list marks as hypomorph or pseudodeficiency: no carrier
-    /// finding on their own.
+    /// Evidence that cannot establish carrier status on its own, including
+    /// low-function alleles, pseudodeficiency alleles, and unassigned Q318X.
     pub aside: Vec<String>,
 }
 
-/// Step 06's hits in genes of the list. A hit the list marks as a
-/// hypomorph or pseudodeficiency allele is set aside as a text; a
-/// hypomorph is also kept as a finding marked hypomorph, which beside a
-/// full loss of function in the partner's same gene is the child's second
-/// hit (TAR syndrome is a null allele plus an RBM8A low-expression allele).
-/// Each finding names the condition ClinVar gives for the allele; a call
-/// below the run's floor (the file's `##PGP_CALL_FLOOR` line, else GQ 30
-/// and DP 10) is marked low confidence, and still counts.
+/// Step 06's hits in listed genes. Preserve uncertain and low-function
+/// alleles for review without using them in a transmission model.
 pub fn clinvar(
     path: &str,
+    sample: &str,
     list: &CarrierList,
     sex: Option<&str>,
     par: &Pars,
@@ -215,29 +256,71 @@ pub fn clinvar(
         total: 0,
         aside: Vec::new(),
     };
-    let mut floor = Floor::default();
-    let mut header = true;
-    each_line(path, Utf8::Replace, |line| {
-        header &= line.starts_with("##");
-        if header && line.starts_with("##PGP_CALL_FLOOR=") {
-            floor_values(line, false, &mut floor);
+    let mut held_genes = HashSet::new();
+    let floor = Cell::new(Floor::default());
+    let array = Cell::new(false);
+    let leading_phase = Cell::new(false);
+    let metadata = |line: &str| {
+        if let Some(version) = line.strip_prefix("##fileformat=VCFv4.") {
+            leading_phase.set(version.parse::<u32>().is_ok_and(|minor| minor >= 4));
         }
-        if line.starts_with('#') {
-            return Ok(());
+        if og_summary::collect::clinvar::array_source(line) {
+            array.set(true);
         }
-        let r: Vec<&str> = line.split('\t').collect();
-        if r.len() < 8 {
+        if line.starts_with("##PGP_CALL_FLOOR=") {
+            let mut values = floor.get();
+            floor_values(line, false, &mut values);
+            floor.set(values);
+        }
+    };
+    let record = |r: &[&str], column: usize| {
+        let selected = r[..9].iter().copied().chain([r[column]]);
+        let owned: Vec<String> = selected.map(str::to_owned).collect();
+        let h = Hit::parse_with_source(&owned, floor.get(), array.get())
+            .map_err(|e| Die::one(format!("{path}: {e}")))?;
+        let sample_field = |field: &str| {
+            r[8].split(':')
+                .zip(r[column].split(':'))
+                .find_map(|(key, value)| (key == field).then_some(value))
+        };
+        let gt = sample_field("GT").ok_or_else(|| {
+            Die::one(format!(
+                "{path}: ClinVar VCF for {sample} not assessed: missing GT"
+            ))
+        })?;
+        // VCF 4.4 added a phasing indicator before the first allele. Strip
+        // just that indicator so malformed internal separators still fail.
+        let gt = if leading_phase.get() {
+            gt.strip_prefix(['/', '|']).unwrap_or(gt)
+        } else {
+            gt
+        };
+        let allele_count = r[4].split(',').count();
+        if !gt.split(['/', '|']).all(|a| {
+            a == "."
+                || a.parse::<usize>()
+                    .is_ok_and(|n| n <= allele_count && n.to_string() == a)
+        }) {
+            return Err(Die::one(format!(
+                "{path}: ClinVar VCF for {sample} not assessed: invalid GT"
+            )));
+        }
+        let has_alt = gt.split(['/', '|']).any(|a| !matches!(a, "." | "0"));
+        if !has_alt {
             return Ok(());
         }
         out.total += 1;
-        let owned: Vec<String> = r.iter().map(|s| (*s).to_owned()).collect();
-        let h = Hit::parse(&owned, floor).map_err(|e| Die::one(format!("{path}: {e}")))?;
-        let gt = r.get(9).map_or("", |s| s.split(':').next().unwrap_or(""));
         let pos = i64::try_from(h.pos)
             .map_err(|_| Die::one(format!("{path}: POS {} is out of range", h.pos)))?;
         let Some(z) = zygosity(gt, &h.chrom, sex, par.contains(&h.chrom, pos)) else {
             return Ok(());
         };
+        let modelable_gt = allele_count == 1
+            && match z {
+                Zygosity::Het => matches!(gt, "0/1" | "1/0" | "0|1" | "1|0"),
+                Zygosity::Hom => matches!(gt, "1/1" | "1|1"),
+                Zygosity::Hemizygous => sex == Some("male") && matches!(gt, "1" | "1/1" | "1|1"),
+            };
         let variant = format!("{}:{} {}>{}", h.chrom, h.pos, h.reference, h.alt);
         let low = if h.low_confidence {
             format!(", {}", low_text(&h))
@@ -246,6 +329,28 @@ pub fn clinvar(
         };
         for g in h.gene.split(',') {
             let Some(gene) = list.get(g) else { continue };
+            if h.call_evidence.is_some() {
+                held_genes.insert(gene.name.as_str());
+            }
+            // A ClinVar classification describes the sequence change. Short
+            // reads cannot place it on the sole CYP21A2 copy of a chromosome.
+            if g == "CYP21A2" && cyp21a2_q318x(&h) {
+                let mut note = format!(
+                    "{variant} in CYP21A2 (Q318X), {}. Carrier status requires CYP21A2 copy assignment",
+                    h.significance
+                );
+                if let Some(reason) = h.call_evidence {
+                    note.push_str(". ");
+                    note.push_str(reason);
+                }
+                out.aside.push(note);
+                continue;
+            }
+            if let Some(reason) = h.call_evidence {
+                out.aside
+                    .push(format!("{variant} {} in {g}: {reason}", z.word()));
+                continue;
+            }
             if let Some(sev) = gene.alleles.get(&h.key()) {
                 let kind = sev.kind.as_deref().unwrap_or("");
                 out.aside.push(format!(
@@ -254,17 +359,18 @@ pub fn clinvar(
                     sev.name
                 ));
                 if kind == "hypomorph" {
-                    out.findings.push(Finding {
-                        gene: g.to_owned(),
-                        text: format!(
+                    let mut f = Finding::new(
+                        g,
+                        format!(
                             "{variant} {}, {}, a hypomorph allele{low}",
                             z.word(),
                             sev.name
                         ),
-                        copies: z.copies(),
-                        hypomorph: Some(sev.name.clone()),
-                        low: h.low_confidence,
-                    });
+                        z.copies(),
+                    );
+                    f.hypomorph = Some(sev.name.clone());
+                    f.low = h.low_confidence;
+                    out.findings.push(f);
                 }
                 continue;
             }
@@ -281,7 +387,19 @@ pub fn clinvar(
             } else {
                 z.word().to_owned()
             };
-            let cond = condition(r[7]).map_or(String::new(), |c| format!(", {c}"));
+            let names = h
+                .conditions
+                .iter()
+                .flatten()
+                .filter(|c| !c.placeholder())
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let cond = if names.is_empty() {
+                String::new()
+            } else {
+                format!(", {names}")
+            };
             let text = format!(
                 "{variant} {words}, {}, {}{ident}{cond}{low}",
                 h.significance,
@@ -289,32 +407,90 @@ pub fn clinvar(
             );
             let mut f = Finding::new(g, text, z.copies());
             f.low = h.low_confidence;
+            f.modelable_gt = modelable_gt
+                && h.gq.is_some()
+                && h.dp.is_some()
+                && matches!(r[6], "PASS" | ".")
+                && sample_field("FT").is_none_or(|ft| matches!(ft, "" | "PASS" | "."))
+                && info_get(r[7], "PGP_PART_OF").is_none()
+                && info_get(r[7], "PGP_ONE_ALLELE").is_none()
+                // The joined row does not verify that its parts are in cis.
+                && info_get(r[7], "PGP_JOINED_FROM").is_none();
+            // VCV 17011 includes both dominant and recessive assertions.
+            // A projected recessive name alone cannot resolve p.Arg75Trp.
+            let r75w = g == "GJB2"
+                && (r[2].split(';').any(|id| id == "17011")
+                    || (plain_chrom(&h.chrom) == "13"
+                        && h.pos == 20_189_359
+                        && h.reference.eq_ignore_ascii_case("G")
+                        && h.alt.eq_ignore_ascii_case("A")));
+            if !r75w && !h.gene.contains(',') {
+                f.condition = single_condition(&h);
+            }
             out.findings.push(f);
         }
         Ok(())
-    })?;
+    };
+    sample_vcf(path, sample, false, metadata, record)?;
+    // A held alternate can leave the supported genotype insufficient for
+    // a transmission model, even though the supported finding still counts.
+    for finding in &mut out.findings {
+        if held_genes.contains(finding.gene.as_str()) {
+            finding.modelable_gt = false;
+        }
+    }
     Ok(out)
 }
 
-/// GENCODE exons as a BED (0-based start, end), merged per chromosome:
-/// starts and ends, sorted.
-pub struct Exons(HashMap<String, (Vec<i64>, Vec<i64>)>);
+/// Coding-transcript exons grouped by chromosome and gene, in BED coordinates.
+type ExonSpans = (Vec<i64>, Vec<i64>);
+pub struct Exons {
+    spans: HashMap<String, HashMap<String, ExonSpans>>,
+    pub has_unnamed: bool,
+}
 
 impl Exons {
     pub fn read(path: &str) -> Result<Exons, Die> {
-        let mut by: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
+        let mut by: HashMap<(String, String), Vec<(i64, i64)>> = HashMap::new();
+        let mut has_unnamed = false;
         each_line(path, Utf8::Replace, |line| {
+            if line.trim().is_empty()
+                || line.starts_with('#')
+                || line.starts_with("track ")
+                || line.starts_with("browser ")
+            {
+                return Ok(());
+            }
             let c: Vec<&str> = line.split('\t').collect();
-            if c.len() < 3 || line.starts_with('#') || line.starts_with("track") {
+            if c.len() < 3 {
+                has_unnamed = true;
                 return Ok(());
             }
             let s = int(c[1].trim(), path)?;
             let e = int(c[2].trim(), path)?;
-            by.entry(c[0].to_owned()).or_default().push((s, e));
+            if s < 0 || e <= s {
+                return Err(Die::one(format!("{path}: invalid exon span {s}-{e}")));
+            }
+            // The setup BED keeps these coordinates for the cDNA reader.
+            // They are outside the coding-transcript coverage assessment.
+            if c.get(3).is_some_and(|name| name.trim() == "noncoding") {
+                return Ok(());
+            }
+            let Some(gene) = c
+                .get(3)
+                .map(|name| name.trim())
+                .filter(|name| !matches!(*name, "." | ""))
+            else {
+                has_unnamed = true;
+                return Ok(());
+            };
+            by.entry((plain_chrom(c[0]).to_owned(), gene.to_owned()))
+                .or_default()
+                .push((s, e));
             Ok(())
         })?;
-        let mut merged = HashMap::new();
-        for (chrom, mut iv) in by {
+        let mut merged = HashMap::<String, HashMap<String, ExonSpans>>::new();
+        for ((chrom, gene), mut iv) in by {
             iv.sort_unstable();
             let mut m: Vec<(i64, i64)> = Vec::new();
             for (s, e) in iv {
@@ -323,14 +499,28 @@ impl Exons {
                     _ => m.push((s, e)),
                 }
             }
-            merged.insert(chrom, m.into_iter().unzip());
+            merged
+                .entry(chrom)
+                .or_default()
+                .insert(gene, m.into_iter().unzip());
         }
-        Ok(Exons(merged))
+        Ok(Exons {
+            spans: merged,
+            has_unnamed,
+        })
     }
 
-    /// How many merged exons overlap the 0-based half-open `[s0, e0)`.
-    pub fn hit(&self, chrom: &str, s0: i64, e0: i64) -> usize {
-        let Some((starts, ends)) = self.0.get(chrom) else {
+    pub fn has_gene_names(&self) -> bool {
+        !self.spans.is_empty()
+    }
+
+    /// How many merged exons for this gene overlap the half-open [s0, e0).
+    pub fn hit(&self, chrom: &str, gene: &str, s0: i64, e0: i64) -> usize {
+        let Some((starts, ends)) = self
+            .spans
+            .get(plain_chrom(chrom))
+            .and_then(|by| by.get(gene))
+        else {
             return 0;
         };
         let i = ends.partition_point(|&e| e <= s0);
@@ -443,10 +633,11 @@ fn sv_sex(sex: Option<&str>) -> Sex {
     }
 }
 
-/// PASS Delly deletions of [`SV_MIN_SIZE`] or more that remove at least
-/// one exon of a listed gene, and the counts of those set aside.
+/// PASS Delly deletions overlapping a named coding-transcript exon, and
+/// the counts of calls set aside. Overlap alone is candidate evidence.
 pub fn delly(
     path: &str,
+    sample: &str,
     index: &GeneIndex,
     exons: &Exons,
     sex: Option<&str>,
@@ -459,10 +650,10 @@ pub fn delly(
         index
             .overlapping(chrom, pos + 1, end)
             .iter()
-            .any(|&(gs, ge, _)| exons.hit(chrom, pos.max(gs - 1), end.min(ge)) > 0)
+            .any(|&(gs, ge, g)| exons.hit(chrom, g, pos.max(gs - 1), end.min(ge)) > 0)
     };
-    each_record(path, |r| {
-        if r.len() < 10 || r[6] != "PASS" {
+    let record = |r: &[&str], column: usize| {
+        if r[6] != "PASS" {
             return Ok(());
         }
         let svtype = info_first(r[7], "SVTYPE", whole);
@@ -471,21 +662,21 @@ pub fn delly(
             return Ok(());
         };
         let fmt: Vec<&str> = r[8].split(':').collect();
-        let vals: Vec<&str> = r[9].split(':').collect();
-        if let Some(i) = fmt.iter().position(|k| *k == "FT")
-            && i < vals.len()
-            && !matches!(vals[i], "PASS" | ".")
-        {
+        let vals: Vec<&str> = r[column].split(':').collect();
+        let call_field = |key| {
+            fmt.iter()
+                .position(|&name| name == key)
+                .and_then(|i| vals.get(i).copied())
+                .unwrap_or_default()
+        };
+        let gt = call_field("GT");
+        if !sample_call_holds(gt, call_field("FT")) {
             return Ok(());
         }
-        let gt = if fmt[0] == "GT" { vals[0] } else { "" };
         let chrom = r[0];
         let pos = int(r[1], path)?;
         let end = int(end, path)?;
-        let in_par = par.contains(chrom, pos);
-        let Some(z) = zygosity(gt, chrom, sex, in_par) else {
-            return Ok(());
-        };
+        let depth_in_par = delly_par(chrom, pos, end, |chr, offset| par.contains(chr, offset));
         let size = end - pos;
         if size < SV_MIN_SIZE {
             skip.short += usize::from(over_exon(chrom, pos, end));
@@ -499,7 +690,7 @@ pub fn delly(
             size,
             Rdcn::from_format(&fmt, &vals),
             sv_sex(sex),
-            in_par,
+            depth_in_par,
         ) {
             skip.no_loss += usize::from(over_exon(chrom, pos, end));
             return Ok(());
@@ -510,17 +701,23 @@ pub fn delly(
             return Ok(());
         }
         for (gs, ge, g) in index.overlapping(chrom, pos + 1, end) {
-            let n = exons.hit(chrom, pos.max(gs - 1), end.min(ge));
+            let from = pos.max(gs - 1);
+            let to = end.min(ge);
+            let n = exons.hit(chrom, g, from, to);
             if n == 0 {
                 continue;
             }
+            let gene_in_par = par.contains(chrom, from + 1) && par.contains(chrom, to);
+            let Some(z) = zygosity(gt, chrom, sex, gene_in_par) else {
+                continue;
+            };
             let span = if size >= 1000 {
                 format!("{} kb", pycompat::fmt::fixed(size as f64 / 1000.0, 1))
             } else {
                 format!("{size} bp")
             };
             let text = format!(
-                "deletion {chrom}:{}-{end} ({span}) {}, {n} exon{} of the gene (Delly)",
+                "deletion {chrom}:{}-{end} ({span}) {}, {n} exon{} of the gene (Delly candidate)",
                 pos + 1,
                 z.word(),
                 if n == 1 { "" } else { "s" }
@@ -528,17 +725,15 @@ pub fn delly(
             out.push(Finding::new(g, text, z.copies()));
         }
         Ok(())
-    })?;
+    };
+    sample_vcf(path, sample, false, |_| {}, record)?;
     Ok((out, skip))
 }
 
 /// FMR1 and FXN alleles in their expanded range (ExpansionHunter).
-pub fn repeats(path: &str, list: &CarrierList) -> Result<Vec<Finding>, Die> {
+pub fn repeats(path: &str, sample: &str, list: &CarrierList) -> Result<Vec<Finding>, Die> {
     let mut out = Vec::new();
-    each_record(path, |r| {
-        if r.len() < 10 {
-            return Ok(());
-        }
+    let record = |r: &[&str], column: usize| {
         let locus = info_get(r[7], "VARID")
             .filter(|v| !v.is_empty())
             .or_else(|| info_get(r[7], "REPID"))
@@ -550,31 +745,34 @@ pub fn repeats(path: &str, list: &CarrierList) -> Result<Vec<Finding>, Die> {
             return Ok(());
         }
         let fmt: Vec<&str> = r[8].split(':').collect();
-        let vals: Vec<&str> = r[9].split(':').collect();
-        let Some(cn) = fmt
+        let vals: Vec<&str> = r[column].split(':').collect();
+        let cn = fmt
             .iter()
             .position(|k| *k == "REPCN")
-            .and_then(|i| vals.get(i))
-        else {
+            .and_then(|i| vals.get(i));
+        if locus == "FMR1" {
+            let ci = fmt
+                .iter()
+                .position(|k| *k == "REPCI")
+                .and_then(|i| vals.get(i));
+            if let Some(finding) = fmr1(cn.copied().unwrap_or("."), ci.copied(), r[6]) {
+                out.push(finding);
+            }
             return Ok(());
-        };
+        }
+        let Some(cn) = cn else { return Ok(()) };
         let big: Vec<i64> = cn
             .split('/')
             .filter(|x| is_digits(x))
             .filter_map(|x| x.parse().ok())
             .filter(|&x| x >= least)
             .collect();
-        let Some(&max) = big.iter().max() else {
+        if big.is_empty() {
             return Ok(());
-        };
-        let what = match locus {
-            "FMR1" if max >= FMR1_FULL => "full mutation (more than 200)",
-            "FMR1" => "premutation (55 to 200)",
-            _ => "expanded (66 or more)",
-        };
+        }
         let two = big.len() > 1;
         let text = format!(
-            "{locus} {unit} repeat {cn}, {} allele{} {what} (ExpansionHunter estimate)",
+            "{locus} {unit} repeat {cn}, {} allele{} expanded (66 or more) (ExpansionHunter estimate)",
             if two { "two" } else { "one" },
             if two { "s" } else { "" }
         );
@@ -584,8 +782,93 @@ pub fn repeats(path: &str, list: &CarrierList) -> Result<Vec<Finding>, Die> {
             u8::try_from(big.len()).unwrap_or(u8::MAX),
         ));
         Ok(())
-    })?;
+    };
+    sample_vcf(path, sample, true, |_| {}, record)?;
     Ok(out)
+}
+
+/// Each FMR1 repeat estimate and its own interval, including a repeat
+/// whose interval reaches the expanded range even if its estimate does not.
+fn fmr1(cn: &str, ci: Option<&str>, filter: &str) -> Option<Finding> {
+    let band = |n: i64| match n {
+        0..=44 => "normal range",
+        45..=54 => "intermediate range",
+        55..=200 => "premutation range",
+        _ => "full mutation range",
+    };
+    let estimates: Vec<_> = cn.split('/').collect();
+    let intervals: Vec<_> = ci
+        .unwrap_or("")
+        .split('/')
+        .map(|r| {
+            let (lo, hi) = r.split_once('-')?;
+            let (lo, hi) = (lo.parse::<i64>().ok()?, hi.parse::<i64>().ok()?);
+            (0 <= lo && lo <= hi).then_some((lo, hi))
+        })
+        .collect();
+    let mut expanded = 0u8;
+    let mut premutations = 0u8;
+    let mut candidate = intervals.iter().flatten().any(|&(_, hi)| hi >= 55);
+    let mut unresolved = !matches!(filter, "PASS" | ".") || intervals.len() != estimates.len();
+    let mut alleles = Vec::new();
+    for (i, estimate) in estimates.iter().enumerate() {
+        let size = estimate.parse::<i64>().ok().filter(|&n| n >= 0);
+        let reported_interval = intervals.get(i).copied().flatten();
+        candidate |= size.is_some_and(|n| n >= 55);
+        let Some(n) = size else {
+            unresolved = true;
+            let label = reported_interval.map_or_else(
+                || "unresolved repeat estimate".to_owned(),
+                |(lo, hi)| format!("unresolved repeat estimate ({lo}–{hi} interval)"),
+            );
+            alleles.push(label);
+            continue;
+        };
+        let interval = reported_interval.filter(|&(lo, hi)| lo <= n && n <= hi);
+        let label = if let Some((lo, hi)) = interval {
+            expanded += u8::from(lo >= 55);
+            premutations += u8::from(lo >= 55 && hi <= 200);
+            unresolved |= band(lo) != band(hi);
+            if band(lo) == band(hi) {
+                format!("{n} CGG ({lo}–{hi}, {})", band(n))
+            } else {
+                format!("{n} CGG ({lo}–{hi}, unresolved repeat band)")
+            }
+        } else {
+            expanded += u8::from(n >= 55);
+            unresolved = true;
+            if let Some((lo, hi)) = reported_interval {
+                format!(
+                    "{n} CGG ({}, reported interval {lo}–{hi} conflicts with the estimate)",
+                    band(n)
+                )
+            } else {
+                format!("{n} CGG ({}, no usable interval)", band(n))
+            }
+        };
+        alleles.push(label);
+    }
+    if !candidate {
+        return None;
+    }
+    for (lo, hi) in intervals.into_iter().skip(estimates.len()).flatten() {
+        alleles.push(format!(
+            "unresolved repeat interval without an estimate ({lo}–{hi})"
+        ));
+    }
+    let mut f = Finding::new(
+        "FMR1",
+        format!(
+            "FMR1 {} (ExpansionHunter estimate, FILTER {filter})",
+            alleles.join(" / ")
+        ),
+        expanded,
+    );
+    f.fmr1_repeat = Some(estimates.len());
+    f.fmr1_premutations = premutations;
+    f.modelable_gt = !unresolved && matches!(estimates.len(), 1 | 2);
+    f.low = unresolved;
+    Some(f)
 }
 
 /// SMN1 copy number from step 35's table (the one rule, `og_cn::smn`):
@@ -647,13 +930,14 @@ fn py_repr(v: Option<&str>) -> String {
 /// What step 35's CYP21A2 table says.
 pub struct Cyp21a2 {
     pub findings: Vec<Finding>,
-    /// Why it was not assessed, for the not-assessed list.
+    /// Why carrier status could not be assessed or resolved from this input.
     pub gap: Option<String>,
 }
 
 /// CYP21A2 from depth and PSV sites (step 35's `<id>_cyp21a2_psv.tsv`). A
 /// deletion or a possible conversion is a finding on one copy, on two when
-/// a site has no CYP21A2 copy left.
+/// a site has no CYP21A2 copy left. An isolated Q318X deficit with extra
+/// RCCX modules needs copy assignment before it can count.
 pub fn cyp21a2(path: &str, list: &CarrierList) -> Result<Cyp21a2, Die> {
     let t = cyp21a2_table(path)?;
     let get = |k: &str| t.get(k).map_or(".", String::as_str);
@@ -695,6 +979,33 @@ pub fn cyp21a2(path: &str, list: &CarrierList) -> Result<Cyp21a2, Die> {
     }
     let mut findings = Vec::new();
     if matches!(kind, Some("deletion" | "conversion")) && list.contains("CYP21A2") {
+        let sites = get("conversion_sites");
+        let extra_modules = get("module_total")
+            .parse::<u64>()
+            .ok()
+            .zip(get("expected_total").parse::<u64>().ok())
+            .is_some_and(|(total, expected)| expected > 0 && total > expected);
+        // Q318X can sit beside a functional copy on a duplicated chromosome
+        // (Kleinle et al., PMID 19773403). Short reads do not allocate copies.
+        if kind == Some("conversion")
+            && extra_modules
+            && matches!(sites.trim(), "PSV_Q318X" | "Q318X")
+        {
+            let mut gap = format!(
+                "CYP21A2 carrier status unresolved: a Q318X PSV deficit with {} RCCX modules ({} expected) can occur when a functional CYP21A2 copy shares the same chromosome.",
+                get("module_total"),
+                get("expected_total")
+            );
+            let site = get("psv_PSV_Q318X");
+            if !matches!(site, "" | ".") {
+                gap.push_str(&format!(" Q318X site evidence: {site}."));
+            }
+            gap.push_str(" Clinical testing with MLPA and copy-specific sequencing can help resolve the copy arrangement");
+            return Ok(Cyp21a2 {
+                findings,
+                gap: Some(gap),
+            });
+        }
         let text = if kind == Some("deletion") {
             format!(
                 "CYP21A2 deletion from depth and PSV sites ({what}): the 30 kb chimeric deletion pattern"
@@ -702,7 +1013,7 @@ pub fn cyp21a2(path: &str, list: &CarrierList) -> Result<Cyp21a2, Die> {
         } else {
             format!(
                 "possible CYP21A2 conversion at {} ({what}, PSV sites)",
-                get("conversion_sites").replace("PSV_", "")
+                sites.replace("PSV_", "")
             )
         };
         let two = t.get("cyp21a2_copies").map(String::as_str) == Some("0");
@@ -784,12 +1095,19 @@ mod tests {
     #[test]
     fn exons_merge_and_count() {
         let mut m = HashMap::new();
-        m.insert("chr1".to_owned(), (vec![10, 50], vec![20, 60]));
-        let e = Exons(m);
-        assert_eq!(e.hit("chr1", 0, 100), 2);
-        assert_eq!(e.hit("chr1", 20, 50), 0);
-        assert_eq!(e.hit("chr1", 19, 51), 2);
-        assert_eq!(e.hit("chr2", 0, 100), 0);
+        m.insert(
+            "1".to_owned(),
+            HashMap::from([("GENE".to_owned(), (vec![10, 50], vec![20, 60]))]),
+        );
+        let e = Exons {
+            spans: m,
+            has_unnamed: false,
+        };
+        assert_eq!(e.hit("chr1", "GENE", 0, 100), 2);
+        assert_eq!(e.hit("chr1", "GENE", 20, 50), 0);
+        assert_eq!(e.hit("chr1", "GENE", 19, 51), 2);
+        assert_eq!(e.hit("chr1", "OTHER", 0, 100), 0);
+        assert_eq!(e.hit("chr2", "GENE", 0, 100), 0);
     }
 
     #[test]

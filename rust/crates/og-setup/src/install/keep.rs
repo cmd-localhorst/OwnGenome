@@ -12,6 +12,7 @@
 //! where `mv` asks when stdin is a terminal.
 
 use super::Run;
+use crate::fetch;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -305,6 +306,15 @@ pub fn done_with(r: &Run, files: &[&str], out: &mut dyn Write, err: &mut dyn Wri
     done_with_keep(r.vars.nonempty("SETUP_KEEP_DOWNLOADS"), files, out, err)
 }
 
+/// A read-only status check. Cleanup callers check this again under the lock.
+pub(super) fn download_is_absent(archive: &str) -> bool {
+    let absent = |path: &str| {
+        std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    absent(archive) && absent(&format!("{archive}.part")) && absent(&format!("{archive}.checksum"))
+}
+
 /// [`done_with`] with SETUP_KEEP_DOWNLOADS given (`None` when unset or empty).
 pub fn done_with_keep(
     keep: Option<&str>,
@@ -317,18 +327,47 @@ pub fn done_with_keep(
     }
     let mut ok = true;
     for &f in files {
-        if !exists(f) {
-            ok = true;
-            continue;
+        ok = locked_cleanup(f, out, err);
+    }
+    ok
+}
+
+fn locked_cleanup(f: &str, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+    let dest = Path::new(f);
+    // No lock can be created in a missing parent. Nothing can be removed
+    // there, so a later writer creating the parent is left alone.
+    if dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .is_some_and(|p| {
+            std::fs::metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+    {
+        return true;
+    }
+    match fetch::lock(dest, "Download cleanup", err) {
+        Ok(Some(_held)) => done_with_under_lock(f, out, err),
+        Ok(None) if download_is_absent(f) => true,
+        Ok(None) => {
+            let _ = writeln!(err, "ERROR: cannot lock the download {f} for cleanup.");
+            false
         }
-        let (part, sum) = (format!("{f}.part"), format!("{f}.checksum"));
-        ok = rm_rf(&[f, &part, &sum], err);
-        if ok {
-            let _ = writeln!(
-                out,
-                "  Deleted the raw download {f} (SETUP_KEEP_DOWNLOADS=false)."
-            );
-        }
+        Err(()) => false,
+    }
+}
+
+/// Delete one installed download while the caller holds its fetch lock.
+pub(super) fn done_with_under_lock(f: &str, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+    if download_is_absent(f) {
+        return true;
+    }
+    let (part, sum) = (format!("{f}.part"), format!("{f}.checksum"));
+    let ok = rm_rf(&[f, &part, &sum], err);
+    if ok {
+        let _ = writeln!(
+            out,
+            "  Deleted the raw download {f} (SETUP_KEEP_DOWNLOADS=false)."
+        );
     }
     ok
 }

@@ -205,7 +205,7 @@ fn the_two_alt_alleles_of_one_split_call_are_biallelic() {
     for m in apart {
         assert_eq!(
             s(m, "interpretation"),
-            "two variants found, phase not determined; confirm with clinical testing"
+            "result unclear; confirm with clinical testing"
         );
     }
 }
@@ -215,11 +215,30 @@ fn direct_calls_without_a_run_inventory_cannot_establish_two_alleles() {
     let v = tier(vec![hit(A, "MUTYH", "1/1", None, "")], none());
     let (rep, apart) = mutyh(&v);
     assert!(rep.is_empty());
-    assert!(s(apart[0], "interpretation").starts_with("two variants found"));
+    assert_eq!(
+        s(apart[0], "interpretation"),
+        "result unclear; confirm with clinical testing"
+    );
     let v = tier(vec![hit(A, "MUTYH", "0/1", None, "")], none());
     let (rep, apart) = mutyh(&v);
     assert!(rep.is_empty());
     assert!(s(apart[0], "genotype") == "het");
+}
+
+#[test]
+fn one_apparent_heterozygote_without_allele_depth_has_no_pair() {
+    let mut unsupported = hit(A, "MUTYH", "0/1", None, "");
+    unsupported[8] = "GT:GQ:DP".into();
+    unsupported[9] = "0/1:50:30".into();
+    let summary = tier(vec![unsupported], none());
+    let (reported, review) = mutyh(&summary);
+    assert!(reported.is_empty());
+    assert_eq!(review.len(), 1);
+    assert_eq!(s(review[0], "genotype"), "unknown");
+    assert_eq!(
+        s(review[0], "interpretation"),
+        "result unclear; confirm with clinical testing"
+    );
 }
 
 #[test]
@@ -243,33 +262,38 @@ fn a_record_with_no_alt_copy_called_completes_no_pair() {
     }
 }
 
-// A combined allele of step 06 and its parts (chr1:100 AGC>A and chr1:105
-// T>TGGG joined as chr1:101 GCCAT>CATGGG).
-const PART1: (i128, &str, &str) = (100, "AGC", "A");
+// Step 06 joins chr1:101 G>A and chr1:105 T>TGGG into
+// chr1:101 GCCAT>ACCATGGG.
+const PART1: (i128, &str, &str) = (101, "G", "A");
 const PART2: (i128, &str, &str) = (105, "T", "TGGG");
-const WHOLE: (i128, &str, &str) = (101, "GCCAT", "CATGGG");
-const JOINED: &str = ";PGP_JOINED_FROM=chr1:100:AGC:A|chr1:105:T:TGGG";
-const PART_OF: &str = ";PGP_PART_OF=chr1:101:GCCAT:CATGGG";
+const WHOLE: (i128, &str, &str) = (101, "GCCAT", "ACCATGGG");
+const JOINED: &str = ";PGP_JOINED_FROM=chr1:101:G:A|chr1:105:T:TGGG";
+const PART_OF: &str = ";PGP_PART_OF=chr1:101:GCCAT:ACCATGGG";
 
 #[test]
-fn a_combined_allele_counts_once_with_its_part() {
-    let v = tier(
-        vec![
-            hit(PART1, "MUTYH", "0/1", None, PART_OF),
-            hit(WHOLE, "MUTYH", "0/1", None, JOINED),
-        ],
-        none(),
-    );
-    let (rep, apart) = mutyh(&v);
-    assert!(apart.is_empty());
-    assert!(
-        rep.iter()
-            .all(|m| s(m, "interpretation").starts_with("two variants found"))
-    );
+fn a_combined_allele_and_its_part_are_never_a_pair() {
+    // Either side of the Step 06 provenance link is enough. Old files
+    // can contain one tag without the other, and contig prefixes can differ.
+    for (part, joined) in [
+        ("", JOINED),
+        (";PGP_PART_OF=1:101:GCCAT:ACCATGGG", ""),
+        (PART_OF, JOINED),
+    ] {
+        let v = tier(
+            vec![
+                hit(PART1, "MUTYH", "0/1", None, part),
+                hit(WHOLE, "MUTYH", "0/1", None, joined),
+            ],
+            none(),
+        );
+        let (reported, review) = mutyh(&v);
+        assert!(reported.is_empty(), "{v:?}");
+        assert_eq!(review.len(), 2, "{v:?}");
+    }
 }
 
 #[test]
-fn a_phased_combined_allele_counts_once_with_both_parts() {
+fn imported_phase_does_not_settle_the_components_of_a_combined_allele() {
     let v = tier(
         vec![
             hit(PART1, "MUTYH", "0|1", Some("90"), PART_OF),
@@ -278,17 +302,54 @@ fn a_phased_combined_allele_counts_once_with_both_parts() {
         ],
         none(),
     );
-    let (rep, apart) = mutyh(&v);
-    assert!(apart.is_empty());
+    let (reported, review) = mutyh(&v);
+    assert_eq!(reported.len(), 2, "{v:?}");
     assert!(
-        rep.iter()
+        reported
+            .iter()
             .all(|m| s(m, "interpretation").starts_with("two variants found"))
     );
+    assert_eq!(review.len(), 1, "{v:?}");
+    assert_eq!(s(review[0], "variant"), "chr1:101 GCCAT>ACCATGGG");
 }
 
 #[test]
-fn an_unphased_combined_allele_with_two_candidate_parts_counts_its_parts() {
-    // The two parts may sit on different copies: possibly biallelic.
+fn two_composites_that_reuse_a_component_cannot_pair() {
+    // The same-start record shares the component at 101. The later
+    // record shares the component at 105.
+    for (other, joined) in [
+        (
+            (101, "GCCA", "ACCG"),
+            ";PGP_JOINED_FROM=chr1:101:G:A|chr1:104:A:G",
+        ),
+        (
+            (104, "AT", "GTGGG"),
+            ";PGP_JOINED_FROM=chr1:104:A:G|chr1:105:T:TGGG",
+        ),
+    ] {
+        let v = tier(
+            vec![
+                hit(WHOLE, "MUTYH", "0/1", None, JOINED),
+                hit(other, "MUTYH", "0/1", None, joined),
+            ],
+            none(),
+        );
+        let (reported, review) = mutyh(&v);
+        assert!(reported.is_empty(), "{v:?}");
+        assert_eq!(review.len(), 2, "{v:?}");
+        assert!(
+            review
+                .iter()
+                .all(|m| !m.contains_key("clinical_assessment")),
+            "{v:?}"
+        );
+    }
+}
+
+#[test]
+fn independent_parts_of_an_unphased_join_can_be_a_pair() {
+    // The individually classified parts could be on opposite copies. The
+    // hypothesized composite cannot serve as a separate pathogenic allele.
     let v = tier(
         vec![
             hit(PART1, "MUTYH", "0/1", None, PART_OF),
@@ -297,27 +358,31 @@ fn an_unphased_combined_allele_with_two_candidate_parts_counts_its_parts() {
         ],
         none(),
     );
-    let (rep, apart) = mutyh(&v);
-    assert!(apart.is_empty(), "{apart:?}");
-    assert_eq!(rep.len(), 3);
+    let (reported, review) = mutyh(&v);
+    assert_eq!(reported.len(), 2, "{v:?}");
+    for m in reported {
+        assert!(s(m, "interpretation").starts_with("two variants found"));
+        let Value::Object(assessment) = &m["clinical_assessment"] else {
+            panic!("{m:?}")
+        };
+        assert_eq!(
+            assessment["witness"],
+            Value::Array(vec![
+                Value::Str("chr1:101 G>A".into()),
+                Value::Str("chr1:105 T>TGGG".into()),
+            ])
+        );
+    }
+    assert_eq!(review.len(), 1, "{v:?}");
+    assert_eq!(s(review[0], "variant"), "chr1:101 GCCAT>ACCATGGG");
     assert!(
-        rep.iter()
-            .all(|m| s(m, "interpretation").starts_with("two variants found"))
-    );
-    let whole = rep
-        .iter()
-        .find(|m| s(m, "variant").contains("GCCAT"))
-        .unwrap();
-    assert!(
-        s(whole, "combined_allele")
-            .ends_with("unphased, so the parts may sit on different haplotypes"),
-        "{}",
-        s(whole, "combined_allele")
+        s(review[0], "combined_allele")
+            .ends_with("unphased, so the parts may sit on different haplotypes")
     );
 }
 
 #[test]
-fn a_part_found_as_a_high_impact_record_counts_once_with_the_combined_allele() {
+fn a_prediction_and_its_combined_clinvar_allele_cannot_supply_two_hits() {
     let mut genes = IndexMap::new();
     genes.insert("MUTYH".to_owned(), "frameshift_variant".to_owned());
     let mut high = IndexMap::new();
@@ -342,31 +407,114 @@ fn a_part_found_as_a_high_impact_record_counts_once_with_the_combined_allele() {
         },
     );
     let v = tier(vec![hit(WHOLE, "MUTYH", "0/1", None, JOINED)], high);
-    let (rep, _) = mutyh(&v);
-    assert!(
-        rep.iter()
-            .all(|m| s(m, "interpretation").starts_with("two variants found"))
-    );
-    assert!(
-        rows(&v, "high_impact")
-            .iter()
-            .all(|m| s(m, "interpretation").starts_with("two variants found"))
-    );
+    let (reported, _) = mutyh(&v);
+    assert!(reported.is_empty(), "{v:?}");
+    let review = rows(&v, "high_impact");
+    assert_eq!(review.len(), 1, "{v:?}");
+    assert!(!review[0].contains_key("clinical_assessment"));
 }
 
 #[test]
-fn a_combined_allele_with_an_unrelated_variant_is_still_two() {
+fn only_an_independent_held_alternate_can_demote_a_supported_joined_pair() {
+    let joined = hit(WHOLE, "MUTYH", "0/1", None, JOINED);
+    let other = hit((201, "T", "C"), "MUTYH", "0/1", None, "");
+    let expected_variants = ["chr1:101 GCCAT>ACCATGGG", "chr1:201 T>C"];
+    for (site, shares_sequence) in [(PART1, true), ((301, "A", "G"), false)] {
+        let mut held = hit(site, "MUTYH", "0/1", None, ";PGP_OWNGENOME_ARRAY");
+        held[0] = "1".into();
+        let v = tier(vec![joined.clone(), other.clone(), held], none());
+        let (reported, review) = mutyh(&v);
+        let held = review
+            .iter()
+            .find(|m| m.contains_key("call_evidence"))
+            .expect("the held call remains visible for review");
+        assert!(s(held, "reason").contains("Genotyping array call"));
+        assert_eq!(reported.len(), usize::from(shares_sequence), "{v:?}");
+        if let Some(whole) = reported.first() {
+            assert_eq!(s(whole, "variant"), expected_variants[0]);
+            let Value::Object(assessment) = &whole["clinical_assessment"] else {
+                panic!("{whole:?}");
+            };
+            assert_eq!(s(assessment, "outcome"), "unphased");
+            assert_eq!(
+                assessment["witness"],
+                Value::Array(expected_variants.map(|key| Value::Str(key.into())).to_vec())
+            );
+        } else {
+            assert!(
+                review
+                    .iter()
+                    .any(|row| s(row, "variant") == expected_variants[0]
+                        && s(row, "reason") == og_summary::collect::phase::UNCLEAR)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_phased_combined_allele_can_pair_with_an_independent_variant() {
     let v = tier(
         vec![
-            hit(PART1, "MUTYH", "0/1", None, PART_OF),
-            hit(WHOLE, "MUTYH", "0/1", None, JOINED),
+            hit(PART1, "MUTYH", "0|1", Some("90"), PART_OF),
+            hit(WHOLE, "MUTYH", "0|1", Some("90"), JOINED),
             hit(A, "MUTYH", "0/1", None, ""),
         ],
         none(),
     );
-    let (rep, apart) = mutyh(&v);
-    assert!(apart.is_empty(), "{apart:?}");
-    assert_eq!(rep.len(), 3);
+    let (reported, _) = mutyh(&v);
+    let whole = reported
+        .iter()
+        .find(|m| s(m, "variant") == "chr1:101 GCCAT>ACCATGGG")
+        .unwrap();
+    let Value::Object(assessment) = &whole["clinical_assessment"] else {
+        panic!("{whole:?}")
+    };
+    assert_eq!(
+        assessment["witness"],
+        Value::Array(vec![
+            Value::Str("chr1:101 GCCAT>ACCATGGG".into()),
+            Value::Str("chr1:45331556 C>T".into()),
+        ])
+    );
+    // Several annotations can describe the same phase-review event, but
+    // every reported witness has to include the independent allele.
+    assert!(reported.iter().all(|m| {
+        let Value::Object(assessment) = &m["clinical_assessment"] else {
+            return false;
+        };
+        let Value::Array(witness) = &assessment["witness"] else {
+            return false;
+        };
+        witness.contains(&Value::Str("chr1:45331556 C>T".into()))
+    }));
+}
+
+#[test]
+fn the_carrier_list_does_not_pair_a_combined_allele_with_its_part() {
+    use og_summary::collect::carrier::Carrier;
+    let hits: Result<HitRecords, String> = Ok((
+        Floor::default(),
+        vec![
+            hit(PART1, "MUTYH", "0|1", Some("90"), PART_OF),
+            hit(WHOLE, "MUTYH", "0|1", Some("90"), JOINED),
+        ],
+    ));
+    let v = Carrier::read(ASSETS, &hits, &no_deletions())
+        .unwrap()
+        .to_json();
+    assert!(rows(&v, "hom_or_hemizygous").is_empty(), "{v:?}");
+    let carriers = rows(&v, "carriers");
+    assert_eq!(carriers.len(), 2, "{v:?}");
+    assert!(
+        carriers
+            .iter()
+            .all(|m| { s(m, "genotype") == "het" && !m.contains_key("clinical_assessment") }),
+        "{v:?}"
+    );
+    let Value::Object(card) = &v else {
+        panic!("{v:?}")
+    };
+    assert!(!card.contains_key("uncertain"), "{v:?}");
 }
 
 #[test]
@@ -386,4 +534,36 @@ fn a_hemizygous_rule_gene_also_counts_copies_not_records() {
         rows.iter()
             .all(|m| s(m, "interpretation").starts_with("two variants found"))
     );
+}
+
+#[test]
+fn a_high_impact_partial_call_keeps_the_variant_without_a_second_copy() {
+    let high = IndexMap::from([(
+        ("chr19".to_owned(), 112_000, "C".to_owned(), "T".to_owned()),
+        HighRecord {
+            genotype: "1/.".into(),
+            ps: None,
+            genes: IndexMap::from([("LDLR".to_owned(), "stop_gained".to_owned())]),
+            transcript: "MANE",
+            frequency: "rare",
+            weak: false,
+            why: Vec::new(),
+            gq: Some(60),
+            dp: Some(30),
+            ad: Some("15,15".into()),
+        },
+    )]);
+    let result = tier(Vec::new(), high);
+    let calls = rows(&result, "high_impact");
+    assert_eq!(calls.len(), 1, "{result:?}");
+    assert_eq!(calls[0].get("partial_genotype"), Some(&Value::Bool(true)));
+    assert_eq!(
+        s(calls[0], "genotype"),
+        "one copy, other copy not called ref (1/.)"
+    );
+    let Value::Object(fields) = &result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(fields.get("high_impact_partial"), Some(&Value::Int(1)));
+    assert_eq!(fields.get("high_impact_rare"), Some(&Value::Int(0)));
 }

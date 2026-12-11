@@ -31,7 +31,7 @@
     {
      "id": "stars-3",
      "label": "3 stars",
-     "value": 2,
+     "value": 12,
      "low": null,
      "high": null,
      "chrom": null,
@@ -40,12 +40,12 @@
      "tone": "attention",
      "anchor": "clinvar-hits",
      "locus": null,
-     "detail": "2 hits with 3 review stars: BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A, BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A, BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A, BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A, BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A and more"
+     "detail": "12 hits with 3 review stars: BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A, BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A, BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A, BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A, BRCA1,NBR2 chr17:43057100 C>T, HFE chr6:26092913 G>A and more"
     },
     {
      "id": "stars-2",
      "label": "2 stars",
-     "value": 3,
+     "value": 18,
      "low": null,
      "high": null,
      "chrom": null,
@@ -54,40 +54,40 @@
      "tone": "attention",
      "anchor": "clinvar-hits",
      "locus": null,
-     "detail": "3 hits with 2 review stars: MUTYH chr1:45331556 C>T, HBA1 chr16:176700 G>A, SMN1 chr5:70951946 C>T, MUTYH chr1:45331556 C>T, HBA1 chr16:176700 G>A, SMN1 chr5:70951946 C>T, MUTYH chr1:45331556 C>T, HBA1 chr16:176700 G>A, SMN1 chr5:70951946 C>T, MUTYH chr1:45331556 C>T and more"
+     "detail": "18 hits with 2 review stars: MUTYH chr1:45331556 C>T, HBA1 chr16:176700 G>A, SMN1 chr5:70951946 C>T, MUTYH chr1:45331556 C>T, HBA1 chr16:176700 G>A, SMN1 chr5:70951946 C>T, MUTYH chr1:45331556 C>T, HBA1 chr16:176700 G>A, SMN1 chr5:70951946 C>T, MUTYH chr1:45331556 C>T and more"
     },
     {
      "id": "stars-1",
      "label": "1 star",
-     "value": 1,
+     "value": 0,
      "low": null,
      "high": null,
      "chrom": null,
      "pos": null,
      "end": null,
-     "tone": "attention",
-     "anchor": "clinvar-hits",
+     "tone": "muted",
+     "anchor": "clinvar",
      "locus": null,
-     "detail": "1 hit with 1 review star: BTD chr3:15645186 G>C, BTD chr3:15645186 G>C, BTD chr3:15645186 G>C, BTD chr3:15645186 G>C, BTD chr3:15645186 G>C, BTD chr3:15645186 G>C"
+     "detail": "0 hits with 1 review star"
     },
     {
      "id": "stars-0",
      "label": "0 stars",
-     "value": 2,
+     "value": 0,
      "low": null,
      "high": null,
      "chrom": null,
      "pos": null,
      "end": null,
-     "tone": "attention",
-     "anchor": "clinvar-hits",
+     "tone": "muted",
+     "anchor": "clinvar",
      "locus": null,
-     "detail": "2 hits with 0 review stars: . chr2:100 A>G, GLA chrX:101398000 C>T, . chr2:100 A>G, GLA chrX:101398000 C>T, . chr2:100 A>G, GLA chrX:101398000 C>T, . chr2:100 A>G, GLA chrX:101398000 C>T, . chr2:100 A>G, GLA chrX:101398000 C>T and more"
+     "detail": "0 hits with 0 review stars"
     },
     {
      "id": "low-confidence",
      "label": "Low-confidence, not counted",
-     "value": 2,
+     "value": 12,
      "low": null,
      "high": null,
      "chrom": null,
@@ -96,11 +96,25 @@
      "tone": "muted",
      "anchor": "clinvar-hits",
      "locus": null,
-     "detail": "2 calls with GQ below 20 or DP below 8: listed in the hits, not counted in the stars"
+     "detail": "12 calls with GQ below 20 or DP below 8: listed in the hits, not counted in the stars"
+    },
+    {
+     "id": "needs-confirmation",
+     "label": "Needs confirmation, not counted",
+     "value": 18,
+     "low": null,
+     "high": null,
+     "chrom": null,
+     "pos": null,
+     "end": null,
+     "tone": "muted",
+     "anchor": "clinvar-hits",
+     "locus": null,
+     "detail": "Clinical confirmation required for 18 calls: listed in the hits, not counted in the stars"
     }
    ],
    "not_drawn": [],
-   "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"chart\" data-chart=\"clinvar-stars\" viewBox=\"0 0 640 188\" width=\"100%\" role=\"img\" aria-label=\"ClinVar hits by review stars\"><title>ClinVar hits by review stars</title><a href=\"#clinvar\" data-mark=\"stars-4\"><title>4 stars: 0 hits with 4 review stars</title><text x=\"182\" y=\"25\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">4 stars</text><rect x=\"190\" y=\"12\" width=\"2\" height=\"18\" fill=\"#8a909b\"/><text x=\"198\" y=\"25\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">0</text></a><a href=\"#clinvar-hits\" data-mark=\"stars-3\"><title>3 stars: 2 hits with 3 review stars: BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A, BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A, BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A, BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A, BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A and more</title><text x=\"182\" y=\"51\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">3 stars</text><rect x=\"190\" y=\"38\" width=\"260\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"456\" y=\"51\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">2</text></a><a href=\"#clinvar-hits\" data-mark=\"stars-2\"><title>2 stars: 3 hits with 2 review stars: MUTYH chr1:45331556 C&gt;T, HBA1 chr16:176700 G&gt;A, SMN1 chr5:70951946 C&gt;T, MUTYH chr1:45331556 C&gt;T, HBA1 chr16:176700 G&gt;A, SMN1 chr5:70951946 C&gt;T, MUTYH chr1:45331556 C&gt;T, HBA1 chr16:176700 G&gt;A, SMN1 chr5:70951946 C&gt;T, MUTYH chr1:45331556 C&gt;T and more</title><text x=\"182\" y=\"77\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">2 stars</text><rect x=\"190\" y=\"64\" width=\"390\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"586\" y=\"77\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">3</text></a><a href=\"#clinvar-hits\" data-mark=\"stars-1\"><title>1 star: 1 hit with 1 review star: BTD chr3:15645186 G&gt;C, BTD chr3:15645186 G&gt;C, BTD chr3:15645186 G&gt;C, BTD chr3:15645186 G&gt;C, BTD chr3:15645186 G&gt;C, BTD chr3:15645186 G&gt;C</title><text x=\"182\" y=\"103\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">1 star</text><rect x=\"190\" y=\"90\" width=\"130\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"326\" y=\"103\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">1</text></a><a href=\"#clinvar-hits\" data-mark=\"stars-0\"><title>0 stars: 2 hits with 0 review stars: . chr2:100 A&gt;G, GLA chrX:101398000 C&gt;T, . chr2:100 A&gt;G, GLA chrX:101398000 C&gt;T, . chr2:100 A&gt;G, GLA chrX:101398000 C&gt;T, . chr2:100 A&gt;G, GLA chrX:101398000 C&gt;T, . chr2:100 A&gt;G, GLA chrX:101398000 C&gt;T and more</title><text x=\"182\" y=\"129\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">0 stars</text><rect x=\"190\" y=\"116\" width=\"260\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"456\" y=\"129\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">2</text></a><a href=\"#clinvar-hits\" data-mark=\"low-confidence\"><title>Low-confidence, not counted: 2 calls with GQ below 20 or DP below 8: listed in the hits, not counted in the stars</title><text x=\"182\" y=\"155\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">Low-confidence, not counted</text><rect x=\"190\" y=\"142\" width=\"260\" height=\"18\" rx=\"3\" fill=\"#8a909b\"/><text x=\"456\" y=\"155\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">2</text></a></svg>"
+   "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"chart\" data-chart=\"clinvar-stars\" viewBox=\"0 0 640 214\" width=\"100%\" role=\"img\" aria-label=\"ClinVar hits by review stars\"><title>ClinVar hits by review stars</title><a href=\"#clinvar\" data-mark=\"stars-4\"><title>4 stars: 0 hits with 4 review stars</title><text x=\"182\" y=\"25\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">4 stars</text><rect x=\"190\" y=\"12\" width=\"2\" height=\"18\" fill=\"#8a909b\"/><text x=\"198\" y=\"25\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">0</text></a><a href=\"#clinvar-hits\" data-mark=\"stars-3\"><title>3 stars: 12 hits with 3 review stars: BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A, BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A, BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A, BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A, BRCA1,NBR2 chr17:43057100 C&gt;T, HFE chr6:26092913 G&gt;A and more</title><text x=\"182\" y=\"51\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">3 stars</text><rect x=\"190\" y=\"38\" width=\"260\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"456\" y=\"51\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">12</text></a><a href=\"#clinvar-hits\" data-mark=\"stars-2\"><title>2 stars: 18 hits with 2 review stars: MUTYH chr1:45331556 C&gt;T, HBA1 chr16:176700 G&gt;A, SMN1 chr5:70951946 C&gt;T, MUTYH chr1:45331556 C&gt;T, HBA1 chr16:176700 G&gt;A, SMN1 chr5:70951946 C&gt;T, MUTYH chr1:45331556 C&gt;T, HBA1 chr16:176700 G&gt;A, SMN1 chr5:70951946 C&gt;T, MUTYH chr1:45331556 C&gt;T and more</title><text x=\"182\" y=\"77\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">2 stars</text><rect x=\"190\" y=\"64\" width=\"390\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"586\" y=\"77\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">18</text></a><a href=\"#clinvar\" data-mark=\"stars-1\"><title>1 star: 0 hits with 1 review star</title><text x=\"182\" y=\"103\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">1 star</text><rect x=\"190\" y=\"90\" width=\"2\" height=\"18\" fill=\"#8a909b\"/><text x=\"198\" y=\"103\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">0</text></a><a href=\"#clinvar\" data-mark=\"stars-0\"><title>0 stars: 0 hits with 0 review stars</title><text x=\"182\" y=\"129\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">0 stars</text><rect x=\"190\" y=\"116\" width=\"2\" height=\"18\" fill=\"#8a909b\"/><text x=\"198\" y=\"129\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">0</text></a><a href=\"#clinvar-hits\" data-mark=\"low-confidence\"><title>Low-confidence, not counted: 12 calls with GQ below 20 or DP below 8: listed in the hits, not counted in the stars</title><text x=\"182\" y=\"155\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">Low-confidence, not counted</text><rect x=\"190\" y=\"142\" width=\"260\" height=\"18\" rx=\"3\" fill=\"#8a909b\"/><text x=\"456\" y=\"155\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">12</text></a><a href=\"#clinvar-hits\" data-mark=\"needs-confirmation\"><title>Needs confirmation, not counted: Clinical confirmation required for 18 calls: listed in the hits, not counted in the stars</title><text x=\"182\" y=\"181\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">Needs confirmation, not counted</text><rect x=\"190\" y=\"168\" width=\"390\" height=\"18\" rx=\"3\" fill=\"#8a909b\"/><text x=\"586\" y=\"181\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">18</text></a></svg>"
   }
  ]
 }

@@ -31,21 +31,36 @@ SAMPLE=${1:?Usage: $0 <sample_name>}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/companion-input.sh
+. "$(dirname "$0")/lib/companion-input.sh"
+trap cleanup_input_validation EXIT
 validate_sample "$SAMPLE"
 require_image BCFTOOLS_IMAGE OG_IMAGE WHATSHAP_IMAGE
 
 S="${GENOME_DIR}/${SAMPLE}"
 GVCF="${S}/vcf/${SAMPLE}.g.vcf.gz"
+VCF="${S}/vcf/${SAMPLE}.vcf.gz"
+OUTDIR="${S}/traits"
 BAM="${S}/${ALIGN_DIR:-aligned}/${SAMPLE}_sorted.bam"
 TABLE="${PGP_ROOT}/assets/traits.tsv"
 RULES="${PGP_ROOT}/assets/genotype_rules.tsv"
-OUTDIR="${S}/traits"
 OUT="${OUTDIR}/${SAMPLE}_traits.tsv"
 RULES_OUT="${OUTDIR}/${SAMPLE}_genotype_rules.tsv"
 PHASE_IN="${OUTDIR}/.${SAMPLE}_traits_phase_sites.vcf"
 PHASED="${OUTDIR}/.${SAMPLE}_traits_phased.vcf"
 SITES="${OUTDIR}/.${SAMPLE}_traits_sites.tsv"
 GENOTYPES="${OUTDIR}/${SAMPLE}_traits_genotypes.tsv"
+
+for f in "$GVCF" "$REF_FASTA" "${REF_FASTA}.fai"; do
+  [ -f "$f" ] || { echo "ERROR: File not found: ${f}. Step 42 reads the gVCF of step 3 (a variant-only VCF cannot tell a reference match from a position without reads)." >&2; exit 1; }
+done
+for f in "$TABLE" "$RULES"; do
+  [ -f "$f" ] || { echo "ERROR: File not found: ${f}. The table ships with the repository; restore it with git checkout -- assets/$(basename "$f")." >&2; exit 1; }
+done
+[ -f "$VCF" ] || { echo "ERROR: File not found: ${VCF}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+prepare_variant_inputs "$VCF" "$GVCF" required "$OUTDIR"
+GVCF=$CHECKED_GVCF
 
 echo "============================================"
 echo "  Step 42: Traits panel"
@@ -54,14 +69,7 @@ echo "  Input:  ${GVCF}"
 echo "  Tables: assets/traits.tsv, assets/genotype_rules.tsv"
 echo "  Output: ${OUT}, ${RULES_OUT}"
 echo "============================================"
-for f in "$GVCF" "${GVCF}.tbi" "$REF_FASTA" "${REF_FASTA}.fai"; do
-  [ -f "$f" ] || { echo "ERROR: File not found: ${f}. Step 42 reads the gVCF of step 3 (a variant-only VCF cannot tell a reference match from a position without reads)." >&2; exit 1; }
-done
-for f in "$TABLE" "$RULES"; do
-  [ -f "$f" ] || { echo "ERROR: File not found: ${f}. The table ships with the repository; restore it with git checkout -- assets/$(basename "$f")." >&2; exit 1; }
-done
 
-mkdir -p "$OUTDIR"
 rm -f "$OUT" "$RULES_OUT" "$PHASE_IN" "$PHASED"
 # The positions of the traits table (comment lines and the header left out)
 # and of the rule sites, sorted.

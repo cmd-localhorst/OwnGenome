@@ -325,12 +325,7 @@ pub fn json_of(s: &Summary, specs: &[Spec]) -> Result<Value, Malformed> {
     m.insert("generated_utc".into(), s.need("generated_utc")?.clone());
     let charts = specs.iter().map(Spec::to_value).collect();
     m.insert("charts".into(), Value::Array(charts));
-    if og_summary::secondary_findings::filtered(s.root()) {
-        m.insert(
-            og_summary::secondary_findings::FIELD.into(),
-            Value::Bool(false),
-        );
-    }
+    og_summary::secondary_findings::mark_filtered_sidecar(&mut m, s.root());
     Ok(Value::Object(m))
 }
 
@@ -400,8 +395,8 @@ pub fn cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     };
     let run = || -> Result<String, String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-        let s = Summary::parse(&text).map_err(|e| format!("{path}: {e}"))?;
-        crate::render::check_visibility(&path, None, s.root())?;
+        let mut s = Summary::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+        crate::render::apply_visibility(&path, None, s.root_mut())?;
         if let Some(dest) = &dest {
             let v = json(&s).map_err(|e| format!("{path}: {e}"))?;
             let opts = Dump {

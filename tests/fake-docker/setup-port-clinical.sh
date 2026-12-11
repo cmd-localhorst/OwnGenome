@@ -45,10 +45,11 @@ side_tree() {
         if [ -f "$f" ] && [ ! -L "$f" ] && [ ! -s "$f" ]; then continue; fi ;;
     esac
     m=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")
-    case "$f" in */.extract.*) f="${f%%/.extract.*}/.extract.X" ;; esac
-    if [ -L "$f" ]; then printf '%s -> %s\n' "$f" "$(readlink "$f")"
-    elif [ -d "$f" ]; then printf '%s/ %s\n' "$f" "$m"
-    else printf '%s %s %s\n' "$f" "$m" "$(cksum < "$f")"; fi
+    label=$f
+    case "$f" in */.extract.*) label="${f%%/.extract.*}/.extract.X" ;; esac
+    if [ -L "$f" ]; then printf '%s -> %s\n' "$label" "$(readlink "$f")"
+    elif [ -d "$f" ]; then printf '%s/ %s\n' "$label" "$m"
+    else printf '%s %s %s\n' "$label" "$m" "$(cksum < "$f")"; fi
   done)
 }
 
@@ -152,6 +153,7 @@ cp "${CASE_WORK}/pcgr.good" "${FAKE_DOWNLOAD_DIR}/pcgr_ref_data.20260620.grch38.
 # A full setup reports both VEP retries when the disk is too small.
 g="${CASE_WORK}/full-og/genome"
 mkdir -p "$g"
+use_output_hook
 PATH="${CASE_WORK}/low-bin:${PATH}" run_expect 3 full-og "${SCRIPTS}/setup.sh" "$g"
 sed -n '/^Clinical data: about 57 GB/,$p' "${CASE_WORK}/full-og.out" > "${CASE_WORK}/full-og.said"
 grep -q '^  - VEP 116 cache (steps 13, 30, 23 and 31)$' "${CASE_WORK}/full-og.said" || fail "the missing list does not name VEP 116"
@@ -160,7 +162,6 @@ grep -q '^  - VEP 115 cache (step 17, CPSR)$' "${CASE_WORK}/full-og.said" || fai
 export GENOME_DIR="${CASE_WORK}/step13/genome"
 seed_reference "$GENOME_DIR"
 seed_sample "$GENOME_DIR" sample1
-use_output_hook
 run_expect 0 step13 "${SCRIPTS}/13-vep-annotation.sh" sample1
 [ -f "${GENOME_DIR}/vep_cache/homo_sapiens/${VEP_CACHE_RELEASE}_GRCh38/info.txt" ] \
   || fail "step 13 did not install its cache at run time"

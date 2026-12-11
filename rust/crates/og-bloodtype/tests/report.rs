@@ -38,6 +38,20 @@ fn rec(name: &str, gt: &str) -> String {
     )
 }
 
+/// Explicit reference genotypes for the markers of a synthetic sample.
+fn reference_records() -> Vec<String> {
+    read_markers(&markers())
+        .unwrap()
+        .values()
+        .map(|m| {
+            format!(
+                "{}\t{}\t.\t{}\t{}\t50\tPASS\t.\tGT\t0/0\n",
+                m.chrom, m.pos, m.ref_, m.alt
+            )
+        })
+        .collect()
+}
+
 /// A bedcov table: every site at 30x, RHD at `copies` with exon `e`
 /// at `exons[e]` copies.
 fn depth(d: &Path, copies: f64, exons: &HashMap<i64, f64>) -> String {
@@ -113,7 +127,11 @@ fn the_shipped_table_agrees_with_the_rules() {
 #[test]
 fn a_reference_genome_with_reads() {
     let d = dir("ref");
-    let t = run(&d, &[], Some(depth(&d, 2.0, &HashMap::new())));
+    let t = run(
+        &d,
+        &reference_records(),
+        Some(depth(&d, 2.0, &HashMap::new())),
+    );
     for (system, want) in [
         ("ABO", "O"),
         ("RhD", "D+"),
@@ -135,8 +153,10 @@ fn abo_a1b_and_two_kidd_nulls() {
     let d = dir("abo");
     let recs = [
         rec("ABO_261", "1/1"),
+        rec("ABO_802", "0/0"),
         rec("ABO_803", "0/1"),
         rec("ABO_796", "0/1"),
+        rec("ABO_1061", "0/0"),
         rec("JK_01N06", "1/1"),
     ];
     let t = run(&d, &recs, Some(depth(&d, 2.0, &HashMap::new())));
@@ -151,7 +171,11 @@ fn rhd_hybrid_needs_an_exon_under_half_a_copy() {
     let t = run(&d, &[], Some(depth(&d, 1.6, &exons(0.45))));
     assert_eq!(t["RhD"][0], "not determined");
     assert!(t["RhD"][3].contains("exons 3, 4, 5, 6, 7 without RHD reads"));
-    let t = run(&d, &[], Some(depth(&d, 1.6, &exons(0.55))));
+    assert_eq!(t["RhD"][1], "RHD copies by read depth 1.60");
+    let markers = [rec("RHD_PSI_DUP", "0/0"), rec("RHD_PSI_609", "0/0")];
+    let resolved_hybrid = run(&d, &markers, Some(depth(&d, 1.6, &exons(0.45))));
+    assert!(resolved_hybrid["RhD"][1].starts_with("RHD/RHD ("));
+    let t = run(&d, &markers, Some(depth(&d, 1.6, &exons(0.55))));
     assert_eq!(t["RhD"][0], "D+");
 }
 
@@ -167,6 +191,141 @@ fn rhd_deleted_on_both_chromosomes() {
             "high"
         ]
     );
+}
+
+#[test]
+fn rhd_with_a_gene_copy_requires_a_pseudogene_genotype() {
+    let d = dir("rhd-pseudogene");
+    let one_copy = Some(depth(&d, 1.0, &HashMap::new()));
+    let marker = rec("RHD_PSI_609", "0/1");
+    let missing = run(&d, std::slice::from_ref(&marker), one_copy.clone());
+    assert_eq!(missing["RhD"][0], "not determined");
+    assert_eq!(missing["RhD"][1], "RHD copies by read depth 1.00");
+    let dup = rec("RHD_PSI_DUP", "0/1");
+    let filtered = run(
+        &d,
+        &[dup.replace("\tPASS\t", "\tLowQual\t"), marker.clone()],
+        one_copy.clone(),
+    );
+    assert_eq!(filtered["RhD"][0], "not determined");
+    let reference_snp = rec("RHD_PSI_609", "0/0");
+    for untrusted in [
+        rec("RHD_PSI_DUP", "0/0").replace("\tPASS\t", "\tLowQual\t"),
+        recf("RHD_PSI_DUP", "GT:GQ:DP", "0/0:3:30"),
+        "chr1\t25300925\t.\tT\t<NON_REF>\t.\tPASS\tEND=25300925\tGT:GQ:DP:MIN_DP\t0/0:60:30:0\n"
+            .into(),
+        "chr1\t25300925\t.\tT\t<NON_REF>\t.\tLowQual\tEND=25300925\tGT:GQ:MIN_DP\t0/0:60:30\n"
+            .into(),
+    ] {
+        let t = run(&d, &[untrusted, reference_snp.clone()], one_copy.clone());
+        assert_eq!(t["RhD"][0], "not determined");
+        assert_eq!(t["RhD"][1], "RHD copies by read depth 1.00");
+    }
+    let pseudo = run(&d, &[dup, marker], one_copy.clone());
+    assert_eq!(pseudo["RhD"][0], "D-");
+    let expressed = run(
+        &d,
+        &[rec("RHD_PSI_DUP", "0/0"), rec("RHD_PSI_609", "0/0")],
+        one_copy,
+    );
+    assert_eq!(expressed["RhD"][0], "D+");
+}
+
+#[test]
+fn abo_requires_more_than_depth_at_untyped_markers() {
+    let d = dir("abo-untyped");
+    let mut records = vec![rec("ABO_802", "0/0"), rec("ABO_803", "0/0")];
+    let covered = Some(depth(&d, 2.0, &HashMap::new()));
+    for input_depth in [None, covered.clone()] {
+        assert_eq!(run(&d, &records, input_depth)["ABO"][0], "not determined");
+    }
+    records.push(
+        "chr9\t133257520\t.\tN\t<NON_REF>\t.\tPASS\tEND=133257521\tGT:GQ:MIN_DP\t0/0:60:30\n"
+            .into(),
+    );
+    assert_eq!(run(&d, &records, covered)["ABO"][0], "O");
+}
+
+#[test]
+fn h_deficiency_overrides_red_cell_abo_but_preserves_abo_genotype() {
+    let d = dir("abo-h-deficient");
+    let records = [
+        rec("ABO_261", "1/1"),
+        rec("ABO_802", "0/0"),
+        rec("ABO_803", "0/1"),
+        rec("ABO_796", "0/1"),
+        rec("ABO_1061", "0/0"),
+        rec("FUT1_01N01", "1/1"),
+    ];
+    let unresolved = run(&d, &records, None);
+    assert_eq!(
+        unresolved["ABO"][..2],
+        ["H-deficient (Bombay subtype not determined)", "A1/B"]
+    );
+    let mut bombay = records.to_vec();
+    bombay.push(rec("FUT2_01N02", "1/1"));
+    assert_eq!(run(&d, &bombay, None)["ABO"][..2], ["Oh (Bombay)", "A1/B"]);
+    let mut secretor = records.to_vec();
+    let markers = read_markers(&markers()).unwrap();
+    secretor.extend(
+        markers
+            .values()
+            .filter(|m| m.system == "Secretor")
+            .map(|m| rec(&m.name, "0/0")),
+    );
+    assert_eq!(
+        run(&d, &secretor, None)["ABO"][..2],
+        ["Para-Bombay", "A1/B"]
+    );
+}
+
+#[test]
+fn phased_null_markers_count_chromosomes() {
+    let d = dir("fut1-phase");
+    let markers = read_markers(&markers()).unwrap();
+    for (gt1, gt2, expected) in [
+        ("1|0:50", "1|0:50", "H+"),
+        ("1|0:50", "0|1:50", "H-"),
+        ("1|0:50", "0|1:65", "not determined"),
+        ("0/1:.", "0/1:.", "not determined"),
+    ] {
+        let records: Vec<_> = markers
+            .values()
+            .filter(|m| m.system == "H")
+            .map(|m| match m.name.as_str() {
+                "FUT1_01N01" => rec(&m.name, gt1).replace("\tGT\t", "\tGT:PS\t"),
+                "FUT1_01N02" => rec(&m.name, gt2).replace("\tGT\t", "\tGT:PS\t"),
+                _ => rec(&m.name, "0/0"),
+            })
+            .collect();
+        let result = run(&d, &records, None);
+        assert_eq!(result["H"][0], expected, "{gt1} and {gt2}");
+        if expected == "not determined" {
+            assert!(result["H"][3].contains("phase does not resolve"));
+            assert_ne!(result["ABO"][0], "Oh (Bombay)");
+        }
+    }
+}
+
+#[test]
+fn conflicting_repeated_null_alt_phase_is_order_independent() {
+    let d = dir("fut1-duplicate-phase");
+    let markers = read_markers(&markers()).unwrap();
+    for calls in [["1|0:50", "0|1:50"], ["0|1:50", "1|0:50"]] {
+        let mut records: Vec<_> = markers
+            .values()
+            .filter(|m| m.system == "H" && m.name != "FUT1_01N01")
+            .map(|m| match m.name.as_str() {
+                "FUT1_01N02" => recf(&m.name, "GT:PS", "1|0:50"),
+                _ => rec(&m.name, "0/0"),
+            })
+            .collect();
+        records.extend(calls.map(|gt| recf("FUT1_01N01", "GT:PS", gt)));
+        let result = run(&d, &records, None);
+        assert_eq!(result["H"][0], "not determined", "{calls:?}");
+        assert!(result["H"][3].contains("phase does not resolve"));
+        assert_ne!(result["ABO"][0], "Oh (Bombay)");
+    }
 }
 
 /// Copies `from` to `to` as a new file (a fresh mtime, unlike `fs::copy`).
@@ -311,10 +470,17 @@ fn the_abo_insertion_counts_after_a_reference_or_other_record() {
         assert_eq!((status.as_str(), n), ("called", Some(1)), "{recs:?}");
         assert_eq!(note, "another allele at this position (T>G, genotype 1/0)");
     }
-    // The whole report: A1/O.01, not O.
+    // The whole report: A1/O.01, not O. Read depth gives no genotype, so
+    // the other ABO markers carry their own reference calls.
     let t = run(
         &d,
-        &[line("chr9", 133257521, "T", ".", ".", "0/0"), ins("0/1")],
+        &[
+            line("chr9", 133257521, "T", ".", ".", "0/0"),
+            ins("0/1"),
+            rec("ABO_802", "0/0"),
+            rec("ABO_803", "0/0"),
+            rec("ABO_1061", "0/0"),
+        ],
         Some(depth(&d, 2.0, &HashMap::new())),
     );
     assert_eq!(t["ABO"][..3], ["A1", "A1/O.01", "low"]);
@@ -346,11 +512,11 @@ fn a_later_record_of_the_marker_allele_that_is_no_call_wins_over_a_reference_rec
 }
 
 #[test]
-fn a_shorter_reference_record_leaves_a_deletion_marker_to_the_reads() {
+fn a_shorter_reference_record_leaves_the_deletion_marker_unknown() {
     let d = dir("abo1061");
     let ins = line("chr9", 133257521, "T", "TC", "PASS", "0/1");
     // An all-sites VCF writes `C . 0/0` at the A2 marker (REF CG): it says
-    // nothing past its own base, so the reads decide, as with no record.
+    // nothing past its own base, so the genotype at that marker stays unknown.
     for r in [
         line("chr9", 133255669, "C", ".", ".", "0/0"),
         line("chr9", 133255669, "C", "<*>", ".", "0/0"),
@@ -360,8 +526,10 @@ fn a_shorter_reference_record_leaves_a_deletion_marker_to_the_reads() {
             site_both_ways(&d, &recs, "ABO_1061"),
             ("absent".to_owned(), None, String::new())
         );
-        let t = run(&d, &recs, Some(depth(&d, 2.0, &HashMap::new())));
-        assert_eq!(t["ABO"][..3], ["A1", "A1/O.01", "low"], "{r}");
+        let mut complete_abo = recs.to_vec();
+        complete_abo.extend([rec("ABO_802", "0/0"), rec("ABO_803", "0/0")]);
+        let t = run(&d, &complete_abo, Some(depth(&d, 2.0, &HashMap::new())));
+        assert_eq!(t["ABO"][..3], ["A", "A/O.01", "low"], "{r}");
         // The deletion after it still counts, in either order.
         let del = line("chr9", 133255669, "CG", "C", "PASS", "0/1");
         for recs in [[r.clone(), del.clone()], [del.clone(), r.clone()]] {
@@ -404,7 +572,9 @@ fn a_record_that_spans_a_marker_with_another_base_there_is_no_call() {
                     .as_str()
             )
         );
-        let t = run(&d, &recs, reads());
+        let mut typed = recs.to_vec();
+        typed.extend([rec("KEL_841", "0/0"), rec("KEL_1790", "0/0")]);
+        let t = run(&d, &typed, reads());
         assert!(t["Kell"][0].starts_with("K/k not determined"), "{recs:?}");
         assert_ne!(t["Kell"][2], "high", "{recs:?}");
     }
@@ -555,7 +725,22 @@ fn a_call_under_the_gq_and_dp_floor_lowers_confidence() {
     let d = dir("weak");
     let reads = || Some(depth(&d, 2.0, &HashMap::new()));
     // KEL c.578C>T 0/1 with GQ 0 and one read: K+k+ still, at confidence low.
-    let t = run(&d, &[recf("KEL_578", "GT:GQ:DP", "0/1:0:1")], reads());
+    let kell_call = |call| {
+        let markers = read_markers(&markers()).unwrap();
+        let records: Vec<_> = markers
+            .values()
+            .filter(|m| m.system == "Kell")
+            .map(|m| {
+                if m.name == "KEL_578" {
+                    recf(&m.name, "GT:GQ:DP", call)
+                } else {
+                    rec(&m.name, "0/0")
+                }
+            })
+            .collect();
+        run(&d, &records, reads())
+    };
+    let t = kell_call("0/1:0:1");
     assert_eq!(t["Kell"][0], "K+k+ Kp(a-b+) Js(a-b+)");
     assert_eq!(t["Kell"][2], "low");
     assert!(
@@ -567,7 +752,7 @@ fn a_call_under_the_gq_and_dp_floor_lowers_confidence() {
     let row = ev.lines().find(|l| l.contains("\tKEL_578\t")).unwrap();
     assert!(row.ends_with("GQ 0 under 20, DP 1 under 8"), "{row}");
     // The same call with GQ 20 and 8 reads, at the floors, stays high.
-    let t = run(&d, &[recf("KEL_578", "GT:GQ:DP", "0/1:20:8")], reads());
+    let t = kell_call("0/1:20:8");
     assert_eq!(
         t["Kell"][..3],
         ["K+k+ Kp(a-b+) Js(a-b+)", "K/k Kpb/Kpb Jsb/Jsb", "high"]
@@ -584,21 +769,19 @@ fn a_vcf_with_no_chr9_record_reads_abo_not_assessed_without_a_bam() {
     // assessed, not O; Kell, with its record, is read.
     let t = run(&d, &[rec("KEL_578", "0/1")], None);
     assert_eq!(t["ABO"][..3], ["not assessed", ".", "not assessed"]);
-    assert!(t["ABO"][3].contains("no VCF record at any of its 5 sites and no BAM"));
+    assert!(t["ABO"][3].contains("no VCF record or BAM depth at any of its 5 sites"));
     assert!(t["ABO"][3].contains("chr9"));
-    assert_eq!(t["Kell"][0], "K+k+ Kp(a-b+) Js(a-b+)");
-    // One ABO record is enough to read the others as the reference.
+    assert_eq!(t["Kell"][0], "K+k+ Kp not determined Js not determined");
     let t = run(&d, &[rec("ABO_802", "0/0")], None);
-    assert_eq!(t["ABO"][..3], ["O", "O.01/O.01", "medium"]);
+    assert_eq!(t["ABO"][..3], ["not determined", ".", "not determined"]);
     // A VCF with no record at all is no error: every system not assessed,
     // and RhD not determined (it needs the BAM).
     let t = run(&d, &[], None);
     assert_eq!(t["ABO"][0], "not assessed");
     assert_eq!(t["Vel"][0], "not assessed");
     assert_eq!(t["RhD"][0], "not determined");
-    // With reads the reads decide, as before.
     let t = run(&d, &[], Some(depth(&d, 2.0, &HashMap::new())));
-    assert_eq!(t["ABO"][..3], ["O", "O.01/O.01", "high"]);
+    assert_eq!(t["ABO"][..3], ["not determined", ".", "not determined"]);
 }
 
 #[test]
@@ -625,11 +808,89 @@ fn a_phased_gata_box_goes_on_the_chromosome_the_vcf_gives() {
     let r = duffy("0|1:7", "0|1:7");
     assert_eq!(r[..2], ["Fy(a+b-)", "FY*A/FY*B GATA"]);
     assert!(r[3].contains("the VCF's phase puts it on the Fyb chromosome"));
-    // Two phase sets, or no phase: Fyb first, as before.
+    // Separate phase sets and unphased calls leave both phenotypes possible.
     for (fy, gata) in [("0|1:7", "1|0:9"), ("0/1:.", "0/1:.")] {
         let r = duffy(fy, gata);
-        assert_eq!(r[..2], ["Fy(a+b-)", "FY*A/FY*B GATA"], "{fy} {gata}");
-        assert!(r[3].contains("with no phase it is placed on the Fyb chromosome first"));
+        assert_eq!(
+            r[..3],
+            ["Fy(a+b-)", "FY*A/FY*B GATA", "medium"],
+            "{fy} {gata}"
+        );
+        assert!(r[3].contains("possible alternative: Fy(a-b+) (FY*A GATA/FY*B)"));
+    }
+}
+
+#[test]
+fn duffy_weak_marker_follows_phase_or_reports_alternatives() {
+    let d = dir("duffy-weak-phase");
+    let duffy = |promoter: &str, weak: &str| {
+        run(
+            &d,
+            &[
+                recf("FY_125", "GT:PS", "0|1:7"),
+                recf("FY_GATA", "GT:PS", promoter),
+                recf("FY_265", "GT:PS", weak),
+            ],
+            None,
+        )["Duffy"]
+            .clone()
+    };
+    let a = duffy("0/0:.", "1|0:7");
+    assert_eq!(a[..3], ["Fy(a+wb+)", "FY*A weak/FY*B", "high"]);
+    let b = duffy("0/0:.", "0|1:7");
+    assert_eq!(b[..3], ["Fy(a+b+w)", "FY*A/FY*X", "high"]);
+    let silent = duffy("0|1:7", "0|1:7");
+    assert_eq!(silent[..3], ["Fy(a+b-)", "FY*A/FY*B GATA c.265T", "high"]);
+    let unphased = duffy("0/0:.", "0/1:.");
+    assert_eq!(unphased[0], "Fy(a+b+)");
+    assert_eq!(unphased[2], "medium");
+    assert!(unphased[3].contains("Fy(a+wb+)"));
+    assert!(unphased[3].contains("Fy(a+b+w)"));
+}
+
+#[test]
+fn an_unphased_fy125_prefers_fyb_gata_consistent_with_the_other_markers() {
+    let d = dir("duffy-partial-phase");
+    for (gata, weak) in [("0|1:7", "1|0:7"), ("1|0:7", "0|1:7")] {
+        let t = run(
+            &d,
+            &[
+                recf("FY_125", "GT:PS", "0/1:."),
+                recf("FY_GATA", "GT:PS", gata),
+                recf("FY_265", "GT:PS", weak),
+            ],
+            None,
+        );
+        let r = &t["Duffy"];
+        assert_eq!(r[..3], ["Fy(a+b-)", "FY*A weak/FY*B GATA", "medium"]);
+        assert!(r[3].contains("without shared phase the primary prediction puts it on Fyb"));
+        assert!(r[3].contains("primary phase could give Fy(a+wb-)"));
+        assert!(r[3].contains("possible alternative: Fy(a-b+w) (FY*A GATA/FY*X)"));
+    }
+}
+
+#[test]
+fn a_subtype_distinguishes_a2_from_c1061delc_on_the_o_chromosome() {
+    let d = dir("a2-or-o0122");
+    let abo = |subgroup: &str| {
+        run(
+            &d,
+            &[
+                recf("ABO_261", "GT:PS", "0|1:7"),
+                rec("ABO_802", "0/0"),
+                rec("ABO_803", "0/0"),
+                recf("ABO_1061", "GT:PS", subgroup),
+            ],
+            None,
+        )["ABO"]
+            .clone()
+    };
+    assert_eq!(abo("1|0:7")[..3], ["A1", "A1/O.01", "low"]);
+    assert_eq!(abo("0|1:7")[..3], ["A2", "A2/O.01", "low"]);
+    for gt in ["0/1:.", "1|0:9"] {
+        let unresolved = abo(gt);
+        assert_eq!(unresolved[..3], ["A", "A/O.01", "low"]);
+        assert!(unresolved[3].contains("ABO*O.01.22"));
     }
 }
 
@@ -637,13 +898,23 @@ fn a_phased_gata_box_goes_on_the_chromosome_the_vcf_gives() {
 fn an_abo_a_allele_reads_low_and_o_or_b_keeps_its_confidence() {
     let d = dir("abo-a-low");
     let reads = || Some(depth(&d, 2.0, &HashMap::new()));
-    let t = run(&d, &[rec("ABO_261", "0/1")], reads());
+    let t = run(
+        &d,
+        &[
+            rec("ABO_261", "0/1"),
+            rec("ABO_802", "0/0"),
+            rec("ABO_803", "0/0"),
+            rec("ABO_1061", "0/0"),
+        ],
+        reads(),
+    );
     assert_eq!(t["ABO"][..3], ["A1", "A1/O.01", "low"]);
     assert!(t["ABO"][3].contains("an A allele is read from a c.261 insertion"));
     let t = run(
         &d,
         &[
             rec("ABO_261", "0/1"),
+            rec("ABO_802", "0/0"),
             rec("ABO_803", "0/1"),
             rec("ABO_796", "0/1"),
         ],
@@ -657,7 +928,11 @@ fn an_abo_a_allele_reads_low_and_o_or_b_keeps_its_confidence() {
 #[test]
 fn rows_state_what_dna_cannot_check() {
     let d = dir("limits");
-    let t = run(&d, &[], Some(depth(&d, 2.0, &HashMap::new())));
+    let t = run(
+        &d,
+        &reference_records(),
+        Some(depth(&d, 2.0, &HashMap::new())),
+    );
     assert!(t["RhD"][3].contains("RHD-CE-D hybrids that keep exons 3 to 7"));
     for system in [
         "Vel",
@@ -706,7 +981,7 @@ fn a_gvcf_block_that_reaches_a_marker_through_end_is_a_reference_call() {
         "{}",
         t["Kidd"][3]
     );
-    // GQ 50: the block's call, and the null rows read as reference: medium.
+    // GQ 50: the block's call is strong, with incomplete null evidence.
     let t = run(&d, &[block(50, m.pos + 5)], None);
     assert_eq!(t["Kidd"][..3], ["Jk(a+b-)", "Jka/Jka", "medium"]);
     // A block that ends before the marker says nothing about it.
@@ -716,7 +991,7 @@ fn a_gvcf_block_that_reaches_a_marker_through_end_is_a_reference_call() {
 }
 
 #[test]
-fn a_weak_abo_1061_call_is_named_and_h_minus_leaves_an_unread_abo_alone() {
+fn a_weak_subgroup_call_is_named_and_h_deficiency_is_reported_without_abo_markers() {
     let d = dir("abo-1061-bombay");
     let reads = || Some(depth(&d, 2.0, &HashMap::new()));
     // A weak c.1061delC call under an A allele is named in the note, once.
@@ -724,6 +999,8 @@ fn a_weak_abo_1061_call_is_named_and_h_minus_leaves_an_unread_abo_alone() {
         &d,
         &[
             rec("ABO_261", "0/1"),
+            rec("ABO_802", "0/0"),
+            rec("ABO_803", "0/0"),
             recf("ABO_1061", "GT:GQ:DP", "0/0:3:30"),
         ],
         reads(),
@@ -734,10 +1011,10 @@ fn a_weak_abo_1061_call_is_named_and_h_minus_leaves_an_unread_abo_alone() {
         "{}",
         t["ABO"][3]
     );
-    // Two FUT1 null copies on chr19 and no chr9 record, no BAM: H-, and
-    // ABO, not assessed, gets no note about its alleles.
     let t = run(&d, &[rec("FUT1_01N36", "1/1")], None);
-    assert!(t["H"][0].starts_with("H-"), "{}", t["H"][0]);
-    assert_eq!(t["ABO"][0], "not assessed");
-    assert!(!t["ABO"][3].contains("no FUT1 (H-)"), "{}", t["ABO"][3]);
+    assert_eq!(t["H"][0], "H-");
+    assert_eq!(
+        t["ABO"][..2],
+        ["H-deficient (Bombay subtype not determined)", "."]
+    );
 }

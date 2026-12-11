@@ -115,14 +115,22 @@ workflow SV {
         error "Tool 'annotsv' requires 'duphold' (and 'manta') output — add both to --tools or remove 'annotsv'."
     }
     if (params.tools && params.tools.split(',').collect{it.trim()}.contains('annotsv')) {
+        // One value per optional caller keeps the join's remainder tuple fixed.
+        ch_cnvpytor_pair = ch_cnvpytor_vcf
+            .join(ch_cnvpytor_calls, remainder: true)
+            .filter { row -> row[1] != null && row[2] != null }
+            .map { meta, vcf, calls -> [meta, [vcf: vcf, calls: calls]] }
         ch_annotsv_input = ch_duphold_vcf
             .join(ch_delly_vcf, remainder: true)
-            .join(ch_cnvpytor_vcf, remainder: true)
+            .join(ch_cnvpytor_pair, remainder: true)
             .filter { row -> row[1] != null }
-            .map { meta, sv_vcf, delly_vcf, cnvpytor_vcf -> [meta, sv_vcf, delly_vcf ?: [], cnvpytor_vcf ?: []] }
+            .map { meta, sv_vcf, delly_vcf, cnvpytor ->
+                [meta, sv_vcf, delly_vcf ?: [], cnvpytor?.vcf ?: [], cnvpytor?.calls ?: []]
+            }
         ANNOTSV(ch_annotsv_input, ch_annotsv_annotations,
                 Channel.value(file("${projectDir}/assets/par_grch38.bed", checkIfExists: true)),
-                Channel.value(file("${projectDir}/assets/sv_rule_regions.tsv", checkIfExists: true)))
+                Channel.value(file("${projectDir}/assets/sv_rule_regions.tsv", checkIfExists: true)),
+                Channel.value(file("${projectDir}/bin/annotsv-deletions.tcl", checkIfExists: true)))
         ch_annotsv_raw     = ANNOTSV.out.input_vcf
         ch_annotsv_tsv     = ANNOTSV.out.annotated_tsv
         ch_annotsv_checked = ANNOTSV.out.class4_5_checked

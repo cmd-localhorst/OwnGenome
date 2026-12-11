@@ -2,6 +2,6 @@
 ##contig=<ID=chr20,length=64444167>
 ##INFO=<ID=SVLEN,Number=.,Type=Integer,Description="Length">
 ##INFO=<ID=ORIG_SVLEN,Number=1,Type=Integer,Description="SVLEN before og sv svlen-fix set it to the net length change len(ALT)-len(REF)">
-##INFO=<ID=ORIG_END,Number=1,Type=Integer,Description="END before og sv svlen-fix set it to POS-1+len(REF)-len(ALT) for a net deletion, so AnnotSV reads the net length">
+##INFO=<ID=ORIG_END,Number=1,Type=Integer,Description="END before og sv svlen-fix corrected the inclusive end of a precise net deletion">
 #CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	s1
-chr20	100	.	ACGTA	A	.	PASS	SVLEN=-1;END=500;SVLEN=-4;END=103;ORIG_SVLEN=-2
+chr20	100	.	ACGTA	A	.	PASS	SVLEN=-1;END=500;SVLEN=-4;END=104;ORIG_SVLEN=-2;ORIG_END=103

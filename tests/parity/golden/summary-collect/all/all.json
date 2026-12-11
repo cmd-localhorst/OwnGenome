@@ -12412,13 +12412,13 @@
    "file_date": "2021-03-04 05:06 UTC",
    "note": null,
    "data": {
-    "count": 8,
+    "count": 5,
     "by_stars": {
      "4": 0,
      "3": 2,
      "2": 3,
-     "1": 1,
-     "0": 2
+     "1": 0,
+     "0": 0
     },
     "hits": [
      {
@@ -12641,7 +12641,8 @@
       "combined_allele": ".",
       "dp": null,
       "gq": null,
-      "low_confidence": false,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
       "gnomad_exome_af": null,
       "gnomad_genome_af": null,
       "rsids": [],
@@ -12669,7 +12670,8 @@
       "combined_allele": ".",
       "dp": null,
       "gq": null,
-      "low_confidence": false,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
       "gnomad_exome_af": null,
       "gnomad_genome_af": null,
       "rsids": [],
@@ -12697,7 +12699,8 @@
       "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
       "dp": null,
       "gq": null,
-      "low_confidence": false,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
       "gnomad_exome_af": null,
       "gnomad_genome_af": null,
       "rsids": [],
@@ -12713,7 +12716,7 @@
       }
      }
     ],
-    "low_confidence": 2,
+    "low_confidence": 5,
     "call_floor": {
      "GQ": 20,
      "DP": 8
@@ -12805,19 +12808,14 @@
       "stars": 1,
       "gq": null,
       "dp": null,
-      "low_confidence": false,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
       "inheritance": "AR",
       "condition": "Biotinidase deficiency",
       "kind": "hypomorph",
       "name": "p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency",
       "genotype": "unknown",
-      "zygosity": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-      "clinical_assessment": {
-       "version": 4,
-       "outcome": "unphased",
-       "witness": []
-      }
+      "zygosity": "unknown"
      }
     ],
     "two_hits": {
@@ -12843,10 +12841,10 @@
       "condition": "MUTYH-related polyposis",
       "genotype": "unknown",
       "zygosity": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "interpretation": "result unclear; confirm with clinical testing",
       "clinical_assessment": {
        "version": 4,
-       "outcome": "unphased",
+       "outcome": "unclear",
        "witness": []
       }
      },
@@ -12862,10 +12860,10 @@
       "condition": "Symptomatic form of HFE-related hemochromatosis",
       "genotype": "unknown",
       "zygosity": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "interpretation": "result unclear; confirm with clinical testing",
       "clinical_assessment": {
        "version": 4,
-       "outcome": "unphased",
+       "outcome": "unclear",
        "witness": []
       }
      },
@@ -12881,10 +12879,10 @@
       "condition": "Cystic fibrosis",
       "genotype": "unknown",
       "zygosity": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "interpretation": "result unclear; confirm with clinical testing",
       "clinical_assessment": {
        "version": 4,
-       "outcome": "unphased",
+       "outcome": "unclear",
        "witness": []
       }
      },
@@ -12901,10 +12899,10 @@
       "combined_allele": "combined allele of chr13:20189473 C>T + chr13:20189475 G>A",
       "genotype": "unknown",
       "zygosity": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "interpretation": "result unclear; confirm with clinical testing",
       "clinical_assessment": {
        "version": 4,
-       "outcome": "unphased",
+       "outcome": "unclear",
        "witness": []
       }
      },
@@ -12922,10 +12920,10 @@
       "combined_allele": "part of a combined allele: chr17:43057100 C>T, chr17:43057102 A>G; unphased, so the parts may sit on different haplotypes",
       "genotype": "unknown",
       "zygosity": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "interpretation": "result unclear; confirm with clinical testing",
       "clinical_assessment": {
        "version": 4,
-       "outcome": "unphased",
+       "outcome": "unclear",
        "witness": []
       }
      },
@@ -12936,19 +12934,14 @@
       "stars": 0,
       "gq": null,
       "dp": null,
-      "low_confidence": false,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
       "inheritance": "XL",
       "condition": "Fabry disease",
       "dominant": "XLD",
       "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
       "genotype": "unknown",
-      "zygosity": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-      "clinical_assessment": {
-       "version": 4,
-       "outcome": "unphased",
-       "witness": []
-      }
+      "zygosity": "unknown"
      },
      {
       "gene": "HBA1",
@@ -12962,10 +12955,10 @@
       "condition": "Alpha-thalassemia",
       "genotype": "unknown",
       "zygosity": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "interpretation": "result unclear; confirm with clinical testing",
       "clinical_assessment": {
        "version": 4,
-       "outcome": "unphased",
+       "outcome": "unclear",
        "witness": []
       }
      },
@@ -12981,10 +12974,10 @@
       "condition": "Spinal muscular atrophy",
       "genotype": "unknown",
       "zygosity": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "interpretation": "result unclear; confirm with clinical testing",
       "clinical_assessment": {
        "version": 4,
-       "outcome": "unphased",
+       "outcome": "unclear",
        "witness": []
       }
      }
@@ -13011,31 +13004,13 @@
       "low_confidence": false,
       "combined_allele": "part of a combined allele: chr17:43057100 C>T, chr17:43057102 A>G; unphased, so the parts may sit on different haplotypes",
       "genotype": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "interpretation": "result unclear; confirm with clinical testing",
       "clinical_assessment": {
        "version": 4,
-       "outcome": "unphased",
+       "outcome": "unclear",
        "witness": []
       },
       "rule": "All P and LP",
-      "rule_note": null,
-      "severity": null
-     },
-     {
-      "gene": "GLA",
-      "variant": "chrX:101398000 C>T",
-      "significance": "Pathogenic",
-      "stars": 0,
-      "low_confidence": false,
-      "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
-      "genotype": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-      "clinical_assessment": {
-       "version": 4,
-       "outcome": "unphased",
-       "witness": []
-      },
-      "rule": "All hemi, het, homozygous P and LP",
       "rule_note": null,
       "severity": null
      }
@@ -13054,40 +13029,7 @@
       "gq": 40,
       "dp": 30,
       "ad": "15,15",
-      "genotype": "het",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-      "clinical_assessment": {
-       "version": 4,
-       "outcome": "unphased",
-       "witness": []
-      },
-      "rule": "P and LP (2 variants)",
-      "rule_note": null,
-      "severity": null
-     },
-     {
-      "gene": "MYBPC3",
-      "variant": "chr11:47332000 G>A",
-      "consequence": "splice_donor_variant,intron_variant",
-      "transcript": "ANY",
-      "frequency": "rare",
-      "frequency_unknown": false,
-      "weak_call": false,
-      "call_unverified": true,
-      "call_note": null,
-      "gq": null,
-      "dp": null,
-      "ad": null,
-      "genotype": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-      "clinical_assessment": {
-       "version": 4,
-       "outcome": "unphased",
-       "witness": []
-      },
-      "rule": "All P and LP",
-      "rule_note": null,
-      "severity": null
+      "genotype": "het"
      },
      {
       "gene": "MSH2",
@@ -13101,74 +13043,7 @@
       "gq": 50,
       "dp": 30,
       "ad": "28,2",
-      "genotype": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-      "clinical_assessment": {
-       "version": 4,
-       "outcome": "unphased",
-       "witness": []
-      },
-      "rule": "All P and LP",
-      "rule_note": "A deletion of the 3' end of EPCAM silences MSH2 and counts as an MSH2 finding.",
-      "severity": null
-     }
-    ],
-    "high_impact_checked": true,
-    "high_impact_rare": 1,
-    "high_impact_weak": 1,
-    "high_impact_frequency_unknown": 0,
-    "high_impact_unverified": 1,
-    "structural": [],
-    "structural_checked": true,
-    "structural_note": null,
-    "not_reported": [
-     {
-      "gene": "MUTYH",
-      "variant": "chr1:45331556 C>T",
-      "significance": "Pathogenic",
-      "stars": 2,
-      "low_confidence": false,
-      "genotype": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-      "clinical_assessment": {
-       "version": 4,
-       "outcome": "unphased",
-       "witness": []
-      },
-      "source": "ClinVar",
-      "reason": "two variants found, phase not determined; confirm with clinical testing"
-     },
-     {
-      "gene": "HFE",
-      "variant": "chr6:26092913 G>A",
-      "significance": "Pathogenic",
-      "stars": 3,
-      "low_confidence": false,
-      "genotype": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-      "clinical_assessment": {
-       "version": 4,
-       "outcome": "unphased",
-       "witness": []
-      },
-      "source": "ClinVar",
-      "reason": "two variants found, phase not determined; confirm with clinical testing"
-     },
-     {
-      "gene": "BTD",
-      "variant": "chr3:15645186 G>C",
-      "significance": "Pathogenic/Likely pathogenic",
-      "stars": 1,
-      "low_confidence": false,
-      "genotype": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-      "clinical_assessment": {
-       "version": 4,
-       "outcome": "unphased",
-       "witness": []
-      },
-      "source": "ClinVar",
-      "reason": "two variants found, phase not determined; confirm with clinical testing"
+      "genotype": "het"
      },
      {
       "gene": "HFE",
@@ -13182,15 +13057,91 @@
       "gq": 12,
       "dp": 5,
       "ad": "3,4",
+      "genotype": "hom"
+     }
+    ],
+    "high_impact_checked": true,
+    "high_impact_rare": 1,
+    "high_impact_weak": 2,
+    "high_impact_frequency_unknown": 1,
+    "high_impact_unverified": 1,
+    "structural": [],
+    "structural_checked": false,
+    "structural_note": "Step 5's table lacks source filter or gene disruption evidence. Rerun step 5 with source VCF FILTER values and a readable transcript BED, then verify the checked table contains Source_filter and Disrupted_genes.",
+    "not_reported": [
+     {
+      "gene": "MUTYH",
+      "variant": "chr1:45331556 C>T",
+      "significance": "Pathogenic",
+      "stars": 2,
+      "low_confidence": false,
       "genotype": "unknown",
-      "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+      "interpretation": "result unclear; confirm with clinical testing",
       "clinical_assessment": {
        "version": 4,
-       "outcome": "unphased",
+       "outcome": "unclear",
        "witness": []
       },
+      "source": "ClinVar",
+      "reason": "result unclear; confirm with clinical testing"
+     },
+     {
+      "gene": "HFE",
+      "variant": "chr6:26092913 G>A",
+      "significance": "Pathogenic",
+      "stars": 3,
+      "low_confidence": false,
+      "genotype": "unknown",
+      "interpretation": "result unclear; confirm with clinical testing",
+      "clinical_assessment": {
+       "version": 4,
+       "outcome": "unclear",
+       "witness": []
+      },
+      "source": "ClinVar",
+      "reason": "result unclear; confirm with clinical testing"
+     },
+     {
+      "gene": "BTD",
+      "variant": "chr3:15645186 G>C",
+      "significance": "Pathogenic/Likely pathogenic",
+      "stars": 1,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+      "severity": "hypomorph",
+      "genotype": "unknown",
+      "source": "ClinVar",
+      "reason": "p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency: hypomorph allele"
+     },
+     {
+      "gene": "GLA",
+      "variant": "chrX:101398000 C>T",
+      "significance": "Pathogenic",
+      "stars": 0,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+      "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
+      "genotype": "unknown",
+      "source": "ClinVar",
+      "reason": "No genotype quality or read depth. Confirm with clinical testing"
+     },
+     {
+      "gene": "MYBPC3",
+      "variant": "chr11:47332000 G>A",
+      "consequence": "splice_donor_variant,intron_variant",
+      "transcript": "ANY",
+      "frequency": "rare",
+      "frequency_unknown": false,
+      "weak_call": false,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+      "call_unverified": true,
+      "call_note": null,
+      "gq": null,
+      "dp": null,
+      "ad": null,
+      "genotype": "het",
       "source": "HIGH impact",
-      "reason": "two variants found, phase not determined; confirm with clinical testing"
+      "reason": "No genotype quality or read depth. Confirm with clinical testing"
      }
     ],
     "two_hit_note": null
@@ -13692,7 +13643,7 @@
        "association": "psoriasis",
        "pmids": "16642438",
        "citation": "Nair 2006, Am J Hum Genet",
-       "state": "absent",
+       "state": "uncertain",
        "reason": ""
       },
       {
@@ -13806,7 +13757,8 @@
       "KIR3DL3"
      ],
      "reason": ""
-    }
+    },
+    "step36_sha256": "22fb2fd050a365c933c73cb98f119c529db64837b503293a51737dd2358dd538"
    }
   },
   "prs": {
@@ -14196,6 +14148,10 @@
       "zone": "",
       "zone_label": "",
       "zone_citation": "",
+      "clinical_status": "uncertain",
+      "clinical_allele_status": "uncertain",
+      "clinical_note": "The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test.",
+      "clinical_citation": "https://doi.org/10.1038/s41436-021-01115-y",
       "motif": {
        "verdict": "interrupted",
        "note": "AGG",
@@ -14234,7 +14190,11 @@
       "allele_sizing": "sized/flanking_only",
       "zone": "",
       "zone_label": "",
-      "zone_citation": ""
+      "zone_citation": "",
+      "clinical_status": "uncertain",
+      "clinical_allele_status": "unclassified/uncertain",
+      "clinical_note": "The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test.",
+      "clinical_citation": "https://www.ncbi.nlm.nih.gov/books/NBK1184/"
      },
      {
       "locus": "CFTR_T",
@@ -14385,6 +14345,10 @@
       "repeat_count": "58",
       "status": "premutation",
       "sizing": "low_confidence",
+      "clinical_status": "uncertain",
+      "clinical_allele_status": "uncertain",
+      "clinical_note": "The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test.",
+      "clinical_citation": "https://doi.org/10.1038/s41436-021-01115-y",
       "motif": {
        "verdict": "interrupted",
        "note": "AGG",
@@ -14409,12 +14373,23 @@
        "motif_shares": "AAGGG:0.9",
        "repeat_reads": "40"
       }
+     },
+     {
+      "locus": "ATXN1",
+      "repeat_count": "30/37",
+      "status": "normal",
+      "sizing": "flanking_only",
+      "clinical_status": "uncertain",
+      "clinical_allele_status": "unclassified/uncertain",
+      "clinical_note": "The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test.",
+      "clinical_citation": "https://www.ncbi.nlm.nih.gov/books/NBK1184/"
      }
     ],
     "no_status": 3,
     "not_graded": {
      "EXTRA1": "no published range"
-    }
+    },
+    "withheld_by_source": true
    }
   },
   "telomere": {
@@ -14752,12 +14727,12 @@
       "rsid": "rs3798220",
       "genotype": "T|C",
       "status": "called",
-      "risk_alleles": 1
+      "risk_alleles": null
      }
     ],
-    "risk_alleles": 2,
+    "risk_alleles": 1,
     "flag": "high",
-    "flag_text": "Genetic signs of a high Lp(a): 2 risk alleles at rs10455872 and rs3798220 and a low KIV-2 repeat count. Measure Lp(a) in blood."
+    "flag_text": "Associated with higher Lp(a) in studies: 1 G copy at rs10455872 and a low total KIV-2 repeat count. A blood test measures your Lp(a) level."
    }
   },
   "vntyper": {
@@ -15671,31 +15646,13 @@
        "low_confidence": false,
        "combined_allele": "part of a combined allele: chr17:43057100 C>T, chr17:43057102 A>G; unphased, so the parts may sit on different haplotypes",
        "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "interpretation": "result unclear; confirm with clinical testing",
        "clinical_assessment": {
         "version": 4,
-        "outcome": "unphased",
+        "outcome": "unclear",
         "witness": []
        },
        "rule": "All P and LP",
-       "rule_note": null,
-       "severity": null
-      },
-      {
-       "gene": "GLA",
-       "variant": "chrX:101398000 C>T",
-       "significance": "Pathogenic",
-       "stars": 0,
-       "low_confidence": false,
-       "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
-       "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
-       "rule": "All hemi, het, homozygous P and LP",
        "rule_note": null,
        "severity": null
       }
@@ -15714,40 +15671,7 @@
        "gq": 40,
        "dp": 30,
        "ad": "15,15",
-       "genotype": "het",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
-       "rule": "P and LP (2 variants)",
-       "rule_note": null,
-       "severity": null
-      },
-      {
-       "gene": "MYBPC3",
-       "variant": "chr11:47332000 G>A",
-       "consequence": "splice_donor_variant,intron_variant",
-       "transcript": "ANY",
-       "frequency": "rare",
-       "frequency_unknown": false,
-       "weak_call": false,
-       "call_unverified": true,
-       "call_note": null,
-       "gq": null,
-       "dp": null,
-       "ad": null,
-       "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
-       "rule": "All P and LP",
-       "rule_note": null,
-       "severity": null
+       "genotype": "het"
       },
       {
        "gene": "MSH2",
@@ -15761,74 +15685,7 @@
        "gq": 50,
        "dp": 30,
        "ad": "28,2",
-       "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
-       "rule": "All P and LP",
-       "rule_note": "A deletion of the 3' end of EPCAM silences MSH2 and counts as an MSH2 finding.",
-       "severity": null
-      }
-     ],
-     "high_impact_checked": true,
-     "high_impact_rare": 1,
-     "high_impact_weak": 1,
-     "high_impact_frequency_unknown": 0,
-     "high_impact_unverified": 1,
-     "structural": [],
-     "structural_checked": true,
-     "structural_note": null,
-     "not_reported": [
-      {
-       "gene": "MUTYH",
-       "variant": "chr1:45331556 C>T",
-       "significance": "Pathogenic",
-       "stars": 2,
-       "low_confidence": false,
-       "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
-       "source": "ClinVar",
-       "reason": "two variants found, phase not determined; confirm with clinical testing"
-      },
-      {
-       "gene": "HFE",
-       "variant": "chr6:26092913 G>A",
-       "significance": "Pathogenic",
-       "stars": 3,
-       "low_confidence": false,
-       "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
-       "source": "ClinVar",
-       "reason": "two variants found, phase not determined; confirm with clinical testing"
-      },
-      {
-       "gene": "BTD",
-       "variant": "chr3:15645186 G>C",
-       "significance": "Pathogenic/Likely pathogenic",
-       "stars": 1,
-       "low_confidence": false,
-       "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
-       "source": "ClinVar",
-       "reason": "two variants found, phase not determined; confirm with clinical testing"
+       "genotype": "het"
       },
       {
        "gene": "HFE",
@@ -15842,15 +15699,91 @@
        "gq": 12,
        "dp": 5,
        "ad": "3,4",
+       "genotype": "hom"
+      }
+     ],
+     "high_impact_checked": true,
+     "high_impact_rare": 1,
+     "high_impact_weak": 2,
+     "high_impact_frequency_unknown": 1,
+     "high_impact_unverified": 1,
+     "structural": [],
+     "structural_checked": false,
+     "structural_note": "Step 5's table lacks source filter or gene disruption evidence. Rerun step 5 with source VCF FILTER values and a readable transcript BED, then verify the checked table contains Source_filter and Disrupted_genes.",
+     "not_reported": [
+      {
+       "gene": "MUTYH",
+       "variant": "chr1:45331556 C>T",
+       "significance": "Pathogenic",
+       "stars": 2,
+       "low_confidence": false,
        "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
+       "interpretation": "result unclear; confirm with clinical testing",
        "clinical_assessment": {
         "version": 4,
-        "outcome": "unphased",
+        "outcome": "unclear",
         "witness": []
        },
+       "source": "ClinVar",
+       "reason": "result unclear; confirm with clinical testing"
+      },
+      {
+       "gene": "HFE",
+       "variant": "chr6:26092913 G>A",
+       "significance": "Pathogenic",
+       "stars": 3,
+       "low_confidence": false,
+       "genotype": "unknown",
+       "interpretation": "result unclear; confirm with clinical testing",
+       "clinical_assessment": {
+        "version": 4,
+        "outcome": "unclear",
+        "witness": []
+       },
+       "source": "ClinVar",
+       "reason": "result unclear; confirm with clinical testing"
+      },
+      {
+       "gene": "BTD",
+       "variant": "chr3:15645186 G>C",
+       "significance": "Pathogenic/Likely pathogenic",
+       "stars": 1,
+       "low_confidence": true,
+       "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+       "severity": "hypomorph",
+       "genotype": "unknown",
+       "source": "ClinVar",
+       "reason": "p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency: hypomorph allele"
+      },
+      {
+       "gene": "GLA",
+       "variant": "chrX:101398000 C>T",
+       "significance": "Pathogenic",
+       "stars": 0,
+       "low_confidence": true,
+       "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+       "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
+       "genotype": "unknown",
+       "source": "ClinVar",
+       "reason": "No genotype quality or read depth. Confirm with clinical testing"
+      },
+      {
+       "gene": "MYBPC3",
+       "variant": "chr11:47332000 G>A",
+       "consequence": "splice_donor_variant,intron_variant",
+       "transcript": "ANY",
+       "frequency": "rare",
+       "frequency_unknown": false,
+       "weak_call": false,
+       "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+       "call_unverified": true,
+       "call_note": null,
+       "gq": null,
+       "dp": null,
+       "ad": null,
+       "genotype": "het",
        "source": "HIGH impact",
-       "reason": "two variants found, phase not determined; confirm with clinical testing"
+       "reason": "No genotype quality or read depth. Confirm with clinical testing"
       }
      ],
      "two_hit_note": null

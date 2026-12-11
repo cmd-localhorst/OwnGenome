@@ -46,6 +46,7 @@
 ---
   PASS variants: 0
   Heteroplasmic (AF 0.05 to 0.95, outside the D-loop poly-C tracts): 0
+  Haplocheck has not checked these chrM calls (no mito/<id>_haplocheck.txt; run step 12 after step 20). The origin of disease-associated variants is unresolved.
   Length heteroplasmy in the D-loop poly-C tracts (m.303-315, m.16184-16193; common, usually technical): 0
   ClinVar and gnomAD: not annotated (no annotation table (mito/<id>_chrM_annotated.tsv): step 20 ran before it annotated, or the Nextflow MITO_VARIANTS_ANNOTATE task failed (see the Nextflow log))
   Confirmed disease variants (assets/mito_confirmed.tsv): 0

@@ -21,7 +21,7 @@
   };
   var SVGNS = 'http://www.w3.org/2000/svg';
   var plugins = [];
-  var last = null, selected = null, boxes = {};
+  var last = null, reportUnavailable = false, selected = null, boxes = {};
 
   function el(tag, attrs, text) {
     var e = document.createElement(tag);
@@ -195,7 +195,7 @@
     (st.sections || []).forEach(function (k) {
       var hl = (last.headlines || {})[k];
       if (hl) { box.appendChild(el('p', { 'class': 'headline tone-' + hl.tone }, hl.text)); }
-      if (!last.report_pending && root.getAttribute('data-mode') === 'live') {
+      if (!reportUnavailable && root.getAttribute('data-mode') === 'live') {
         var anchor = (last.anchors || {})[k] || k;
         box.appendChild(el('a', { href: 'report.html#' + encodeURIComponent(anchor) }, 'Open in the report: ' + k));
       }
@@ -269,7 +269,7 @@
       var link = document.getElementById(id);
       if (!link) { return; }
       var replayHeader = id === 'report-link' && root.getAttribute('data-mode') === 'replay';
-      link.hidden = replayHeader || !!state.report_pending;
+      link.hidden = replayHeader || reportUnavailable;
       var pending = link.nextElementSibling;
       if (pending && !pending.hasAttribute('data-report-pending')) { pending = null; }
       if (state.report_pending && !replayHeader) {
@@ -286,7 +286,8 @@
 
   function show(state, results) {
     last = state;
-    showReportLinks(state);
+    reportUnavailable = !!(state.report_pending ||
+      (results && (results.awaiting_publication || results.report_available === false)));
     window.PGP.state = state;
     legend();
     var badge = document.getElementById('run-state');
@@ -294,6 +295,7 @@
     badge.setAttribute('class', 'badge run-' + state.run.state.replace(/\s+/g, '-'));
     drawMap(shown(state.steps));
     found(state);
+    showReportLinks(state);
     detail();
     return Promise.all(plugins.map(function (p) { return p.onState && p.onState(state, results); })).then(function () {
       root.setAttribute('data-pgp-status', 'ready');
@@ -308,7 +310,6 @@
       if (U.gateOwnsPage()) { return; }
       var doc = U.snapshot();
       if (!doc) { return; }
-      if (doc.results.awaiting_publication || doc.results.report_available === false) { document.getElementById('report-link').hidden = true; }
       return show(doc.state, doc.results).then(function () {
         if (doc.state.run.state === 'running') { watch(); }
       });

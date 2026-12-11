@@ -163,9 +163,9 @@ fn indexed_vep_maps_frequencies_and_rsids_to_the_hit_allele() {
 
     let summary = d.collect();
     let cv = data(&summary, "clinvar");
-    expect(cv, "count", "3");
-    expect(cv, "low_confidence", "1");
-    expect(cv, "by_stars", r#"{"4":0,"3":1,"2":0,"1":2,"0":0}"#);
+    expect(cv, "count", "2");
+    expect(cv, "low_confidence", "2");
+    expect(cv, "by_stars", r#"{"4":0,"3":1,"2":0,"1":1,"0":0}"#);
     expect(cv, "frequency.source", r#""vep/S_vep.vcf.gz""#);
     expect(cv, "frequency.note", "null");
     let Value::Array(found) = at(cv, "hits") else {
@@ -184,7 +184,7 @@ fn indexed_vep_maps_frequencies_and_rsids_to_the_hit_allele() {
             "40",
         ),
         ("GENEC", "0.0001", "[]", "false", "false", "45", "35"),
-        ("GENED", "null", "[]", "false", "false", "null", "null"),
+        ("GENED", "null", "[]", "true", "false", "null", "null"),
     ] {
         let hit = row(cv, "hits", "gene", gene);
         expect(hit, "af", af);
@@ -215,7 +215,7 @@ fn indexed_vep_maps_frequencies_and_rsids_to_the_hit_allele() {
             ("GENEA", "6", "12", "yes"),
             ("GENEB", "40", "50", "no"),
             ("GENEC", "35", "45", "no"),
-            ("GENED", ".", ".", "no"),
+            ("GENED", ".", ".", "yes"),
         ]
     );
 
@@ -254,9 +254,21 @@ fn indexed_vep_maps_frequencies_and_rsids_to_the_hit_allele() {
     d.put(CLINVAR, &zero);
     let mut zero_rows = Vec::new();
     og_clinvar::hits::hits(zero.as_bytes(), &mut zero_rows).unwrap();
-    assert!(!String::from_utf8(zero_rows).unwrap().contains("\tyes"));
-    expect(data(&d.collect(), "clinvar"), "count", "4");
-    expect(data(&d.collect(), "clinvar"), "low_confidence", "0");
+    let zero_rows = String::from_utf8(zero_rows).unwrap();
+    assert_eq!(
+        zero_rows
+            .lines()
+            .filter(|line| line.ends_with("\tyes"))
+            .count(),
+        1
+    );
+    assert!(
+        zero_rows
+            .lines()
+            .any(|line| line.contains("\tGENED\t") && line.ends_with("\tyes"))
+    );
+    expect(data(&d.collect(), "clinvar"), "count", "3");
+    expect(data(&d.collect(), "clinvar"), "low_confidence", "1");
     fs::remove_file(d.path(&format!("{VEP}.tbi"))).unwrap();
     let no_index = d.collect();
     let cv = data(&no_index, "clinvar");
@@ -291,6 +303,22 @@ fn either_clinvar_call_floor_marks_a_hit_as_low_confidence() {
         expect(hit, "dp", dp);
         assert_eq!(at(hit, "low_confidence"), &Value::Bool(true), "{gene}");
     }
+}
+
+#[test]
+fn cpsr_preserves_genotype_and_mode_of_inheritance() {
+    let d = Sample::new("cpsr-inheritance", "S");
+    d.gzip(
+        "cpsr/S.cpsr.grch38.classification.tsv.gz",
+        concat!(
+            "VAR_ID\tSYMBOL\tCLASSIFICATION\tASSERTION_AUTHORITY\tGENOTYPE\tCPG_MOI\n",
+            "1_100_A_G\tMUTYH\tPathogenic\tClinVar\theterozygous\tAR\n",
+        ),
+    );
+    let summary = d.collect();
+    let cpsr = data(&summary, "cpsr");
+    expect(cpsr, "plp.0.genotype", r#""heterozygous""#);
+    expect(cpsr, "plp.0.inheritance", r#""AR""#);
 }
 
 #[test]
@@ -386,6 +414,26 @@ fn read_backed_phase_is_kept_in_both_folder_layouts() {
             expect(slivar, "prioritized", "1");
         }
     }
+}
+
+#[test]
+fn legacy_read_backed_phase_is_unknown_in_the_slivar_summary() {
+    let d = Sample::new("pairs-legacy", "S");
+    put_comphet(&d, false);
+    let path = d.path(PAIRS);
+    let old = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("PGP_READ_PHASE_V2", "PGP_READ_PHASE_V1");
+    d.put(PAIRS, old);
+    let summary = d.collect();
+    let slivar = data(&summary, "slivar");
+    expect(slivar, "compound_het_pairs", "3");
+    expect(
+        slivar,
+        "compound_het_phase",
+        r#"{"trans":0,"cis":0,"unknown":3}"#,
+    );
+    expect(slivar, "compound_het_trans", "[]");
 }
 
 #[test]
@@ -634,7 +682,7 @@ fn the_partial_call_construct_scan_and_always_report_rows_reach_the_summary() {
     expect(
         data(&summary, "carrier"),
         "uncertain.0.interpretation",
-        r#""two variants found, phase not determined; confirm with clinical testing""#,
+        r#""result unclear; confirm with clinical testing""#,
     );
 
     let mut hits = Vec::new();
@@ -1061,18 +1109,18 @@ fn pypgx_copy_number_and_probable_cyp2d6_keep_their_evidence() {
     expect(
         &summary,
         "cyp2d6.probable",
-        r#"{"diplotype":"*1/*2","phenotype":"Normal Metabolizer","label":"probable (one caller: pypgx)"}"#,
+        r#"{"diplotype":"*2x2/*41","phenotype":"Normal Metabolizer","label":"probable (one caller: pypgx)"}"#,
     );
     put_pgx_evidence(&d, "unreliable");
     expect(&d.collect(), "cyp2d6.probable", "null");
     put_pgx_evidence(&d, "ok");
-    put_cyrius(&d, "*1/*2", "PASS");
+    put_cyrius(&d, "*2x2/*41", "PASS");
     expect(&d.collect(), "cyp2d6.probable", "null");
     d.put(
         CYRIUS,
         "Sample\tGenotype\tFilter\nS\tNone\tNot_assigned_to_haplotypes\n",
     );
-    expect(&d.collect(), "cyp2d6.probable.diplotype", r#""*1/*2""#);
+    expect(&d.collect(), "cyp2d6.probable.diplotype", r#""*2x2/*41""#);
     d.put(PYP, "Gene\tDiplotype\tPhenotype\tCNV_call\tSource\nCYP2D6\t*1/*2\tNormal Metabolizer\tNormal\tBAM\n");
     let summary = d.collect();
     expect(&summary, "cyp2d6.probable", "null");

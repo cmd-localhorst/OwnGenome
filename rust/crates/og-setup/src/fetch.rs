@@ -663,6 +663,21 @@ pub enum Done {
 /// The error carries nothing: every failure is written to .err. first.
 #[allow(clippy::result_unit_err)]
 pub fn fetch(r: &Fetch, knobs: &Knobs, err: &mut dyn Write) -> Result<Done, ()> {
+    fetch_impl(r, knobs, err, false)
+}
+
+/// Fetch while the caller holds the destination lock across other work.
+/// The same read-only fallback as [`lock`] applies when the lock cannot be created.
+pub(crate) fn fetch_under_lock(r: &Fetch, knobs: &Knobs, err: &mut dyn Write) -> Result<Done, ()> {
+    fetch_impl(r, knobs, err, true)
+}
+
+fn fetch_impl(
+    r: &Fetch,
+    knobs: &Knobs,
+    err: &mut dyn Write,
+    already_locked: bool,
+) -> Result<Done, ()> {
     let name = url_name(r.url);
     let label = r.source.unwrap_or(name);
     let mut want = r.want.to_owned();
@@ -678,7 +693,7 @@ pub fn fetch(r: &Fetch, knobs: &Knobs, err: &mut dyn Write) -> Result<Done, ()> 
     }
     // The downloads folder may be shared: one fetch of a file at a time, from
     // the check of what is there to the rename of what was checked.
-    let _lock = if r.on_wrong == OnWrong::Refuse {
+    let _lock = if !already_locked && r.on_wrong == OnWrong::Refuse {
         match lock(r.dest, label, err) {
             Ok(l) => l,
             Err(()) => return Err(()),
@@ -913,7 +928,7 @@ pub fn fetch(r: &Fetch, knobs: &Knobs, err: &mut dyn Write) -> Result<Done, ()> 
 /// Holds DEST's lock: the hidden file `.NAME.lock` beside it, kept (it is
 /// empty), as removing it would let a third fetch lock another file. In a
 /// folder this user cannot write there is no lock (and nothing to publish).
-fn lock(dest: &Path, label: &str, err: &mut dyn Write) -> Result<Option<File>, ()> {
+pub(crate) fn lock(dest: &Path, label: &str, err: &mut dyn Write) -> Result<Option<File>, ()> {
     let name = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1555,6 +1570,7 @@ pub fn literal_pins(s: &Sources) -> Vec<(String, String)> {
 const USAGE: &str =
     "usage: og setup fetch URL DEST [md5|sha256|sum|gzip-ends|crc32c VALUE|CHECKSUM_URL]
        og setup fetch --get URL OUT|-
+       og setup fetch --cleanup FILE...
        og setup fetch --source ID [--part P] [--root DIR]
        og setup source ID [--part P] [--root DIR] path|url|check|value|bytes
        og setup path [--root DIR]
@@ -1642,6 +1658,19 @@ pub fn flag(args: &mut Vec<String>, name: &str) -> bool {
 
 /// `og setup fetch`.
 pub fn cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    // The Bash done_with helper shares the Rust fetch lock. Cleanup paths
+    // are literal arguments and do not use download retry settings.
+    if let [mode, files @ ..] = args
+        && mode == "--cleanup"
+    {
+        let files: Vec<_> = files.iter().map(String::as_str).collect();
+        return u8::from(!crate::install::keep::done_with_keep(
+            Some("false"),
+            &files,
+            out,
+            err,
+        ));
+    }
     let mut a = args.to_vec();
     let knobs = match Knobs::from_env() {
         Ok(k) => k,

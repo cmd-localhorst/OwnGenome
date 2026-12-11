@@ -79,7 +79,18 @@ process DELLY_BCF2VCF {
 
     script:
     """
-    bcftools view ${bcf} -Oz -o ${meta.id}_sv.vcf.gz
+    native_sample=\$(bcftools query -l "${bcf}")
+    if [[ -z "\$native_sample" || "\$native_sample" == *\$'\\n'* ]]; then
+        echo "ERROR: Delly output must contain exactly one sample for ${meta.id}." >&2
+        exit 2
+    fi
+    input_bcf="${bcf}"
+    if [[ "\$native_sample" != "${meta.id}" ]]; then
+        printf '%s\\n' "${meta.id}" > delly-sample.txt
+        bcftools reheader -s delly-sample.txt -o rebound.bcf "\$input_bcf"
+        input_bcf=rebound.bcf
+    fi
+    bcftools view "\$input_bcf" -Oz -o ${meta.id}_sv.vcf.gz
     bcftools index -t ${meta.id}_sv.vcf.gz
 
     cat <<-END_VERSIONS > versions.yml

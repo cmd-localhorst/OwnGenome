@@ -504,7 +504,8 @@
       "reading": "not tested by any step. CPIC's 2023 SSRI guideline (Bousman et al. 2023, PMID 37032427) found that the data on SLC6A4 do not support its use in antidepressant prescribing, so a result would carry no recommendation.",
       "source": "Bousman et al. 2023, PMID 37032427"
      }
-    ]
+    ],
+    "withheld_by_source": true
    }
   },
   "telomere": {

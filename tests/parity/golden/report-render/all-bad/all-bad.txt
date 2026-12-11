@@ -55,7 +55,7 @@
 ## Repeat Expansions (ExpansionHunter)
 ---
   Loci in output: 2
-  Stranger (step 9b) did not run: no locus is marked as normal or expanded.
+  Stranger (step 9b) did not run. No Stranger grades are available.
   CFTR intron 9 (legacy IVS8) TG and poly-T tract: not sized
     ExpansionHunter did not size both tracts (TG 11/12, flanking_only; poly-T 7/9, sized): not read. (Deignan et al. 2020, PMID 32404922)
   UGT1A1 promoter TA repeat: not sized
@@ -63,7 +63,7 @@
   SLC6A4 5-HTTLPR promoter length polymorphism: not tested
     not tested by any step. CPIC's 2023 SSRI guideline (Bousman et al. 2023, PMID 37032427) found that the data on SLC6A4 do not support its use in antidepressant prescribing, so a result would carry no recommendation. (Bousman et al. 2023, PMID 37032427)
   Not sized from short reads, so not counted as normal: 1 (CFTR_TG)
-  Every locus (key loci first): repeat count, Stranger status, notes
+  Every locus (key loci first): repeat count, interpretation, notes
     HTT      not in output -
     FMR1     not in output -
     C9ORF72  not in output -
@@ -79,7 +79,7 @@
 ## Mitochondrial Variants (Mutect2)
 ---
   [could not be read: KeyError: 'length']
-## Lp(a): LPA KIV-2 Repeat Count and Risk Variants
+## Lp(a): LPA KIV-2 Repeat Count and LPA Markers
 ---
   [could not be read: S_lpa_kiv2.tsv has no status row (estimated, too little depth or not assessed)]
 ## Clonal Haematopoiesis (CHIP, step 49)

@@ -132,15 +132,20 @@ for n in stub stub-nowire; do
 done
 W1='BAM_ANALYSIS.out.cn_dosage.map'; W2='BAM_ANALYSIS.out.cyp21a2.map'
 W3='SV.out.cnvpytor_vcf, BAM_ANALYSIS.out.cyp21a2$'; W4='.join(ch_gvcf.map { meta, gvcf, idx'
+REPORT_INPUTS='/^[[:space:]]*ch_report_inputs[[:space:]]*=/,/^[[:space:]]*ch_multiqc_files[[:space:]]*=/'
+report_gvcf_joins() { sed -n "${REPORT_INPUTS}p" "$1" | grep -cF "$W4"; }
 check_eq "main.nf joins the dosage and CYP21A2 tables into the report inputs once each" \
   "$(grep -cF -e "$W1" -e "$W2" "${CASE_TMP}/stub/main.nf")" 2
 check_eq "main.nf hands the CYP21A2 table to the couple screen once" "$(grep -c "$W3" "${CASE_TMP}/stub/main.nf")" 1
-check_eq "main.nf joins the gVCF into the report inputs once" "$(grep -cF "$W4" "${CASE_TMP}/stub/main.nf")" 1
+check_eq "main.nf joins the gVCF into the report inputs once" \
+  "$(report_gvcf_joins "${CASE_TMP}/stub/main.nf")" 1
 sed -i -e "/${W1}/d" -e "/${W2}/d" -e 's/SV.out.cnvpytor_vcf, BAM_ANALYSIS.out.cyp21a2$/SV.out.cnvpytor_vcf/' \
-  -e 's/\.join(ch_gvcf\.map { meta, gvcf, idx/.join(ch_gvcf.filter { false }.map { meta, gvcf, idx/' \
+  -e "${REPORT_INPUTS}s/\.join(ch_gvcf\.map { meta, gvcf, idx/.join(ch_gvcf.filter { false }.map { meta, gvcf, idx/" \
   "${CASE_TMP}/stub-nowire/main.nf"
-check_eq "control copy: the new lines are gone" \
-  "$(grep -cF -e "$W1" -e "$W2" -e "$W4" "${CASE_TMP}/stub-nowire/main.nf")$(grep -c "$W3" "${CASE_TMP}/stub-nowire/main.nf")" 00
+check_eq "control copy: the report table and couple joins are gone" \
+  "$(grep -cF -e "$W1" -e "$W2" "${CASE_TMP}/stub-nowire/main.nf")$(grep -c "$W3" "${CASE_TMP}/stub-nowire/main.nf")" 00
+check_eq "control copy: the report gVCF join is gone" \
+  "$(report_gvcf_joins "${CASE_TMP}/stub-nowire/main.nf")" 0
 echo '{"kir": false}' > "${CASE_TMP}/no-kir.json"
 for n in stub stub-nowire; do
   echo "+ nextflow run main.nf -profile test_all -stub --pedigree assets/stub/pedigree.tsv (${n})"

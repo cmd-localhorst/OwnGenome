@@ -15,12 +15,12 @@
 //! lowest over the span. A summary goes to stderr; exit 2 on unreadable
 //! input.
 //!
-//! The same floor holds for every record the filter passes on: a reference
-//! call (GT all 0, a one-base block record or a `RefCall`) with GQ below
-//! `--min-gq`, or no GQ, is left out, so PharmCAT reads the position as
-//! missing instead of a confident 0/0 (issue #411, pgx-07). A variant call
-//! passes whatever its GQ. stderr counts them and names those at PharmCAT
-//! positions.
+//! PharmCAT ignores FILTER. Both input modes leave out calls that fail
+//! FILTER or have GQ below `--min-gq`. An explicit reference call from a
+//! regular VCF or an alternate call can lack GQ. Reference calls from the
+//! gVCF still need GQ (issue #411). A rejected alternate also blocks any
+//! overlapping reference call, including one written by block expansion.
+//! `--input-kind vcf` filters an ordinary VCF without synthesizing calls.
 //!
 //! Fixes against the Python, each with a golden in `tests/parity`:
 //! - when the expanded stream had a record at a filled position that was
@@ -44,8 +44,8 @@ use crate::args::{self, ArgError, Spec};
 
 const SPEC: Spec = Spec {
     prog: "og pgx refblock-fill",
-    usage: "usage: og pgx refblock-fill [--min-gq N] POSITIONS GVCF < expanded.vcf > out.vcf\n",
-    options: &["--min-gq"],
+    usage: "usage: og pgx refblock-fill [--min-gq N] [--input-kind gvcf|vcf] POSITIONS GVCF < input.vcf > out.vcf\n",
+    options: &["--min-gq", "--input-kind"],
     positionals: &["positions", "gvcf"],
     required: &[],
 };
@@ -202,24 +202,46 @@ pub fn block(alt: &str, filter: &str, gt: &str, gq: Option<i128>, min_gq: i128) 
     }
 }
 
-/// Whether a record is a reference call (GT all 0, one sample) below
-/// `min_gq`, or without a GQ: not confident enough to reach PharmCAT as 0/0.
-/// A record without a sample column or a GT is not a reference call.
-pub fn weak_reference(line: &str, min_gq: i128) -> bool {
-    let c: Vec<&str> = line.trim_end_matches(['\n', '\r']).split('\t').collect();
+#[derive(PartialEq, Eq)]
+enum Call {
+    Reference,
+    WeakReference,
+    FilteredReference,
+    FailedAlternate,
+    Other,
+}
+
+fn call(c: &[&str], min_gq: i128, from_gvcf: bool) -> Call {
     let (Some(keys), Some(vals)) = (c.get(8), c.get(9)) else {
-        return false;
+        return Call::Other;
     };
-    let fmt: HashMap<&str, &str> = keys.split(':').zip(vals.split(':')).collect();
-    let Some(gt) = fmt.get("GT") else {
-        return false;
-    };
-    if !gt.split(['/', '|']).all(|a| a == "0") {
-        return false;
+    let (mut gt, mut gq) = ("", None);
+    for (key, value) in keys.split(':').zip(vals.split(':')) {
+        match key {
+            "GT" => gt = value,
+            "GQ" if !matches!(value, "." | "") => gq = Some(value),
+            _ => {}
+        }
     }
-    fmt.get("GQ")
-        .and_then(|g| pycompat::num::parse_int(g).ok())
-        .is_none_or(|gq| gq < min_gq)
+    let weak = gq.is_some_and(|gq| {
+        gq.parse::<f64>()
+            .map_or(true, |value| !value.is_finite() || value < min_gq as f64)
+    });
+    let pass = matches!(c[6], "." | "PASS");
+    let alleles = || gt.split(['/', '|']);
+    if alleles().all(|a| a == "0") {
+        if !pass && c[6] != "RefCall" {
+            return Call::FilteredReference;
+        }
+        if weak || (from_gvcf && gq.is_none()) {
+            return Call::WeakReference;
+        }
+        return Call::Reference;
+    }
+    if (!pass || weak) && alleles().any(|a| a.parse::<u32>().is_ok_and(|n| n > 0)) {
+        return Call::FailedAlternate;
+    }
+    Call::Other
 }
 
 /// What the gVCF shows over one target.
@@ -277,14 +299,19 @@ fn info_end(info: &str) -> Option<&str> {
 /// over, its fill: `(chrom index, target index) -> (GT, lowest GQ)`.
 type Filled = HashMap<(usize, usize), (String, i128)>;
 
-fn scan_gvcf(
+/// Reference calls overlapping these spans cannot replace the rejected ALT.
+type Held = HashMap<String, Vec<(i128, i128)>>;
+
+fn scan_calls(
     path: &str,
     targets: &Targets,
     min_gq: i128,
-) -> Result<(Vec<String>, Filled), RefblockError> {
+    from_gvcf: bool,
+) -> Result<(Vec<String>, Filled, Held), RefblockError> {
     let mut order: Vec<String> = Vec::new();
     let mut known: HashSet<String> = HashSet::new();
     let mut state: HashMap<(usize, usize), Coverage> = HashMap::new();
+    let mut held = Held::new();
     let mut samples = false;
     let mut number = 0;
     let line_err = |line: u64, why: String| RefblockError::Line(path.to_owned(), line, why);
@@ -317,10 +344,10 @@ fn scan_gvcf(
         if known.insert(chrom.to_owned()) {
             order.push(chrom.to_owned());
         }
-        let Some(ci) = targets.index.get(chrom).copied() else {
-            continue;
-        };
         if c.len() < 8 {
+            if from_gvcf && !targets.index.contains_key(chrom) {
+                continue;
+            }
             return Err(line_err(
                 number,
                 format!("a record with {} columns, not 8 or more", c.len()),
@@ -330,6 +357,12 @@ fn scan_gvcf(
         let end = match info_end(c[7]) {
             Some(e) => int_at(path, number, "END", e)?,
             None => pos + i128::try_from(crate::chars(c[3])).unwrap_or(i128::MAX) - 1,
+        };
+        if call(&c, min_gq, from_gvcf) == Call::FailedAlternate {
+            held.entry(chrom.to_owned()).or_default().push((pos, end));
+        }
+        let Some(ci) = targets.index.get(chrom).copied().filter(|_| from_gvcf) else {
+            continue;
         };
         let ts = targets.of(chrom).unwrap_or_default();
         // Targets are sorted by start: those starting at or before END,
@@ -383,7 +416,23 @@ fn scan_gvcf(
             ok.insert((ci, j), (gt, gq));
         }
     }
-    Ok((order, ok))
+    // The source is position-sorted. Merge overlaps so both starts and ends
+    // are ordered when we look up a reference record in the expanded stream.
+    for spans in held.values_mut() {
+        spans.sort_unstable();
+        let mut merged: Vec<(i128, i128)> = Vec::new();
+        for (start, end) in spans.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && start <= last.1
+            {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        *spans = merged;
+    }
+    Ok((order, ok, held))
 }
 
 /// A 0/0 record to write: its place in the stream, the line and its label
@@ -405,6 +454,9 @@ pub struct Outcome {
     pub kept: Vec<String>,
     pub weak: usize,
     pub weak_at: Vec<String>,
+    pub rejected_alternates: usize,
+    pub filtered_references: usize,
+    pub held_references: usize,
 }
 
 /// Fills the expanded VCF from `input` into `out`.
@@ -413,10 +465,21 @@ pub fn run(
     gvcf: &str,
     min_gq: i128,
     input: impl BufRead,
+    out: impl Write,
+) -> Result<(usize, Outcome), RefblockError> {
+    filter(positions, gvcf, min_gq, true, input, out)
+}
+
+fn filter(
+    positions: &str,
+    calls: &str,
+    min_gq: i128,
+    from_gvcf: bool,
+    input: impl BufRead,
     mut out: impl Write,
 ) -> Result<(usize, Outcome), RefblockError> {
     let targets = read_positions(positions)?;
-    let (order, ok) = scan_gvcf(gvcf, &targets, min_gq)?;
+    let (order, ok, held) = scan_calls(calls, &targets, min_gq, from_gvcf)?;
     let rank: HashMap<&str, usize> = order
         .iter()
         .enumerate()
@@ -487,14 +550,14 @@ pub fn run(
     {
         number += 1;
         if line.starts_with('#') {
-            if line.starts_with("#CHROM") {
+            if from_gvcf && line.starts_with("#CHROM") {
                 out.write_all(FLAG_HEADER.as_bytes()).map_err(w)?;
             }
             out.write_all(line.as_bytes()).map_err(w)?;
             open_line = !line.ends_with('\n');
             continue;
         }
-        let c: Vec<&str> = line.splitn(6, '\t').collect();
+        let c: Vec<&str> = line.trim_end_matches(['\n', '\r']).split('\t').collect();
         let short = |need: usize| {
             RefblockError::Line(
                 stdin_name.to_owned(),
@@ -516,6 +579,24 @@ pub fn run(
         if i < fills.len() && fills[i].key == key && c.len() < 5 {
             return Err(short(5));
         }
+        let call = call(&c, min_gq, from_gvcf);
+        if call == Call::FailedAlternate {
+            outcome.rejected_alternates += 1;
+            // Keep this position occupied even if the expanded stream and
+            // the source used to prepare the fills disagree about the ALT.
+            kept_key = Some(key);
+            continue;
+        }
+        if call == Call::Reference
+            && held.get(c[0]).is_some_and(|spans| {
+                let i = spans.partition_point(|&(_, end)| end < key.1);
+                let end = key.1 + c[3].len() as i128 - 1;
+                spans.get(i).is_some_and(|&(start, _)| start <= end)
+            })
+        {
+            outcome.held_references += 1;
+            continue;
+        }
         if i < fills.len()
             && fills[i].key == key
             && crate::chars(c[3]) == 1
@@ -527,7 +608,11 @@ pub fn run(
             // kept instead of it, so one position never gets two records.
             continue;
         }
-        if weak_reference(&line, min_gq) {
+        if call == Call::FilteredReference {
+            outcome.filtered_references += 1;
+            continue;
+        }
+        if call == Call::WeakReference {
             // A reference call below the floor: left out, so PharmCAT reads
             // the position as missing, as it reads a ./. block.
             outcome.weak += 1;
@@ -550,18 +635,23 @@ pub fn run(
 /// `og pgx refblock-fill`: exit 0, or 2 for a usage error or unreadable
 /// input.
 pub fn cli(argv: &[String]) -> u8 {
-    let parse = || -> Result<(String, String, i128), ArgError> {
+    let parse = || -> Result<(String, String, i128, bool), ArgError> {
         let a = args::parse(&SPEC, argv)?;
         let min_gq = a.typed("--min-gq", MIN_GQ, "int", args::int)?;
-        Ok((a.pos[0].clone(), a.pos[1].clone(), min_gq))
+        let from_gvcf = match a.get("--input-kind") {
+            None | Some("gvcf") => true,
+            Some("vcf") => false,
+            Some(_) => return Err(ArgError::Usage("--input-kind must be gvcf or vcf".into())),
+        };
+        Ok((a.pos[0].clone(), a.pos[1].clone(), min_gq, from_gvcf))
     };
-    let (positions, gvcf, min_gq) = match parse() {
+    let (positions, calls, min_gq, from_gvcf) = match parse() {
         Ok(p) => p,
         Err(e) => return args::report(&SPEC, &e),
     };
     let stdin = io::stdin().lock();
     let stdout = io::BufWriter::with_capacity(1 << 16, io::stdout().lock());
-    match run(&positions, &gvcf, min_gq, stdin, stdout) {
+    match filter(&positions, &calls, min_gq, from_gvcf, stdin, stdout) {
         Ok((n, o)) => {
             for p in &o.kept {
                 eprintln!(
@@ -573,10 +663,12 @@ pub fn cli(argv: &[String]) -> u8 {
             } else {
                 format!(": {}", o.filled.join(", "))
             };
-            eprintln!(
-                "{PREFIX}: {} of {n} PharmCAT positions longer than one base called 0/0 from reference blocks with GQ >= {min_gq}{list}; the others stay as the gVCF has them (a variant call, or missing)",
-                o.filled.len()
-            );
+            if from_gvcf {
+                eprintln!(
+                    "{PREFIX}: {} of {n} PharmCAT positions longer than one base called 0/0 from reference blocks with GQ >= {min_gq}{list}; the others stay as the gVCF has them (a variant call, or missing)",
+                    o.filled.len()
+                );
+            }
             if o.weak > 0 {
                 let at = if o.weak_at.is_empty() {
                     "; none at a PharmCAT position".to_owned()
@@ -586,6 +678,18 @@ pub fn cli(argv: &[String]) -> u8 {
                 eprintln!(
                     "{PREFIX}: {} reference calls with GQ below {min_gq} (or none) left out, so PharmCAT reads them as missing{at}",
                     o.weak
+                );
+            }
+            if o.filtered_references > 0 {
+                eprintln!(
+                    "{PREFIX}: {} reference calls rejected by FILTER",
+                    o.filtered_references
+                );
+            }
+            if o.rejected_alternates > 0 || o.held_references > 0 {
+                eprintln!(
+                    "{PREFIX}: {} alternate calls rejected by FILTER or GQ < {min_gq}; {} overlapping reference calls withheld",
+                    o.rejected_alternates, o.held_references
                 );
             }
             0

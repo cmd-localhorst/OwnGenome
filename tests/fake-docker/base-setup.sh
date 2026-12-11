@@ -4,6 +4,8 @@
 # finish with exit 3, a partial setup: the fake downloads fail their pinned checksums.
 # shellcheck source=../../scripts/ci/fake-docker/lib.sh
 . "${REPO_ROOT:?}/scripts/ci/fake-docker/lib.sh"
+
+use_output_hook
 seed_clinical_downloads
 
 G="${CASE_WORK}/genome"

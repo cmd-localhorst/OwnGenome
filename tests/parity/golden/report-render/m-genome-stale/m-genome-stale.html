@@ -109,6 +109,13 @@
   .sec, .card { min-width: 0; }
   .tscroll { overflow-x: auto; max-width: 100%; }
   .tscroll:focus-visible { outline: 2px solid var(--accent); }
+  @media screen and (max-width: 900px) {
+    /* Keep words and numbers whole when sizing columns; a token longer
+       than about 24rem still wraps. A wider screen keeps the desktop
+       tables, which fit their card. */
+    .tscroll th, .tscroll td { max-width: 24rem; overflow-wrap: break-word; }
+  }
+  @media screen and (max-width: 700px) { .layout { padding: 12px; } .card { padding: 16px; } }
   .toc-fold > summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 8px 0; }
   @media (max-width: 900px) { .toc-fold .toc-title { display: none; } }
   @media (min-width: 901px) { .toc-fold { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; } }
@@ -293,7 +300,7 @@
     <p class="note">RFC1 motif count: expanded: AAGGG &amp; &lt;AAAGG&gt;</p>
     <p class="note">HTT motif count: pure: CAG</p>
     <p class="note">RFC1 motif count: x: </p>
-    <div class="tscroll" role="region" aria-label="Repeat Expansions" tabindex="0"><table><tr><th>Locus</th><th>Repeat Count</th><th>Stranger</th><th>Notes</th></tr><tr><td>C9ORF72</td><td>not in output</td><td></td><td></td></tr><tr><td>FMR1</td><td>not in output</td><td></td><td></td></tr><tr><td>HTT</td><td>17/&gt;=38</td><td>premutation</td><td>longer than a read (in-repeat reads only): shown as at least the interval&#x27;s lower end, interval 17-17/38-45; normal max 26; reduced penetrance: 36 to 39 repeats; PMID 1; HTT motif count: pure: CAG</td></tr><tr><td>RFC1</td><td>not sized/not sized</td><td>not sized</td><td>size not determined (flanking reads only), interval x-1</td></tr><tr><td>DMPK</td><td>&gt;=12/7</td><td>not sized</td><td>low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 12-20</td></tr><tr><td>MUC1</td><td>.</td><td>not graded</td><td>no call; no thresholds in the catalog (reference &gt;300 bp)</td></tr><tr><td>AR</td><td>22</td><td>normal</td><td></td></tr><tr><td>HTT</td><td>18/41</td><td>normal</td><td></td></tr></table></div>
+    <div class="tscroll" role="region" aria-label="Repeat Expansions" tabindex="0"><table><tr><th>Locus</th><th>Repeat Count</th><th>Stranger</th><th>Notes</th></tr><tr><td>C9ORF72</td><td>not in output</td><td></td><td></td></tr><tr><td>FMR1</td><td>not in output</td><td></td><td></td></tr><tr><td>HTT</td><td>17/&gt;=38</td><td>premutation</td><td>longer than a read (in-repeat reads only): shown as at least the interval&#x27;s lower end, interval 17-17/38-45; normal max 26; reduced penetrance: 36 to 39 repeats; PMID 1; HTT motif count: pure: CAG</td></tr><tr><td>RFC1</td><td>not sized/not sized</td><td>not sized</td><td>size not determined (flanking reads only), interval x-1</td></tr><tr><td>DMPK</td><td>&gt;=12/7</td><td>not sized</td><td>low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 12-20</td></tr><tr><td>MUC1</td><td>.</td><td>no call</td><td>no call; no thresholds in the catalog (reference &gt;300 bp)</td></tr><tr><td>AR</td><td>22</td><td>normal</td><td></td></tr><tr><td>HTT</td><td>18/41</td><td>normal</td><td></td></tr></table></div>
   </div>
   </section>
   <section class="sec" id="mito">
@@ -309,14 +316,14 @@
     <p class="sec-meta">Step 46 &middot; <span class="badge badge-yellow">Stale</span> &middot; file date 2021-03-04 05:06 UTC &middot; <span class="badge badge-yellow">New since 2026-01-01T00:00:00Z</span> &middot; <a class="anchor" href="#lpa">link to this section</a></p>
     <p class="caveat">The KIV-2 repeat count from read depth is a research estimate, not an Lp(a) level: the level is a blood test, and the count explains only part of the difference between people.</p>
     <div class="stale">STALE: from &lt;2020&gt;</div>
-    <div class="stat"><span class="label">Genetic sign of high Lp(a)</span><span class="value"><span class="badge badge-yellow">Yes</span></span></div>
+    <div class="stat"><span class="label">Genetic findings associated with higher Lp(a)</span><span class="value"><span class="badge badge-yellow">Yes</span></span></div>
     <p>KIV-2 repeats (both chromosomes): 19.8 (95% interval 17.9 to 22.0), low</p>
     <p>  about 20</p>
     <p>KIV-2 4925G&gt;A null allele (.): uncertain, 2 of 150 reads carry it, about 0.4 copies</p>
     <p>  m</p>
     <p>  A null allele lowers the Lp(a) made from the copies it sits on; the Lp(a) blood test is the measure.</p>
     <p>rs10455872 and rs3798220: not read (step 42, the traits panel, did not run)</p>
-    <p>Genetic signs.</p>
+    <p>Associated with higher Lp(a) in studies: a low total KIV-2 repeat count. A blood test measures your Lp(a) level.</p>
     <p>.</p>
   </div>
   </section>

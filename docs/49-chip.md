@@ -58,7 +58,7 @@ With `run-all.sh`: `TOOLS=...,chip`. It is opt-in, so a run lists step 49 only w
 | SF3B1 | missense at K700 | 21995386, 23335386 |
 | SRSF2 | missense at P95 | 21909114, 23335386 |
 | U2AF1 | missense at S34 and Q157 | 22158538, 23335386 |
-| CBL | missense in exons 8 and 9 (codons 366 to 477, the linker and RING finger) | 19620960, 19276253 |
+| CBL | missense candidates at residues 366 to 420 in the studied linker and RING-finger region ([UniProt P22681](https://www.uniprot.org/uniprotkb/P22681/entry)) | 19620960, 19276253 |
 | GNB1 | missense at K57 | 25485910 |
 | IDH1 | missense at R132 | 19657110, 26016821 |
 | IDH2 | missense at R140 and R172 | 20171147, 26016821 |

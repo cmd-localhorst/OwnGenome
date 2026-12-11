@@ -49,7 +49,7 @@
     - gene=SMN exon 7-8 deletion (GENEZ), rsids=rs1001,x
 
 == GENEZ: chr7:640-660 (GRCh38; GENCODE 50 (GENEZ))
-  gVCF: 2 of 21 bases have a genotype call (9.5%); a variant can only be missing from the list below where there is no call
+  gVCF: 2 of 21 bases have a usable genotype call (9.5%)
   variants called in the gene (annotated VCF):
   - chr7:650 T>G G/G (homozygous; no rsID; depth 40, genotype quality 50, QUAL 50)
       gene: GENEZ
@@ -63,7 +63,7 @@
 
 
 == GENEX: chrX:900-1100 (GRCh38; GENCODE 50 (GENEX))
-  gVCF: 101 of 201 bases have a genotype call (50.2%); a variant can only be missing from the list below where there is no call
+  gVCF: 101 of 201 bases have a usable genotype call (50.2%)
   variants called in the gene (annotated VCF):
   - chrX:1000 G>A A (hemizygous; rs4004,rs4005; depth 12, QUAL 44)
       gene: GENEX
@@ -74,9 +74,9 @@
   none of the reports mentions GENEX
 
 == GENEX: chrY:900-1100 (GRCh38; GENCODE 50 (GENEX))
-  gVCF: 0 of 201 bases have a genotype call (0.0%); a variant can only be missing from the list below where there is no call
+  gVCF: 0 of 201 bases have a usable genotype call (0.0%)
   variants called in the gene (annotated VCF):
-  - none: the sample matches the reference wherever the gene has a call
+  - no variants listed in this file
   in the reports:
   none of the reports mentions GENEX
 

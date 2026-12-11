@@ -666,18 +666,18 @@ paraphase-table	broken-json	paraphase-table/broken.json,paraphase-table/paraphas
 paraphase-table	bad-header	paraphase-table/old8.json,paraphase-table/bad_header.tsv	--sample S --json old8.json --genes bad_header.tsv --out-cn cn.tsv --out-variants var.tsv	-	bytes	paraphase table
 paraphase-table	moved-field	paraphase-table/old8.json,paraphase-table/moved_field.tsv	--sample S --json old8.json --genes moved_field.tsv --out-cn cn.tsv --out-variants var.tsv	-	bytes	paraphase table
 paraphase-table	short-row	paraphase-table/old8.json,paraphase-table/short_row.tsv	--sample S --json old8.json --genes short_row.tsv --out-cn cn.tsv --out-variants var.tsv	-	bytes	paraphase table
-sv-add-callers	extra	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/delly.vcf.gz,sv-add-callers/cnv.vcf.gz	--base base.vcf --delly delly.vcf.gz --cnvpytor cnv.vcf.gz	-	bytes	sv add-callers
+sv-add-callers	extra	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/delly.vcf.gz,sv-add-callers/cnv.vcf.gz,sv-add-callers/cnv.txt	--base base.vcf --delly delly.vcf.gz --cnvpytor cnv.vcf.gz	-	bytes	sv add-callers
 sv-add-callers	stdin-name	fixture:sv-catalog,sv-add-callers/stdin-base/stdin	--base - --base-name sv_vcf	-	bytes	sv add-callers
 sv-add-callers	nocall-00	fixture:sv-catalog,sv-add-callers/base_00.vcf,sv-add-callers/delly.vcf.gz	--base base_00.vcf --delly delly.vcf.gz	-	bytes	sv add-callers
 sv-add-callers	nocall-mingq	fixture:sv-catalog,sv-add-callers/base_mingq.vcf,sv-add-callers/delly.vcf.gz	--base base_mingq.vcf --delly delly.vcf.gz	-	bytes	sv add-callers
 sv-add-callers	phased-covers	fixture:sv-catalog,sv-add-callers/base_phased.vcf,sv-add-callers/delly.vcf.gz	--base base_phased.vcf --delly delly.vcf.gz	-	bytes	sv add-callers
 sv-add-callers	sites-only	fixture:sv-catalog,sv-add-callers/stdin-sites/stdin,sv-add-callers/delly.vcf.gz	--base - --delly delly.vcf.gz	-	bytes	sv add-callers
-sv-add-callers	delly-00	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/delly_00.vcf.gz,sv-add-callers/cnv.vcf.gz	--base base.vcf --delly delly_00.vcf.gz --cnvpytor cnv.vcf.gz	-	bytes	sv add-callers
+sv-add-callers	delly-00	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/delly_00.vcf.gz,sv-add-callers/cnv.vcf.gz,sv-add-callers/cnv.txt	--base base.vcf --delly delly_00.vcf.gz --cnvpytor cnv.vcf.gz	-	bytes	sv add-callers
 sv-add-callers	rdcn-no-sex	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/rdcn.vcf.gz	--base base.vcf --delly rdcn.vcf.gz	-	bytes	sv add-callers
 sv-add-callers	rdcn-male	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/rdcn.vcf.gz	--base base.vcf --delly rdcn.vcf.gz --sex male --par-bed par.bed	-	bytes	sv add-callers
 sv-add-callers	rdcn-female	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/rdcn.vcf.gz	--base base.vcf --delly rdcn.vcf.gz --sex=female --par-bed par.bed	-	bytes	sv add-callers
-sv-add-callers	thresholds	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/cnv.vcf.gz	--base base.vcf --cnvpytor cnv.vcf.gz --max-eval 0.6 --max-q0 1 --min-overlap 0.01	-	bytes	sv add-callers
-sv-add-callers	traps	fixture:sv-catalog,sv-add-callers/traps_base.vcf,sv-add-callers/traps_delly.vcf,sv-add-callers/traps_cnv.vcf	--base traps_base.vcf --base-name x --delly traps_delly.vcf --cnvpytor traps_cnv.vcf --sex male --par-bed par.bed	-	bytes	sv add-callers
+sv-add-callers	thresholds	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/cnv.vcf.gz,sv-add-callers/cnv.txt	--base base.vcf --cnvpytor cnv.vcf.gz --max-eval 0.6 --max-q0 1 --min-overlap 0.01	-	bytes	sv add-callers
+sv-add-callers	traps	fixture:sv-catalog,sv-add-callers/traps_base.vcf,sv-add-callers/traps_delly.vcf,sv-add-callers/traps_cnv.vcf,sv-add-callers/traps_cnv.txt	--base traps_base.vcf --base-name x --delly traps_delly.vcf --cnvpytor traps_cnv.vcf --sex male --par-bed par.bed	-	bytes	sv add-callers
 sv-add-callers	gzip-by-magic	fixture:sv-catalog,sv-add-callers/base.vcf,sv-add-callers/delly_gz_noext.vcf	--base base.vcf --delly delly_gz_noext.vcf	-	bytes	sv add-callers
 sv-add-callers	bad-pos	fixture:sv-catalog,sv-add-callers/badpos.vcf	--base badpos.vcf	-	bytes	sv add-callers
 sv-postfilter	checks	fixture:sv-catalog,sv-postfilter/c45.tsv,sv-postfilter/genes.bed,sv-postfilter/consensus.vcf	--class45 c45.tsv --genes genes.bed --consensus consensus.vcf --out out.tsv	out.tsv	bytes	sv postfilter

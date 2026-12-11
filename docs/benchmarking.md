@@ -467,4 +467,4 @@ benchmark/
 - **chr22 is representative but not definitive.** It is a good proxy for genome-wide performance on autosomes, but does not test difficult regions (centromeres, segmental duplications, sex chromosomes).
 - **Runtime scales with region size.** hap.py on chr22 alone is far quicker than on the full genome; neither has been timed here.
 
-Whole-genome accuracy on the public HG002 sample is published with 1.0.0.
+The [HG002 accuracy report](accuracy.md) gives the offline whole-genome scores and describes the hosted chr20 release gate.

@@ -137,8 +137,14 @@ if out=$("$S" check 2>&1); then ok "real table: ${out}"
 else bad "real table: ${out}"; fi
 have=$(awk '/^  push:/ {p = 1; next} p && /^  [a-z_]+:/ {exit}
             p && /^      - / {sub(/^      - /, ""); gsub(/\047/, ""); print}' "${REPO}/.github/workflows/e2e.yml" | sort)
-if [ "$("$S" scope)" = "$have" ]; then ok "the push paths of e2e.yml are the scope"
-else bad "push paths and scope differ: $(diff <("$S" scope) <(echo "$have") || true)"; fi
+scope=$("$S" scope)
+if [ -z "$have" ] && [ -n "$scope" ] && \
+   grep -q 'scripts/ci/e2e-scope\.sh scope' "${REPO}/.github/workflows/e2e.yml" && \
+   grep -q 'scripts/ci/push-paths\.sh' "${REPO}/.github/workflows/e2e.yml"; then
+  ok "e2e.yml delegates push path filtering to e2e-scope.sh scope and push-paths.sh"
+else
+  bad "e2e.yml push path wiring differs from e2e-scope.sh scope (push paths: ${have:-none})"
+fi
 printf '%s\n' bin/og > "${WORK}/changed.txt"
 "$S" select "${WORK}/changed.txt" > "${WORK}/real.txt" 2> /dev/null
 if [ -s "${WORK}/real.txt" ] && E2E_SELECT="${WORK}/real.txt" "${REPO}/scripts/ci/e2e-shards.sh" plan 2 > /dev/null; then

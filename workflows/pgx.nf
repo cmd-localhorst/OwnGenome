@@ -29,7 +29,8 @@ include { selected_tools } from './exome'
 workflow PGX {
 
     take:
-    ch_vcf            // channel: [meta, vcf, vcf_index]
+    ch_pgx_vcf        // channel: [meta, vcf, vcf_index] for PharmCAT and PyPGx
+    ch_clinvar_vcf    // channel: [meta, vcf, vcf_index] including array review inputs
     ch_reference      // channel: val(path) — reference FASTA
     ch_reference_fai  // channel: val(path) — reference FASTA index
     ch_clinvar        // channel: val(path) — ClinVar VCF or []
@@ -68,7 +69,7 @@ workflow PGX {
         // Each sample's VCF with its gVCF, or [] without one: the always-report
         // list reads a reference block's GQ from it.
         CLINVAR_SCREEN(
-            ch_vcf
+            ch_clinvar_vcf
                 .map { meta, vcf, idx -> [meta.id, meta, vcf, idx] }
                 .join(ch_gvcf.map { meta, gvcf, gidx -> [meta.id, [gvcf, gidx]] }, remainder: true)
                 .filter { row -> row[1] != null }
@@ -83,7 +84,7 @@ workflow PGX {
         ch_clinvar_dir = CLINVAR_SCREEN.out.isec_dir
         ch_clinvar_pass = CLINVAR_SCREEN.out.pass_vcf
         ch_clinvar_pass_index = CLINVAR_SCREEN.out.pass_vcf_index
-        ch_clinvar_hits = CLINVAR_SCREEN.out.hits_tsv
+        ch_clinvar_hits = CLINVAR_SCREEN.out.isec_dir
         ch_clinvar_deep = CLINVAR_SCREEN.out.deep_intronic
         ch_clinvar_conf = CLINVAR_SCREEN.out.conflicting
         ch_versions    = ch_versions.mix(CLINVAR_SCREEN.out.versions)
@@ -124,7 +125,7 @@ workflow PGX {
         // Join BAM, VCF and the depth by sample ID so pypgx gets all per sample
         ch_bam_vcf = ch_bam
             .map { meta, bam, bai -> [meta.id, meta, bam, bai] }
-            .join(ch_vcf.map { meta, vcf, idx -> [meta.id, vcf, idx] })
+            .join(ch_pgx_vcf.map { meta, vcf, idx -> [meta.id, vcf, idx] })
             .join(ch_depth)
             .map { id, meta, bam, bai, vcf, idx, q0, q1 -> tuple(meta, bam, bai, vcf, idx, q0, q1) }
 
@@ -151,9 +152,11 @@ workflow PGX {
         )
         ch_cyrius_results = CYRIUS.out.cyp2d6_results
         ch_versions       = ch_versions.mix(CYRIUS.out.versions)
-        if (!tools.contains('pypgx')) {
-            ch_depth_check = CYRIUS.out.depth_check
-        }
+        // Prefer PyPGx when it produced a check for this sample.
+        ch_depth_check = ch_depth_check
+            .map { meta, check -> [meta.id, tuple(meta, check)] }
+            .join(CYRIUS.out.depth_check.map { meta, check -> [meta.id, tuple(meta, check)] }, remainder: true)
+            .map { id, pypgx_depth, cyrius_depth -> pypgx_depth ?: cyrius_depth }
     }
 
     //
@@ -189,7 +192,7 @@ workflow PGX {
         // A sample with a gVCF has its reference blocks expanded over
         // PharmCAT's regions, so a PGx position where it matches the
         // reference is a 0/0 call instead of missing; [] for the others.
-        ch_pharmcat_input = ch_vcf
+        ch_pharmcat_input = ch_pgx_vcf
             .map { meta, vcf, idx -> [meta.id, meta, vcf, idx] }
             .join(ch_gvcf.map { meta, gvcf, gidx -> [meta.id, gvcf, gidx] }, remainder: true)
             .filter { row -> row[1] != null }
@@ -222,7 +225,7 @@ workflow PGX {
     // pypgx, its summary joins by sample, so the report can say when pypgx
     // called a gene PharmCAT could not; with PGX_CONSENSUS, its table says
     // which calls came from other tools and which were held back. With the
-    // ClinVar screen, its hits table says whether a disease gene of
+    // ClinVar screen, its hits VCF says whether a disease gene of
     // assets/pgx_contraindications.tsv carries a pathogenic variant.
     //
     ch_cpic_recommendations = Channel.empty()
@@ -235,7 +238,7 @@ workflow PGX {
             .map { meta, json -> [meta.id, meta, json] }
             .join(ch_pypgx_summary.map { meta, tsv -> [meta.id, tsv] }, remainder: true)
             .join(ch_consensus.map { meta, tsv -> [meta.id, tsv] }, remainder: true)
-            .join(ch_clinvar_hits.map { meta, tsv -> [meta.id, tsv] }, remainder: true)
+            .join(ch_clinvar_hits.map { meta, vcf -> [meta.id, vcf] }, remainder: true)
             .filter { row -> row[1] != null && row[2] != null }
             .map { row -> tuple(row[1], row[2], row[3] ?: [], row[4] ?: [], row[5] ?: []) }
         CPIC_LOOKUP(ch_cpic_input, ch_medications, ch_inhibitors, ch_contraindications)

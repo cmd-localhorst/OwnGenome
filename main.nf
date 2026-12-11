@@ -32,6 +32,7 @@ include { BAM_ANALYSIS } from './workflows/bam_analysis'
 include { SV           } from './workflows/sv'
 include { REPORTING    } from './workflows/reporting'
 include { FAMILY       } from './workflows/family'
+include { ALIGNMENT_PRECHECK; GVCF_PRECHECK } from './modules/local/input_validation/main'
 include { VCF_PRECHECK } from './modules/local/vcf_precheck/main'
 include { CRAM_TO_BAM  } from './modules/local/cram_archive/main'
 include { CRAM_ARCHIVE } from './modules/local/cram_archive/main'
@@ -414,6 +415,9 @@ workflow {
             error "Sample '${row.sample}': a gvcf goes with the vcf it belongs to. A row without a VCF is " +
                   "called here, and DEEPVARIANT writes its own gVCF: remove the gvcf columns, or add the vcf."
         }
+        if (row.gvcf_provenance && !row.gvcf) {
+            error "Sample '${row.sample}': gvcf_provenance requires gvcf and gvcf_index."
+        }
         // A supplied VCF bypasses DeepVariant. Refuse an invalid PRS option
         // here, before report-only task handling can turn it into a skipped result.
         if (prs_requires_gvcf && row.vcf && !row.gvcf) {
@@ -461,6 +465,7 @@ workflow {
     def family_dir = params.family_name ?: 'family'
     def family_ids = []
     def couple_ids = []
+    def glnexus_preset = params.glnexus_preset
     if (pedigree) {
         def ped_lines = file(pedigree, checkIfExists: true).readLines().findAll { l -> l.trim() }
         def ped_cols  = ped_lines ? ped_lines[0].replaceFirst(/^#/, '').split('\t').collect { c -> c.trim().toLowerCase() } : []
@@ -511,6 +516,22 @@ workflow {
             error "A sample is named '${family_dir}', the folder of <outdir> where --pedigree writes the family " +
                   "results. Rename the sample, or give the family another name with --family_name."
         }
+        if (glnexus_preset != null && !(glnexus_preset in ['DeepVariantWGS', 'DeepVariantWES'])) {
+            error "--glnexus_preset must be DeepVariantWGS or DeepVariantWES, got '${glnexus_preset}'."
+        }
+        def supplied_gvcfs = samplesheet_rows.any { row -> family_ids.contains(row.sample) && row.gvcf }
+        if (supplied_gvcfs || params.intervals) {
+            if (!glnexus_preset) {
+                error "--pedigree with supplied gVCFs or --intervals requires --glnexus_preset. " +
+                      "Use DeepVariantWES for verified exome or targeted capture inputs, or DeepVariantWGS for verified WGS inputs."
+            }
+        } else {
+            def expected_preset = params.model_type == 'WES' ? 'DeepVariantWES' : 'DeepVariantWGS'
+            if (glnexus_preset && glnexus_preset != expected_preset) {
+                error "--model_type ${params.model_type} calls every family member in this run and requires ${expected_preset}."
+            }
+            glnexus_preset = expected_preset
+        }
         if (!params.somalier_sites) {
             error "--pedigree checks the declared relationships with somalier and needs --somalier_sites " +
                   "(scripts/setup.sh --sample-qc-data installs reference/somalier/sites.hg38.vcf.gz)."
@@ -522,6 +543,11 @@ workflow {
         }
     }
 
+    def report_run_id = System.getenv('OWNGENOME_RUN_ID')
+    if (report_run_id && !(report_run_id ==~ /[0-9a-f]{32}/)) {
+        error 'Invalid run id from run-all.sh'
+    }
+    def defer_sf_opt_in = report_run_id && System.getenv('OWNGENOME_DEFER_SECONDARY_FINDINGS') == 'true'
     def sf_choice = params.cpsr_secondary_findings?.toString()
     if (sf_choice != null && !(sf_choice in ["true", "false"])) {
         error "--cpsr_secondary_findings must be true or false, got '${sf_choice}'"
@@ -529,12 +555,12 @@ workflow {
     def sf_by_sample = samplesheet_rows.collectEntries { row ->
         def dir = file("${params.outdir}/${row.sample}")
         def preference = dir.resolve(".owngenome-secondary-findings")
-        def saved = preference.exists() ? preference.text.trim() : null
+        def saved = sf_choice == null && preference.exists() ? preference.text.trim() : null
         if (saved != null && !(saved in ["true", "false"])) {
-            error "Invalid secondary-findings preference for ${row.sample}"
+            error "Invalid secondary-findings preference in ${preference}. Expected true or false."
         }
         def recorded = null
-        if (saved == null && dir.resolve("logs/run_status.tsv").exists()) {
+        if (sf_choice == null && saved == null && dir.resolve("logs/run_status.tsv").exists()) {
             // Match run-all.sh's fallback for a run without a preference file.
             def setting = ['bash', '-c', '. "$0" && secondary_findings_setting "$1" ""',
                 "${projectDir}/scripts/lib/secondary-findings.sh", dir.toString()].execute()
@@ -545,14 +571,23 @@ workflow {
         }
         def previous = (saved ?: recorded) == "false" ? "false" : "true"
         def choice = sf_choice ?: previous
-        if (choice != saved && (choice == "false" || choice != previous)) {
+        // run-all.sh commits explicit opt-in only after the pipeline succeeds.
+        // CPSR still uses the requested choice for the tasks of this attempt.
+        if (!(defer_sf_opt_in && sf_choice == "true") &&
+            (sf_choice != null || (choice == "false" && choice != saved))) {
             java.nio.file.Files.createDirectories(dir)
-            def tmp = java.nio.file.Files.createTempFile(dir, ".owngenome-secondary-findings.", ".tmp")
-            java.nio.file.Files.writeString(tmp, choice + "\n")
-            // The live site can run as a different account from Nextflow.
-            tmp.toFile().setReadable(true, false)
-            java.nio.file.Files.move(tmp, preference, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            // Use the same short lock as the shell writers. Standalone
+            // Nextflow persists explicit true even for a new sample.
+            def args = sf_choice == null
+                ? ['migrate_secondary_findings_opt_out', dir.toString()]
+                : ['save_secondary_findings_setting', dir.toString(), choice, choice, 'true']
+            def save = (['bash', '-c',
+                'unset REF_FASTA; . "$0" && . "$1" && "$2" "${@:3}"',
+                "${projectDir}/scripts/lib/common.sh", "${projectDir}/scripts/lib/secondary-findings.sh"] + args).execute()
+            save.waitForProcessOutput(System.out, System.err)
+            if (save.exitValue() != 0) {
+                error "Cannot save the secondary-findings preference for ${row.sample}"
+            }
         }
         [(row.sample): choice != "false"]
     }
@@ -562,10 +597,6 @@ workflow {
     def publisher = file("${projectDir}/scripts/publish-run.sh")
     def report_destinations = samplesheet_rows.collectEntries { row ->
         [(row.sample): file("${params.outdir}/${row.sample}")]
-    }
-    def report_run_id = System.getenv('OWNGENOME_RUN_ID')
-    if (report_run_id && !(report_run_id ==~ /[0-9a-f]{32}/)) {
-        error 'Invalid run id from run-all.sh'
     }
     def standalone_report = !report_run_id && !workflow.stubRun && !workflow.preview
     if (!report_run_id) {
@@ -596,23 +627,33 @@ workflow {
     ch_fastq = ch_rows
         .filter { meta, row -> row.fastq_1 }
         .map { meta, row -> [meta, file(row.fastq_1, checkIfExists: true), file(row.fastq_2, checkIfExists: true)] }
-    ch_bam_call = ch_rows
-        .filter { meta, row -> row.bam && !row.vcf }
-        .map { meta, row -> [meta, file(row.bam, checkIfExists: true), file(row.bam_index, checkIfExists: true)] }
-    ch_bam_given = ch_rows
-        .filter { meta, row -> row.bam && row.vcf }
+    ch_bam_input = ch_rows
+        .filter { meta, row -> row.bam }
         .map { meta, row -> [meta, file(row.bam, checkIfExists: true), file(row.bam_index, checkIfExists: true)] }
     ch_vcf_given = ch_rows
-        .filter { meta, row -> row.vcf }
+        .filter { meta, row -> row.vcf && !row.gvcf }
         .map { meta, row -> [meta, file(row.vcf, checkIfExists: true), file(row.vcf_index, checkIfExists: true)] }
     ch_gvcf_given = ch_rows
         .filter { meta, row -> row.gvcf }
-        .map { meta, row -> [meta, file(row.gvcf, checkIfExists: true), file(row.gvcf_index, checkIfExists: true)] }
+        .map { meta, row ->
+            def proof = file(row.gvcf_provenance ?: "${row.gvcf}.pair.tsv")
+            if (!proof.exists()) {
+                error "Sample '${meta.id}': companion gVCF has no call-pair provenance at ${proof}. " +
+                      "Supply gvcf_provenance (docs/nextflow.md) or remove the companion gVCF columns."
+            }
+            [meta, file(row.vcf, checkIfExists: true), file(row.vcf_index, checkIfExists: true),
+             file(row.gvcf, checkIfExists: true), file(row.gvcf_index, checkIfExists: true), proof]
+        }
 
     // ─── Reference genome ───────────────────────────────────────────────
     ch_reference      = Channel.value(file(params.reference, checkIfExists: true))
     ch_reference_fai  = Channel.value(file("${params.reference}.fai", checkIfExists: true))
     ch_par_bed        = Channel.value(file("${projectDir}/assets/par_grch38.bed", checkIfExists: true))
+
+    ch_input_validator = Channel.value(file("${projectDir}/scripts/lib/input-validation.sh", checkIfExists: true))
+    def input_dict_path = params.reference.replaceFirst(/\.(fa|fasta|fna)(\.gz)?$/, '.dict')
+    def input_dict = file(input_dict_path)
+    ch_input_dict = Channel.value(input_dict_path != params.reference && input_dict.exists() ? input_dict : [])
 
     // ─── CRAM rows ──────────────────────────────────────────────────────
     // CRAM_TO_BAM writes each CRAM out as a BAM in the work directory, checked
@@ -620,13 +661,20 @@ workflow {
     // every BAM step then reads it as it reads any BAM. The decoding needs the
     // reference the CRAM was written with; samtools stops on another one.
     def cram_ids = samplesheet_rows.findAll { row -> row.cram }.collect { row -> row.sample } as Set
-    def cram_vcf_ids = samplesheet_rows.findAll { row -> row.cram && row.vcf }.collect { row -> row.sample } as Set
+    def alignment_vcf_ids = samplesheet_rows.findAll { row -> (row.bam || row.cram) && row.vcf }
+        .collect { row -> row.sample } as Set
     ch_cram = ch_rows
         .filter { meta, row -> row.cram }
         .map { meta, row -> [meta, file(row.cram, checkIfExists: true), file(row.crai, checkIfExists: true)] }
-    CRAM_TO_BAM(ch_cram, ch_reference, ch_reference_fai)
-    ch_bam_call  = ch_bam_call.mix(CRAM_TO_BAM.out.bam.filter { meta, bam, bai -> !cram_vcf_ids.contains(meta.id) })
-    ch_bam_given = ch_bam_given.mix(CRAM_TO_BAM.out.bam.filter { meta, bam, bai -> cram_vcf_ids.contains(meta.id) })
+    ALIGNMENT_PRECHECK(ch_bam_input.mix(ch_cram), ch_reference, ch_reference_fai, ch_input_dict, ch_input_validator)
+    ch_checked_alignment = ALIGNMENT_PRECHECK.out.alignment.branch { meta, alignment, index ->
+        cram: cram_ids.contains(meta.id)
+        bam:  true
+    }
+    CRAM_TO_BAM(ch_checked_alignment.cram, ch_reference, ch_reference_fai)
+    ch_supplied_bam = ch_checked_alignment.bam.mix(CRAM_TO_BAM.out.bam)
+    ch_bam_call = ch_supplied_bam.filter { meta, bam, bai -> !alignment_vcf_ids.contains(meta.id) }
+    ch_bam_given = ch_supplied_bam.filter { meta, bam, bai -> alignment_vcf_ids.contains(meta.id) }
 
     // ═══════════════════════════════════════════════════════════════════
     // WORKFLOW 0: UPSTREAM — FASTQ to BAM, sex check, BAM to VCF and gVCF
@@ -642,8 +690,9 @@ workflow {
 
     // Every sample's VCF: the one given, or the one DeepVariant called; and
     // its gVCF, when the samplesheet gives one or DeepVariant wrote one
-    ch_vcf_input = ch_vcf_given.mix(UPSTREAM.out.vcf)
-    ch_gvcf      = ch_gvcf_given.mix(UPSTREAM.out.gvcf)
+    GVCF_PRECHECK(ch_gvcf_given, ch_reference_fai, ch_input_validator)
+    ch_vcf_input = ch_vcf_given.mix(GVCF_PRECHECK.out.vcf, UPSTREAM.out.vcf)
+    ch_gvcf = GVCF_PRECHECK.out.gvcf.mix(UPSTREAM.out.gvcf)
 
     // ─── Input check ────────────────────────────────────────────────────
     // VCF_PRECHECK reads each VCF once before any analysis. Three problems
@@ -652,36 +701,24 @@ workflow {
     //     would mix people. VCF_PRECHECK itself stops on it, with the sample
     //     count, the first names and the `bcftools view -s` command that keeps
     //     one sample;
-    //   - no contig is chr-named (1, MT): the mito haplogroup comes out empty
-    //     and chrX leaks into the ROH summary, both with exit 0;
+    //   - contig aliases collide (for example, chr1 and 1): recognized
+    //     aliases are otherwise normalized before downstream tools see them;
     //   - a gVCF (or a file named like one) with pharmcat selected: PharmCAT
     //     refuses it.
     // A file not on GRCh38 stops in VCF_PRECHECK too: by its ##contig lengths,
     // or, when the header gives none, by the REF bases of its first records,
     // compared with --reference.
-    // Downstream filters keep FILTER=PASS only. A VCF with no PASS record
-    // (FILTER '.' everywhere) would give zero hits in every step, so stop,
-    // or with --allow_unfiltered use a copy where '.' reads as PASS.
-    VCF_PRECHECK(ch_vcf_input, ch_reference, ch_reference_fai)
+    // A VCF with no PASS records can use a PASS working copy with
+    // --allow_unfiltered. By default, an all-dot chip-to-vcf export gets a
+    // PASS copy for clinical filter and slivar only.
+    VCF_PRECHECK(ch_vcf_input, ch_reference, ch_reference_fai, ch_input_validator)
 
-    ch_vcf_checked = ch_vcf_input
+    ch_vcf_checked = VCF_PRECHECK.out.prepared
         .map { meta, vcf, idx -> [meta.id, meta, vcf, idx] }
-        .join(VCF_PRECHECK.out.status.map { meta, status, counts, contig_style, contigs_seen, gvcf ->
-            [meta.id, status, counts, contig_style, contigs_seen, gvcf]
+        .join(VCF_PRECHECK.out.status.map { meta, status, counts, gvcf ->
+            [meta.id, status, counts, gvcf]
         })
-        .map { id, meta, vcf, idx, status, counts, contig_style, contigs_seen, gvcf ->
-            if (contig_style == 'other') {
-                error "Sample '${id}': no contig in ${vcf.name} is named the chr way (it has ${contigs_seen}...). " +
-                      "The pipeline needs GRCh38 contigs named chr1 to chr22, chrX, chrY and chrM; without them the " +
-                      "mito haplogroup comes out empty and the ROH summary is wrong. Rename them, then point the " +
-                      "samplesheet at the new file:\n" +
-                      '    for c in $(seq 1 22) X Y; do echo "$c chr$c"; done > chr_map.txt\n' +
-                      '    echo "MT chrM" >> chr_map.txt\n' +
-                      "    bcftools annotate --rename-chrs chr_map.txt -Oz -o ${id}.chr.vcf.gz ${vcf.name}\n" +
-                      "    bcftools index -t ${id}.chr.vcf.gz\n" +
-                      "Contigs outside the map (unplaced scaffolds) keep their names, and the ClinVar screen leaves " +
-                      "them out. A GRCh37 file needs more than a rename: see docs/vcf-first.md."
-            }
+        .map { id, meta, vcf, idx, status, counts, gvcf ->
             if (gvcf == 'blocks' && tools_list.contains('pharmcat')) {
                 error "Sample '${id}': ${vcf.name} is a gVCF (it has reference blocks: ALT <*>, <NON_REF> or '.' " +
                       "with INFO/END, or a ##GVCFBlock header line), and PharmCAT refuses a gVCF. Remove the " +
@@ -696,25 +733,26 @@ workflow {
             [id, meta, vcf, idx, status, counts]
         }
         .branch { id, meta, vcf, idx, status, counts ->
-            pass:       status == 'pass'
-            unfiltered: status == 'unfiltered'
-            no_pass:    true
+            pass:         status == 'pass'
+            unfiltered:   status == 'unfiltered'
+            array_review: status == 'array_review'
+            no_pass:      true
         }
 
-    ch_vcf = ch_vcf_checked.pass
+    ch_pgx_vcf = ch_vcf_checked.pass
         .map { id, meta, vcf, idx, status, counts -> [meta, vcf, idx] }
         .mix(
             ch_vcf_checked.unfiltered
                 .map { id, meta, vcf, idx, status, counts -> [id, meta, vcf.name, counts] }
                 .join(VCF_PRECHECK.out.relaxed.map { meta, vcf, idx -> [meta.id, vcf, idx] })
                 .map { id, meta, name, counts, vcf, idx ->
-                    log.warn "Sample '${id}': no PASS record in ${name} (${counts}); --allow_unfiltered is set, " +
-                             "so records with FILTER '.' are used as PASS."
+                    log.warn "Sample '${id}': no PASS record in ${name} (${counts}). " +
+                             "The working copy uses records with FILTER '.' as PASS."
                     [meta, vcf, idx]
                 },
             ch_vcf_checked.no_pass
                 .map { id, meta, vcf, idx, status, counts ->
-                    def remedy = params.allow_unfiltered
+                    def remedy = params.allow_unfiltered?.toString() == 'true'
                         ? "Filter the VCF with your caller's recommended filters; --allow_unfiltered cannot " +
                           "help here, because no record has FILTER '.'."
                         : "Filter the VCF with your caller's recommended filters, or rerun with " +
@@ -723,6 +761,23 @@ workflow {
                           "Every PASS-only step would report zero hits. ${remedy}"
                 }
         )
+
+    // Keep the original array calls for ClinVar and reporting. The PASS
+    // copy joins only the annotation workflow for clinical filter and slivar.
+    ch_vcf = ch_pgx_vcf.mix(
+        ch_vcf_checked.array_review
+            .map { id, meta, vcf, idx, status, counts ->
+                log.warn "Sample '${id}': no PASS record in ${vcf.name} (${counts}). " +
+                         "Clinical review is available. To include this VCF in PGx, add --allow_unfiltered."
+                [meta, vcf, idx]
+            }
+    )
+    ch_review_vcf = ch_pgx_vcf.mix(
+        ch_vcf_checked.array_review
+            .map { id, meta, vcf, idx, status, counts -> [id, meta] }
+            .join(VCF_PRECHECK.out.relaxed.map { meta, vcf, idx -> [meta.id, vcf, idx] })
+            .map { id, meta, vcf, idx -> [meta, vcf, idx] }
+    )
 
     // Every BAM, given or aligned here, once INDEXCOV has checked its sex
     // (an exome's: SAMPLE_QC's somalier check, in BAM_ANALYSIS)
@@ -869,6 +924,28 @@ workflow {
     // Step 11's allele-frequency panel (ROH): the file setup.sh installs under
     // roh_af/ with its .tbi beside it. Without it bcftools roh uses 0.4 at
     // every site.
+    // run-all may already hold a shared lock on this directory. Reuse that
+    // lease rather than queuing behind a writer while it waits for run-all.
+    def roh_panel = params.roh_af_panel ? file(params.roh_af_panel) : null
+    def roh_lease = null
+    if (tools_list.contains('roh') && roh_panel instanceof java.nio.file.Path
+        && roh_panel.fileSystem.provider().scheme == 'file'
+        && java.nio.file.Files.isDirectory(roh_panel.parent)) {
+        def roh_dir = roh_panel.parent.toRealPath()
+        if ((roh_panel.parent.fileName?.toString() == 'roh_af' || roh_dir.fileName?.toString() == 'roh_af')
+            && System.getenv('OWNGENOME_ROH_LOCK_DIR') != roh_dir.toString()) {
+            // Keep stdin open in the driver. It closes on completion or
+            // when the driver exits, even for a detached nextflow run.
+            def og = System.getenv('OG') ?: "${projectDir}/bin/og"
+            roh_lease = ['bash', '-c',
+                'exec 9<"$1" && "$2" setup lock-roh "$1" <&9 >&2 && echo locked && { read -r || true; }',
+                'roh', roh_dir.toString(), og.toString()].execute()
+            roh_lease.consumeProcessErrorStream(System.err)
+            if (roh_lease.inputStream.withReader { it.readLine() } != 'locked') {
+                error "Could not lock the ROH panel directory ${roh_dir}"
+            }
+        }
+    }
     ch_roh_af_panel = Channel.value(params.roh_af_panel
         ? [file(params.roh_af_panel, checkIfExists: true), file("${params.roh_af_panel}.tbi", checkIfExists: true)]
         : [[], []])
@@ -913,6 +990,7 @@ workflow {
     // The drugs a pathogenic ClinVar hit in a disease gene makes risky (POLG with valproate).
     ch_contraindications = Channel.value(file("${projectDir}/assets/pgx_contraindications.tsv", checkIfExists: true))
     PGX(
+        ch_pgx_vcf,
         ch_vcf,
         ch_reference,
         ch_reference_fai,
@@ -936,7 +1014,7 @@ workflow {
     // WORKFLOW 3: ANNOTATION — VEP → vcfanno → slivar / clinical_filter
     // ═══════════════════════════════════════════════════════════════════
     ANNOTATION(
-        ch_vcf,
+        ch_review_vcf,
         ch_reference,
         ch_reference_fai,
         ch_vep_cache,
@@ -1105,7 +1183,8 @@ workflow {
             Channel.value(file("${projectDir}/assets/carrier_genes.tsv", checkIfExists: true)),
             ch_gencode_exons,
             // The shared segments phase against step 26b's panel: no panel, no task
-            params.ancestry_fine_panel ? ch_ancestry_fine_panel : Channel.empty()
+            params.ancestry_fine_panel ? ch_ancestry_fine_panel : Channel.empty(),
+            Channel.value(glnexus_preset)
         )
         ch_family_versions = FAMILY.out.versions
         // <id>_couple_carrier.tsv: the id is the name without its 19-character suffix
@@ -1116,8 +1195,9 @@ workflow {
     // ─── Blood groups (opt-in: bloodtype) ───────────────────────────────
     // The antigens of assets/bloodtype_markers.tsv from the VCF, its records
     // near the markers left-aligned against the reference first, and RhD from
-    // the BAM's read depth. A sample without a BAM gets [] for the depth: its
-    // RhD is not determined. Equivalent to scripts/41-bloodtype.sh.
+    // the BAM's read depth. Pass the checked companion gVCF, if available,
+    // for reference evidence. A primary VCF with phased marker calls takes
+    // priority. A sample without a BAM has no RhD depth estimate.
     ch_bloodtype          = Channel.empty()
     ch_bloodtype_versions = Channel.empty()
     if (tools_list.contains('bloodtype')) {
@@ -1127,9 +1207,14 @@ workflow {
         BLOODTYPE(
             ch_vcf
                 .map { meta, vcf, idx -> [meta.id, meta, vcf, idx ?: []] }
+                .join(ch_gvcf.map { meta, gvcf, idx -> [meta.id, [gvcf, idx]] }, remainder: true)
+                .filter { row -> row[1] != null }
                 .join(BLOODTYPE_DEPTH.out.depth.map { meta, f -> [meta.id, f] }, remainder: true)
                 .filter { row -> row[1] != null }
-                .map { row -> [row[1], row[2], row[3], row[4] ?: []] },
+                .map { row ->
+                    def pair = row[4] ?: [[], []]
+                    [row[1], row[2], row[3], pair[0], pair[1] ?: [], row[5] ?: []]
+                },
             ch_bloodtype_markers,
             ch_reference,
             ch_reference_fai
@@ -1364,13 +1449,13 @@ workflow {
     // step 35b's regions) the report applies, the step catalogue, which
     // maps each --tools name to its sections, and the PGS score list, whose
     // licence column names the academic-only scores a run left out, and the
-    // PAR regions (par_grch38.bed) (bin/ is the only repository folder a
+    // PAR regions (par_grch38.bed) and STR penetrance ranges (bin/ is the only repository folder a
     // task sees). bin/cn_loci.tsv is not staged: og summary collect reads it
     // beside og, as it reads bin/hla_alleles.tsv. Add a file to this list as
     // [file(...)]: List + Path adds each folder name of the path as an
     // input of its own.
     def report_assets = ["acmg_sf.tsv", "carrier_genes.tsv", "callability_genes.tsv", "mito_confirmed.tsv",
-                         "paralog_loci.tsv", "paraphase_genes.tsv", "steps.tsv", "pgs_scores.tsv", "par_grch38.bed"].collect { n -> file("${projectDir}/assets/${n}", checkIfExists: true) }
+                         "paralog_loci.tsv", "paraphase_genes.tsv", "steps.tsv", "pgs_scores.tsv", "par_grch38.bed", "str_penetrance_ranges.tsv"].collect { n -> file("${projectDir}/assets/${n}", checkIfExists: true) }
     ch_report_inputs = ch_vcf
         .map { meta, vcf, idx -> [meta.id, meta, vcf] }
         .join(PGX.out.clinvar_dir.map             { meta, f -> [meta.id, f] }, remainder: true)
@@ -1511,6 +1596,8 @@ workflow {
         .mix(
             UPSTREAM.out.versions,
             VCF_PRECHECK.out.versions,
+            GVCF_PRECHECK.out.versions,
+            ALIGNMENT_PRECHECK.out.versions,
             PGX.out.versions,
             ANNOTATION.out.versions,
             CLINICAL.out.versions,
@@ -1587,6 +1674,7 @@ workflow {
         .collect { d -> file("${params.outdir}/${d}") }
     def index_skip  = workflow.workDir.toAbsolutePath().normalize().toString() + '/'
     run_info.onComplete {
+        roh_lease?.outputStream?.close()
         if (standalone_report) {
             def stamp = java.time.Instant.now().toString()
             report_destinations.values().each { sample ->

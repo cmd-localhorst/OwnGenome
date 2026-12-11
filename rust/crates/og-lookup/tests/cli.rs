@@ -200,10 +200,10 @@ fn a_gene_lists_its_variants_and_its_called_bases() {
         !out.contains("chr7:650"),
         "a variant of another gene: {out}"
     );
-    // 100-200, 250, 251-299, 420-430, 500-520 (the deletion 500-503 and the
-    // block 501-520 count once), 600, 650, 660, 670: 187 of 611.
+    // 100-200, 250, 251-299, 500-520 (the deletion 500-503 and the block
+    // 501-520 count once), 650 and 660: 174 of 611 usable bases.
     assert!(
-        out.contains("187 of 611 bases have a genotype call (30.6%)"),
+        out.contains("174 of 611 bases have a usable genotype call (28.5%)"),
         "{out}"
     );
     let (_, out) = report("gene", "GENEA", "chr7", 90, 700, &["--gvcf", &g]);
@@ -227,7 +227,7 @@ fn coverage_counts_overlapping_records_once() {
     let (rc, out) = report("gene", "GENED", "chr7", 100, 109, &["--gvcf", &d1]);
     assert_eq!(rc, 0);
     assert!(
-        out.contains("  gVCF: 9 of 10 bases have a genotype call (90.0%);"),
+        out.contains("  gVCF: 9 of 10 bases have a usable genotype call (90.0%)"),
         "{out}"
     );
 }

@@ -7,7 +7,8 @@
 //! Result on every sample although step 20 calls chrM. PharmCAT's own
 //! MT-RNR1 alleles are read from the jar. A chrM record with a named
 //! single-base allele's position, REF and ALT counts when its FILTER is
-//! PASS (or `.`) and its allele fraction (FORMAT AF, else INFO AF) is
+//! PASS (or `.`), that ALT's own entry of Mutect2's `AS_FilterStatus` (when
+//! there is one) is `SITE` or `PASS`, and its allele fraction (FORMAT AF, else INFO AF) is
 //! `--min-af` or more, the detection floor. Heteroplasmic counts: CPIC sets
 //! no heteroplasmy level at which aminoglycosides are safe and follows the
 //! homoplasmic guidance for any detected MT-RNR1 variant, so the floor is
@@ -209,7 +210,9 @@ pub struct Rec {
     pub pos: i128,
     pub ref_: String,
     pub alt: String,
-    /// `PASS` for PASS or `.`, else the FILTER.
+    /// `PASS` when the ALT passed (see [`allele_filter`]),
+    /// [`UNRESOLVED_FILTER`] when its own status is unknown, else the failed
+    /// filter.
     pub filter: String,
     pub af: Option<f64>,
 }
@@ -241,6 +244,35 @@ fn allele_fractions(info: &str, format: &str, sample: &str, n_alt: usize) -> Vec
         .collect()
 }
 
+/// The filter of a PASS record's ALT whose `AS_FilterStatus` does not give
+/// one status for it: not a failure, and not a pass either.
+pub const UNRESOLVED_FILTER: &str = "unresolved_allele_filter";
+
+/// One ALT's filter, read as og-summary's `mito::allele_filter` reads it: a
+/// failed site's FILTER stands; on a PASS (or `.`) site, Mutect2's raw
+/// pipe-delimited `AS_FilterStatus` decides each ALT, `SITE` and `PASS`
+/// passing; with no such field the site's PASS stands.
+fn allele_filter(site: &str, info: &str, alt: usize, n: usize) -> String {
+    if site != "PASS" && site != "." {
+        return site.to_owned();
+    }
+    let Some(raw) = info
+        .split(';')
+        .find_map(|v| v.strip_prefix("AS_FilterStatus="))
+    else {
+        return "PASS".to_owned();
+    };
+    let mut filters = raw.split('|');
+    if filters.clone().count() != n {
+        return UNRESOLVED_FILTER.to_owned();
+    }
+    match filters.nth(alt) {
+        Some("SITE" | "PASS") => "PASS".to_owned(),
+        Some(status) if !status.is_empty() && status != "." => status.to_owned(),
+        _ => UNRESOLVED_FILTER.to_owned(),
+    }
+}
+
 /// The chrM records, one per ALT, and the count of PASS chrM records.
 pub fn read_chrm(path: &str) -> Result<(Vec<Rec>, usize), Die> {
     let die = |what: String| Die(format!("cannot read {path} ({what})"));
@@ -262,13 +294,14 @@ pub fn read_chrm(path: &str) -> Result<(Vec<Rec>, usize), Die> {
         let ok = c[6] == "PASS" || c[6] == ".";
         n_pass += usize::from(ok);
         let alts: Vec<&str> = c[4].split(',').collect();
+        let n_alt = alts.len();
         let afs = allele_fractions(
             c[7],
             c.get(8).copied().unwrap_or(""),
             c.get(9).copied().unwrap_or(""),
-            alts.len(),
+            n_alt,
         );
-        for (alt, af) in alts.into_iter().zip(afs) {
+        for (i, (alt, af)) in alts.into_iter().zip(afs).enumerate() {
             if alt == "*" || alt == "." || alt.starts_with('<') {
                 continue;
             }
@@ -276,11 +309,7 @@ pub fn read_chrm(path: &str) -> Result<(Vec<Rec>, usize), Die> {
                 pos: py_int(c[1]).map_err(die)?,
                 ref_: c[3].to_owned(),
                 alt: alt.to_owned(),
-                filter: if ok {
-                    "PASS".to_owned()
-                } else {
-                    c[6].to_owned()
-                },
+                filter: allele_filter(c[6], c[7], i, n_alt),
                 af,
             });
         }
@@ -339,6 +368,12 @@ pub enum Held {
         shown: String,
         filter: String,
     },
+    /// A named allele whose own filter status is unknown: not called, and
+    /// not counted as a failure either.
+    Unresolved {
+        name: String,
+        shown: String,
+    },
     NoAf {
         name: String,
         shown: String,
@@ -371,6 +406,10 @@ impl fmt::Display for Held {
                 shown,
                 filter,
             } => write!(f, "{name} ({shown}) is filtered ({filter})"),
+            Held::Unresolved { name, shown } => write!(
+                f,
+                "{name} ({shown}) has an unresolved allele filter status (AS_FilterStatus gives no status for this ALT)"
+            ),
             Held::NoAf { name, shown } => write!(f, "{name} ({shown}) has no allele fraction"),
             Held::BelowFloor {
                 name,
@@ -429,6 +468,7 @@ pub fn decide(
     let named: BTreeSet<i128> = a.snv.keys().map(|k| k.0).collect();
     let mut calls: Vec<Called> = Vec::new();
     let mut held: Vec<Held> = Vec::new();
+    let mut conflicts = Vec::new();
     for r in recs {
         let shown = format!(
             "chrM:{} {}>{}{}",
@@ -443,42 +483,61 @@ pub fn decide(
         };
         if let (Some(rb), Some(ab)) = (one(&r.ref_), one(&r.alt)) {
             let Some((name, function)) = a.snv.get(&(r.pos, rb, ab)) else {
-                let at_named = named.contains(&r.pos) || a.other.contains(&r.pos);
-                if at_named
-                    && r.filter == "PASS"
-                    && r.af.is_none_or(|af| af.is_nan() || af >= min_af)
-                {
-                    held.push(Held::UnnamedChange { shown });
+                if !named.contains(&r.pos) && !a.other.contains(&r.pos) {
+                    continue;
                 }
+                let reason = match r.filter.as_str() {
+                    "PASS" | UNRESOLVED_FILTER
+                        if r.af.is_none_or(|af| af.is_nan() || af >= min_af) =>
+                    {
+                        Held::UnnamedChange { shown }
+                    }
+                    "PASS" | UNRESOLVED_FILTER => continue,
+                    _ => Held::Filtered {
+                        name: "unnamed MT-RNR1 change".to_owned(),
+                        shown,
+                        filter: r.filter.clone(),
+                    },
+                };
+                held.push(reason);
+                conflicts.push(r.pos..=r.pos);
                 continue;
             };
             let (name, shown) = (name.clone(), shown);
-            match r.af {
-                _ if r.filter != "PASS" => held.push(Held::Filtered {
+            let reason = match r.af {
+                _ if r.filter == UNRESOLVED_FILTER => Held::Unresolved { name, shown },
+                _ if r.filter != "PASS" => Held::Filtered {
                     name,
                     shown,
                     filter: r.filter.clone(),
-                }),
+                },
                 // A NaN AF says nothing about detection: no AF.
-                None => held.push(Held::NoAf { name, shown }),
-                Some(af) if af.is_nan() => held.push(Held::NoAf { name, shown }),
-                Some(af) if af < min_af => held.push(Held::BelowFloor {
+                None => Held::NoAf { name, shown },
+                Some(af) if af.is_nan() => Held::NoAf { name, shown },
+                Some(af) if af < min_af => Held::BelowFloor {
                     name,
                     shown,
                     min_af,
-                }),
-                Some(af) => calls.push(Called {
-                    rank: Rank::of(function),
-                    pos: r.pos,
-                    name,
-                    function: function.clone(),
-                    shown,
-                    af,
-                }),
+                },
+                Some(af) => {
+                    calls.push(Called {
+                        rank: Rank::of(function),
+                        pos: r.pos,
+                        name,
+                        function: function.clone(),
+                        shown,
+                        af,
+                    });
+                    continue;
+                }
+            };
+            if !matches!(reason, Held::BelowFloor { .. }) {
+                conflicts.push(r.pos..=r.pos);
             }
+            held.push(reason);
             continue;
         }
-        if r.filter != "PASS" {
+        if r.filter != "PASS" && r.filter != UNRESOLVED_FILTER {
             continue;
         }
         let ref_len = i128::try_from(crate::chars(&r.ref_)).unwrap_or(i128::MAX);
@@ -497,6 +556,7 @@ pub fn decide(
         if let Some(&pos) = near {
             let mnv = crate::chars(&r.ref_) == crate::chars(&r.alt);
             held.push(Held::Near { shown, pos, mnv });
+            conflicts.push(start..=end);
         }
     }
     let mut lines = Vec::new();
@@ -506,19 +566,22 @@ pub fn decide(
         ));
         return (None, lines);
     }
-    // A named allele below the floor holds `Reference` back, but not a
-    // named call at the floor: then it is only logged.
-    let only_below = held.iter().all(|h| matches!(h, Held::BelowFloor { .. }));
-    if !held.is_empty() && (calls.is_empty() || !only_below) {
+    // A passing increased-risk allele establishes risk despite uncertainty
+    // elsewhere. Incomplete evidence cannot establish normal risk.
+    calls.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+    let best = calls.iter().position(|c| {
+        held.is_empty()
+            || (c.rank == Rank::Increased && !conflicts.iter().any(|range| range.contains(&c.pos)))
+    });
+    if !held.is_empty() && best.is_none() {
         lines.extend(held.iter().map(|h| format!("held back: {h}")));
         lines.push(format!(
             "no {GENE} call passed to PharmCAT: it stays No Result; read the records above in the chrM call set"
         ));
         return (None, lines);
     }
-    if !calls.is_empty() {
-        calls.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-        let best = &calls[0];
+    if let Some(best) = best {
+        let best = calls.remove(best);
         let mut line = format!(
             "{GENE} {} passed to PharmCAT as an outside call ({}, {}; {})",
             best.name,
@@ -532,7 +595,7 @@ pub fn decide(
             );
         }
         lines.push(line);
-        for c in &calls[1..] {
+        for c in &calls {
             lines.push(format!(
                 "also {}, not passed (PharmCAT takes one {GENE} allele): {} ({}; {})",
                 c.plasmy(),
@@ -542,7 +605,7 @@ pub fn decide(
             ));
         }
         lines.extend(held.iter().map(|h| format!("not passed: {h}")));
-        return (Some(best.name.clone()), lines);
+        return (Some(best.name), lines);
     }
     if !a.has_reference {
         lines.push(format!(
@@ -786,6 +849,154 @@ mod tests {
             [Some(0.3), Some(0.7)]
         );
         assert_eq!(allele_fractions(".", "", "", 1), [None]);
+    }
+
+    /// A one-record chrM VCF, read as `read_chrm` reads it.
+    fn read_one(record: &str) -> Vec<Rec> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("og-mito-allele-filter-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chrM.vcf");
+        std::fs::write(
+            &path,
+            format!("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n{record}\n"),
+        )
+        .unwrap();
+        let (recs, _) = read_chrm(path.to_str().unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        recs
+    }
+
+    #[test]
+    fn each_alt_takes_its_own_filter_status() {
+        let filters = |info: &str| -> Vec<String> {
+            read_one(&format!(
+                "chrM\t1555\t.\tA\tC,G\t50\tPASS\t{info}\tGT:AF\t1/2:0.4,0.6"
+            ))
+            .into_iter()
+            .map(|r| r.filter)
+            .collect()
+        };
+        assert_eq!(
+            filters("AS_FilterStatus=SITE|base_qual"),
+            ["PASS", "base_qual"]
+        );
+        assert_eq!(filters("AS_FilterStatus=PASS|SITE"), ["PASS", "PASS"]);
+        assert_eq!(filters("."), ["PASS", "PASS"]);
+        // A count that does not match the ALTs, or an empty entry, is
+        // unknown: neither a pass nor a failure.
+        assert_eq!(
+            filters("AS_FilterStatus=SITE"),
+            [UNRESOLVED_FILTER, UNRESOLVED_FILTER]
+        );
+        assert_eq!(
+            filters("AS_FilterStatus=SITE|"),
+            ["PASS", UNRESOLVED_FILTER]
+        );
+        // A failed site's own FILTER stands for every ALT.
+        let failed = read_one(
+            "chrM\t1555\t.\tA\tG\t50\tweak_evidence\tAS_FilterStatus=SITE\tGT:AF\t0/1:0.6",
+        );
+        assert_eq!(failed[0].filter, "weak_evidence");
+    }
+
+    #[test]
+    fn a_failed_alt_at_a_passing_site_is_never_passed_to_pharmcat() {
+        let a = alleles();
+        let mut depth = HashMap::new();
+        for p in [827, 961, 1095, 1555] {
+            depth.insert(p, 500);
+        }
+        // m.1555A>G failed its own filter; the C beside it passed, below
+        // the floor, so nothing else holds m.1555 back.
+        let recs = read_one(
+            "chrM\t1555\t.\tA\tC,G\t50\tPASS\tAS_FilterStatus=SITE|base_qual\tGT:AF\t1/2:0.01,0.6",
+        );
+        let (call, lines) = decide(&recs, 1, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call, None, "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l
+                    == "held back: m.1555A>G (chrM:1555 A>G AF 0.600) is filtered (base_qual)"),
+            "{lines:?}"
+        );
+        // Another position held does not let the failed allele through.
+        let mut recs = recs;
+        recs.push(Rec {
+            filter: "weak_evidence".into(),
+            ..rec(1095, "T", "C", Some(0.9))
+        });
+        let (call, lines) = decide(&recs, 1, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call, None, "{lines:?}");
+        // The same record with both ALTs passing is the call.
+        let recs = read_one(
+            "chrM\t1555\t.\tA\tC,G\t50\tPASS\tAS_FilterStatus=SITE|SITE\tGT:AF\t1/2:0.01,0.6",
+        );
+        let (call, _) = decide(&recs, 1, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call.as_deref(), Some("m.1555A>G"));
+    }
+
+    #[test]
+    fn a_failed_unnamed_alt_blocks_reference_and_conflicting_calls() {
+        let a = alleles();
+        let depth = [827, 961, 1095, 1555]
+            .into_iter()
+            .map(|p| (p, 500))
+            .collect();
+        let mut recs =
+            read_one("chrM\t1555\t.\tA\tC\t50\tPASS\tAS_FilterStatus=base_qual\tGT:AF\t0/1:0.6");
+        let (call, lines) = decide(&recs, 1, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call, None, "{lines:?}");
+        assert!(lines.iter().any(|line| {
+            line == "held back: unnamed MT-RNR1 change (chrM:1555 A>C AF 0.600) is filtered (base_qual)"
+        }), "{lines:?}");
+
+        recs.push(rec(827, "A", "G", Some(0.9)));
+        let (call, lines) = decide(&recs, 2, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call, None, "{lines:?}");
+
+        recs.push(rec(1555, "A", "G", Some(0.4)));
+        let (call, lines) = decide(&recs, 2, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call, None, "{lines:?}");
+
+        recs.push(rec(1095, "T", "C", Some(0.9)));
+        let (call, lines) = decide(&recs, 3, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call.as_deref(), Some("m.1095T>C"), "{lines:?}");
+    }
+
+    #[test]
+    fn an_unresolved_alt_status_holds_back_without_reading_as_a_failure() {
+        let a = alleles();
+        let mut depth = HashMap::new();
+        for p in [827, 961, 1095, 1555] {
+            depth.insert(p, 500);
+        }
+        let recs =
+            read_one("chrM\t1555\t.\tA\tC,G\t50\tPASS\tAS_FilterStatus=SITE\tGT:AF\t1/2:0.01,0.6");
+        let (call, lines) = decide(&recs, 1, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call, None, "{lines:?}");
+        let named: Vec<&String> = lines.iter().filter(|l| l.contains("m.1555A>G")).collect();
+        assert_eq!(
+            named,
+            [
+                "held back: m.1555A>G (chrM:1555 A>G AF 0.600) has an unresolved allele filter status (AS_FilterStatus gives no status for this ALT)"
+            ],
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("is filtered")),
+            "{lines:?}"
+        );
+        // An unresolved unnamed change at a named position still stops
+        // Reference, as it did when the site PASS stood for it.
+        let recs =
+            read_one("chrM\t1555\t.\tA\tC\t50\tPASS\tAS_FilterStatus=SITE|SITE\tGT:AF\t0/1:0.6");
+        assert_eq!(recs[0].filter, UNRESOLVED_FILTER);
+        let (call, lines) = decide(&recs, 1, &a, MIN_AF, Some(&depth), MIN_DEPTH);
+        assert_eq!(call, None, "{lines:?}");
     }
 
     #[test]

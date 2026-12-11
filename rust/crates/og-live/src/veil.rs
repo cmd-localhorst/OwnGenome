@@ -79,7 +79,7 @@ fn loci(text: &str) -> Vec<Locus> {
 pub(crate) fn spans(found: &[Finding]) -> Vec<Closable> {
     found
         .iter()
-        .filter(|f| f.level == Level::Act)
+        .filter(|f| f.closes_with_act())
         .map(|f| Closable {
             id: f.id.clone(),
             gene: match &f.gene {
@@ -295,6 +295,10 @@ pub(crate) fn build(
         }
     }
     for f in found.iter().filter(|f| f.level != Level::Act) {
+        if f.closes_with_act() {
+            findings.insert(f.id.clone(), s(&f.id));
+            continue;
+        }
         let t = format!(
             "{} {} {} {}",
             str_val(&f.gene),

@@ -224,7 +224,7 @@ check_eq "PRS scores in the summary (one per author-terms score)" "$(awk 'NR > 1
 T=HG002T
 rm -rf "${G:?}/${T}" "${G}/prs_scores"
 mkdir -p "${G}/${T}/vcf" "${G}/prs_scores"
-for s in vcf.gz vcf.gz.tbi g.vcf.gz g.vcf.gz.tbi; do cp "${D}/vcf/${P}.${s}" "${G}/${T}/vcf/${T}.${s}"; done
+for s in vcf.gz vcf.gz.tbi g.vcf.gz g.vcf.gz.tbi g.vcf.gz.pair.tsv; do cp "${D}/vcf/${P}.${s}" "${G}/${T}/vcf/${T}.${s}"; done
 cp "${PGS}"/*.txt.gz "${G}/prs_scores/"
 PRS_ACADEMIC=true ANCESTRY_PANEL=none run_step 25-prs.sh "$T"
 check_step_exit 25-prs.sh

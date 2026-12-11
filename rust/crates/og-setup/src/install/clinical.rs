@@ -15,11 +15,12 @@
 //! helpers above as og runs them: step 13 installs its cache at run time
 //! through install_vep_cache, and a full setup's bash calls all three.
 
-use super::keep::{self, Check, exists, is_file};
+use super::keep::{self, exists, is_file};
 use super::{Missing, Ported, Run, Vars, shell_quote};
 use crate::disk;
 use crate::fetch::{self, Sources};
 use crate::lock;
+use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -38,6 +39,15 @@ pub fn run(key: &str, r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> Opti
         "clinical-data" => clinical_data(r, &mut Missing::default(), out, err),
         _ => return None,
     })
+}
+
+/// Installation failures take precedence over cleanup failures in the
+/// aggregate status. The cleanup operation still reports its own warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ClinicalStatus {
+    Ready,
+    CleanupPending,
+    InstallFailed,
 }
 
 fn is_dir(p: &str) -> bool {
@@ -182,26 +192,29 @@ fn untar(
     archive: &str,
     dir: &str,
     held: &lock::Lock,
+    archive_lock: Option<&File>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
     let _ = out.flush();
-    // Give tar the lock on fd 3 while keeping its stdin closed off. The
-    // lock survives SIGKILL of og until tar and its readers close this fd.
-    let status = held.duplicate().and_then(|file| {
-        crate::child::status_with_stdin(
-            Command::new("sh").args([
-                "-c",
-                "exec 3<&0; exec tar \"$@\" </dev/null",
-                "tar",
-                "xzf",
-                archive,
-                "-C",
-                dir,
-            ]),
-            Stdio::from(file),
-        )
-    });
+    let status = (|| {
+        let mut command = Command::new("sh");
+        // Give tar the setup lock on fd 3 and inherit the archive lock on
+        // its own fd. Both locks survive a killed installer until tar exits.
+        command.args([
+            "-c",
+            "exec 3<&0; exec tar \"$@\" </dev/null",
+            "tar",
+            "xzf",
+            archive,
+            "-C",
+            dir,
+        ]);
+        let child_lock = archive_lock
+            .map(|lock| rustix::io::fcntl_dupfd_cloexec(lock, 4))
+            .transpose()?;
+        crate::child::status_with_fd(&mut command, Stdio::from(held.duplicate()?), child_lock)
+    })();
     match status {
         Ok(s) => s.success(),
         Err(e) => {
@@ -219,21 +232,102 @@ pub fn install_vep_cache(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
+    install_vep_status(r, dir, rel, out, err) == ClinicalStatus::Ready
+}
+
+fn install_vep_status(
+    r: &Run,
+    dir: &str,
+    rel: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ClinicalStatus {
     let Some(row) = vep_cache_row(r, rel, err) else {
-        return false;
+        return ClinicalStatus::InstallFailed;
     };
     let (Some(url), Some(tarball), Some(sums)) = (
         source_field(r, row, "url", err),
         source_field(r, row, "path", err),
         source_field(r, row, "value", err),
     ) else {
-        return false;
+        return ClinicalStatus::InstallFailed;
     };
-    install_cache_from(r, dir, rel, &url, &tarball, &sums, out, err)
+    install_cache_status(r, dir, rel, &url, &tarball, &sums, out, err)
 }
 
 fn base(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
+}
+
+/// Take the archive lock before adoption or verification. Keep it until
+/// extraction and any cleanup by the installer that publishes the result.
+#[allow(clippy::too_many_arguments)]
+fn fetch_archive(
+    r: &Run,
+    dir: &str,
+    archive: &str,
+    url: &str,
+    kind: &str,
+    value: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Option<File>, ()> {
+    let path = Path::new(archive);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && !keep::mkdir_p(&parent.to_string_lossy(), err)
+    {
+        return Err(());
+    }
+    let held = fetch::lock(path, base(archive), err)?;
+    let legacy = format!("{dir}/{}", base(archive));
+    if held.is_some() && fetch::resolved(Path::new(&legacy)) != fetch::resolved(path) {
+        keep::adopt_with(
+            &legacy,
+            archive,
+            true,
+            true,
+            &|file| {
+                r.fetch_using(
+                    url,
+                    Path::new(file),
+                    kind,
+                    value,
+                    &mut std::io::sink(),
+                    fetch::fetch_under_lock,
+                )
+            },
+            out,
+            err,
+        );
+    }
+    r.fetch_using(url, path, kind, value, err, fetch::fetch_under_lock)
+        .then_some(held)
+        .ok_or(())
+}
+
+fn clean_archive(
+    r: &Run,
+    archive: &str,
+    held: Option<&File>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ClinicalStatus {
+    if r.vars.nonempty("SETUP_KEEP_DOWNLOADS") != Some("false") {
+        return ClinicalStatus::Ready;
+    }
+    let cleaned = if held.is_some() {
+        keep::done_with_under_lock(archive, out, err)
+    } else {
+        keep::download_is_absent(archive)
+    };
+    if !cleaned {
+        let _ = writeln!(
+            err,
+            "WARN: clinical data is installed, but cleanup of {archive} is pending. Once installs using this downloads folder finish, remove {archive} and its .part and .checksum files if present."
+        );
+        return ClinicalStatus::CleanupPending;
+    }
+    ClinicalStatus::Ready
 }
 
 /// install_vep_cache with its download given: URL to TARBALL, checked
@@ -250,10 +344,24 @@ pub fn install_cache_from(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
+    install_cache_status(r, dir, rel, url, tarball, sums, out, err) == ClinicalStatus::Ready
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_cache_status(
+    r: &Run,
+    dir: &str,
+    rel: &str,
+    url: &str,
+    tarball: &str,
+    sums: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ClinicalStatus {
     let fin = format!("{dir}/homo_sapiens/{rel}_GRCh38");
     if is_file(&format!("{fin}/info.txt")) {
         let _ = writeln!(out, "[OK] VEP {rel} cache already present.");
-        return true;
+        return ClinicalStatus::Ready;
     }
     if exists(&fin) {
         let _ = writeln!(
@@ -261,38 +369,20 @@ pub fn install_cache_from(
             "ERROR: {fin} exists but has no info.txt (an interrupted extraction?)."
         );
         let _ = writeln!(err, "  Remove it and run again.");
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
     let stage_parent = format!("{dir}/homo_sapiens");
     if !keep::mkdir_p(&stage_parent, err) {
-        return false;
-    }
-    let check = Check {
-        url,
-        sum: Some(("sum", sums)),
-    };
-    keep::adopt(
-        r,
-        &format!("{dir}/{}", base(tarball)),
-        tarball,
-        Some(&check),
-        out,
-        err,
-    );
-    // fetch uses a kept tarball that matches its CHECKSUMS line with no
-    // download (it reads that small list first), so an install stopped
-    // during extraction unpacks it again.
-    if !r.fetch(url, Path::new(tarball), "sum", sums, err) {
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
     // Serialize staging cleanup and atomic publication so a concurrent setup
     // or step 13 cannot delete a live stage or race on the final directory.
     let Some(held) = hold(&Path::new(dir).join(".setup.lock"), out, err) else {
-        return false;
+        return ClinicalStatus::InstallFailed;
     };
     if is_file(&format!("{fin}/info.txt")) {
         let _ = writeln!(out, "[OK] VEP {rel} cache already present.");
-        return true;
+        return ClinicalStatus::Ready;
     }
     if exists(&fin) {
         let _ = writeln!(
@@ -300,30 +390,36 @@ pub fn install_cache_from(
             "ERROR: {fin} exists but has no info.txt (an interrupted extraction?)."
         );
         let _ = writeln!(err, "  Remove it and run again.");
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
+    // Verify a kept tarball against its CHECKSUMS line without
+    // downloading it again after a stopped extraction.
+    let Ok(archive_lock) = fetch_archive(r, dir, tarball, url, "sum", sums, out, err) else {
+        return ClinicalStatus::InstallFailed;
+    };
     let _ = writeln!(out, "  Extracting {}...", base(tarball));
     clear_staging(dir, err);
     clear_staging(&stage_parent, err);
     let Some(tmp) = staging(&stage_parent, err) else {
-        return false;
+        return ClinicalStatus::InstallFailed;
     };
     let unpacked = format!("{tmp}/homo_sapiens/{rel}_GRCh38");
-    if !untar(tarball, &tmp, &held, out, err) || !is_file(&format!("{unpacked}/info.txt")) {
+    if !untar(tarball, &tmp, &held, archive_lock.as_ref(), out, err)
+        || !is_file(&format!("{unpacked}/info.txt"))
+    {
         keep::rm_rf(&[&tmp], err);
         let _ = writeln!(
             err,
             "ERROR: could not unpack {tarball} into a {rel}_GRCh38 cache."
         );
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
     if !keep::rename_atomic(&unpacked, &fin, err) {
         keep::rm_rf(&[&tmp], err);
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
     keep::rm_rf(&[&tmp], err);
-    drop(held);
-    keep::done_with(r, &[tarball], out, err)
+    clean_archive(r, tarball, archive_lock.as_ref(), out, err)
 }
 
 /// install_pcgr_bundle DIR: the PCGR/CPSR bundle PCGR_DATA_BUNDLE, checked
@@ -331,18 +427,27 @@ pub fn install_cache_from(
 /// becomes DIR/BUNDLE (upstream ships data/ at the root; CPSR reads
 /// BUNDLE/data/).
 pub fn install_pcgr_bundle(r: &Run, dir: &str, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+    install_pcgr_status(r, dir, out, err) == ClinicalStatus::Ready
+}
+
+fn install_pcgr_status(
+    r: &Run,
+    dir: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ClinicalStatus {
     let bundle = r.version("PCGR_DATA_BUNDLE");
     let dest = format!("{dir}/{bundle}");
     if pcgr_bundle_ready(&dest) {
         let _ = writeln!(out, "[OK] PCGR/CPSR {bundle} bundle already present.");
-        return true;
+        return ClinicalStatus::Ready;
     }
     if exists(&dest) {
         let _ = writeln!(
             err,
             "ERROR: {dest} exists without data/grch38; remove it and retry."
         );
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
     let _ = writeln!(
         out,
@@ -360,9 +465,9 @@ pub fn install_pcgr_bundle(r: &Run, dir: &str, out: &mut dyn Write, err: &mut dy
         source_field(r, "pcgr_bundle", "url", err),
         source_field(r, "pcgr_bundle", "path", err),
     ) else {
-        return false;
+        return ClinicalStatus::InstallFailed;
     };
-    install_bundle_from(r, dir, &bundle, &url, &tarball, &pcgr_sha256(r), out, err)
+    install_bundle_status(r, dir, &bundle, &url, &tarball, &pcgr_sha256(r), out, err)
 }
 
 /// install_pcgr_bundle with its download given (URL to TARBALL, SHA256).
@@ -377,70 +482,70 @@ pub fn install_bundle_from(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
+    install_bundle_status(r, dir, bundle, url, tarball, sha256, out, err) == ClinicalStatus::Ready
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_bundle_status(
+    r: &Run,
+    dir: &str,
+    bundle: &str,
+    url: &str,
+    tarball: &str,
+    sha256: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ClinicalStatus {
     let dest = format!("{dir}/{bundle}");
     if pcgr_bundle_ready(&dest) {
         let _ = writeln!(out, "[OK] PCGR/CPSR {bundle} bundle already present.");
-        return true;
+        return ClinicalStatus::Ready;
     }
     if exists(&dest) {
         let _ = writeln!(
             err,
             "ERROR: {dest} exists without data/grch38; remove it and retry."
         );
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
     if !keep::mkdir_p(dir, err) {
-        return false;
-    }
-    let check = Check {
-        url,
-        sum: Some(("sha256", sha256)),
-    };
-    keep::adopt(
-        r,
-        &format!("{dir}/{}", base(tarball)),
-        tarball,
-        Some(&check),
-        out,
-        err,
-    );
-    if !r.fetch(url, Path::new(tarball), "sha256", sha256, err) {
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
     let Some(held) = hold(&Path::new(dir).join(".setup.lock"), out, err) else {
-        return false;
+        return ClinicalStatus::InstallFailed;
     };
     if pcgr_bundle_ready(&dest) {
         let _ = writeln!(out, "[OK] PCGR/CPSR {bundle} bundle already present.");
-        return true;
+        return ClinicalStatus::Ready;
     }
     if exists(&dest) {
         let _ = writeln!(
             err,
             "ERROR: {dest} exists without data/grch38; remove it and retry."
         );
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
+    let Ok(archive_lock) = fetch_archive(r, dir, tarball, url, "sha256", sha256, out, err) else {
+        return ClinicalStatus::InstallFailed;
+    };
     clear_staging(dir, err);
     let Some(tmp) = staging(dir, err) else {
-        return false;
+        return ClinicalStatus::InstallFailed;
     };
-    if !untar(tarball, &tmp, &held, out, err) || !pcgr_bundle_ready(&tmp) {
+    if !untar(tarball, &tmp, &held, archive_lock.as_ref(), out, err) || !pcgr_bundle_ready(&tmp) {
         keep::rm_rf(&[&tmp], err);
         let _ = writeln!(
             err,
             "ERROR: could not unpack {tarball} into PCGR data/grch38."
         );
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
     if !keep::rename_atomic(&tmp, &dest, err) {
         keep::rm_rf(&[&tmp], err);
-        return false;
+        return ClinicalStatus::InstallFailed;
     }
-    drop(held);
-    keep::done_with(r, &[tarball], out, err);
     let _ = writeln!(out, "[OK] PCGR/CPSR {bundle} bundle installed.");
-    true
+    clean_archive(r, tarball, archive_lock.as_ref(), out, err)
 }
 
 /// install_vep_cache_opt_in: `setup.sh --vep-cache`, the cache of
@@ -462,33 +567,44 @@ pub fn vep_cache_opt_in(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> u8
         "Installing the VEP {rel} cache: ~26 GB download, ~30 GB unpacked, both on disk until it ends."
     );
     if !install_vep_cache(r, &dir, &rel, out, err) {
-        let _ = writeln!(
-            out,
-            "[WARN] Could not install the VEP {rel} cache. Run this command again: the download resumes."
-        );
+        if !is_file(&format!("{fin}/info.txt")) {
+            let _ = writeln!(
+                out,
+                "[WARN] Could not install the VEP {rel} cache. Run this command again: the download resumes."
+            );
+        }
         return 1;
     }
     let _ = writeln!(out, "[OK] VEP {rel} cache: {fin}");
     0
 }
 
-/// install_clinical_data: `setup.sh --clinical-data`, and the clinical part
-/// of a full setup. Each item gets its own disk check; a skipped or failed
-/// one does not stop the others, makes the status 1 and is noted in MISSING
-/// with the command that retries it.
+/// `setup.sh --clinical-data` exits 1 for an installation or cleanup failure.
 pub fn clinical_data(
     r: &Run,
     missing: &mut Missing,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    u8::from(clinical_status(r, missing, out, err) != ClinicalStatus::Ready)
+}
+
+/// Install each clinical item independently and record absent data with
+/// its retry command. Keep the result of preflight, installation and cleanup
+/// even if another process publishes the missing item during this run.
+pub(super) fn clinical_status(
+    r: &Run,
+    missing: &mut Missing,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ClinicalStatus {
     let g = &r.genome;
     let dir = format!("{g}/vep_cache");
     let vep = r.version("VEP_CACHE_RELEASE");
     let pcgr_vep = r.version("PCGR_VEP_CACHE_RELEASE");
     let bundle = r.version("PCGR_DATA_BUNDLE");
     let setup_cmd = shell_quote(&r.script);
-    let mut rc = 0;
+    let mut status = ClinicalStatus::Ready;
     let _ = writeln!(
         out,
         "Clinical data: about 57 GB to download, 65 GB unpacked; allow 1 to 3 hours."
@@ -505,17 +621,21 @@ pub fn clinical_data(
             }
             let archive = source_field(r, "pcgr_bundle", "path", err).unwrap_or_default();
             let pdir = format!("{g}/pcgr_data");
-            if disk_ok(r, &pdir, 15, "PCGR/CPSR bundle", &archive, out) {
-                if !install_pcgr_bundle(r, &pdir, out, err) {
-                    rc = 1;
+            let result = if exists(&dest)
+                || disk_ok(r, &pdir, 15, "PCGR/CPSR bundle", &archive, out)
+            {
+                let result = install_pcgr_status(r, &pdir, out, err);
+                if result == ClinicalStatus::InstallFailed && !pcgr_bundle_ready(&dest) {
                     let _ = writeln!(
                         out,
                         "[WARN] Could not install PCGR/CPSR. Step 17 needs it; run: ./scripts/setup.sh --clinical-data \"{g}\""
                     );
                 }
+                result
             } else {
-                rc = 1;
-            }
+                ClinicalStatus::InstallFailed
+            };
+            status = status.max(result);
             if !pcgr_bundle_ready(&dest) {
                 missing.note(
                     &format!("PCGR/CPSR bundle {bundle} (step 17)"),
@@ -532,9 +652,9 @@ pub fn clinical_data(
         let peak = if rel == pcgr_vep { 52 } else { 56 };
         let row = vep_cache_row(r, rel, err).unwrap_or("");
         let archive = source_field(r, row, "path", err).unwrap_or_default();
-        if disk_ok(r, &dir, peak, &format!("VEP {rel} cache"), &archive, out) {
-            if !install_vep_cache(r, &dir, rel, out, err) {
-                rc = 1;
+        let result = if disk_ok(r, &dir, peak, &format!("VEP {rel} cache"), &archive, out) {
+            let result = install_vep_status(r, &dir, rel, out, err);
+            if result == ClinicalStatus::InstallFailed && !is_file(&info) {
                 let _ = writeln!(
                     out,
                     "[WARN] Could not install VEP {rel}. Run: ./scripts/setup.sh --clinical-data \"{g}\" (interrupted downloads resume)."
@@ -546,9 +666,11 @@ pub fn clinical_data(
                     );
                 }
             }
+            result
         } else {
-            rc = 1;
-        }
+            ClinicalStatus::InstallFailed
+        };
+        status = status.max(result);
         if !is_file(&info) {
             if rel == vep {
                 missing.note(
@@ -563,7 +685,7 @@ pub fn clinical_data(
             }
         }
     }
-    rc
+    status
 }
 
 const PART_USAGE: &str = "usage: og setup install --part vep-cache DIR RELEASE

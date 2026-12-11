@@ -54,9 +54,15 @@ fn hit(
     ref_: Option<&str>,
 ) -> String {
     let (r, a) = snv(pos);
+    let condition = match gene {
+        "CFTR" | "NBR2,CFTR" => "Cystic fibrosis",
+        "RBM8A" => "Thrombocytopenia-absent radius syndrome",
+        "MYH7" => "Autosomal recessive myosin storage myopathy",
+        _ => "",
+    };
     format!(
         r#"{{"stars":{stars},"chrom":"{chrom}","pos":{pos},"ref":"{}","alt":"{a}","genotype":"{zyg}","gene":"{gene}",
-        "significance":"{sig}","dp":35,"gq":60,"low_confidence":false,"rsids":["rs999{pos}"]}}"#,
+        "significance":"{sig}","dp":35,"gq":60,"low_confidence":false,"rsids":["rs999{pos}"],"clinvar_condition":"{condition}"}}"#,
         ref_.unwrap_or(&r)
     )
 }
@@ -118,6 +124,10 @@ fn full_sections() -> String {
         r#"
         "read_count":{{"state":"ok","data":{{}}}},
         "coverage":{{"state":"ok","data":{{"mean_depth":31.5}}}},
+        "pypgx":{{"state":"ok","data":{{
+            "cyp2d6_evidence":{{"defining_filter":"PASS","quality":"ok (defining ALT genotypes verified)"}},
+            "depth_check":{{"status":"ok"}}
+        }}}},
         "clinvar":{{"state":"ok","source":"clinvar/{SAMPLE}_clinvar_hits.vcf","data":{{"call_floor":{{"GQ":30,"DP":10}},"hits":[
             {},{},{},{},{},{},{}]}}}},
         "clinical":{{"state":"ok","data":{{"acmg_sf":{{"clinvar_hits":[{{"gene":"BRCA2","variant":"chr13:32320000 {}>{}"}}]}}}}}},
@@ -341,6 +351,35 @@ fn clinvar_hits_are_carrier_acmg_sf_or_monogenic() {
             .iter()
             .any(|w| w.contains("117300008") && w.contains("no VRS identifier"))
     );
+}
+
+#[test]
+fn clinvar_condition_mismatches_are_held_with_a_review_reason() {
+    let het = hit("chr7", 117_300_000, "CFTR", "het", "Pathogenic", 3, None);
+    let raw = full_sections().replacen(
+        &het,
+        &format!("{{\"condition_not_acmg\":true,{}", &het[1..]),
+        1,
+    );
+    let (r, a) = snv(117_300_004);
+    let apart = format!(
+        r#""acmg_sf":{{"not_reported":[{{"gene":"CFTR","variant":"chr7:117300004 {r}>{a}","condition_not_acmg":true}}],"clinvar_hits":["#,
+    );
+    let sections = raw.replacen(r#""acmg_sf":{"clinvar_hits":["#, &apart, 1);
+    let (b, _) = run("clinvar-condition-review", &sections);
+    assert!(fact(&b, "carrier", "CFTR").is_empty());
+    assert!(fact(&b, "monogenic_pathogenic", "CFTR").is_empty());
+    for pos in ["117300000", "117300004"] {
+        assert!(
+            b.warnings.iter().any(|w| {
+                w.contains(pos) && w.contains("review") && w.contains("ClinVar condition")
+            }),
+            "{pos}: {:?}",
+            b.warnings
+        );
+    }
+    assert_eq!(st(coverage(&b, "CFTR")[0], &["state"]), "partial");
+    assert_eq!(fact(&b, "acmg_sf", "BRCA2").len(), 1);
 }
 
 #[test]
@@ -838,6 +877,17 @@ fn lpa_states_only_what_was_read() {
         (st(row, &["state"]), st(row, &["reason"])),
         ("not_assessed", "other")
     );
+    // A saved summary may still count the C allele. Read the observed genotype.
+    let c_only = swap(
+        "lpa",
+        r#""lpa":{"state":"ok","source":"lpa/x.tsv","data":{"status":"not assessed","risk_alleles":2,"variants":[{"rsid":"rs3798220","genotype":"C/C","status":"called"}]}}"#,
+    );
+    let (b, _) = run("lpa-c-only", &c_only);
+    let lpa = fact(&b, "risk_marker", "LPA")[0];
+    assert!(get(lpa, &["value", "risk_alleles"]).is_none(), "{lpa:?}");
+    assert!(st(lpa, &["summary"]).contains("rs3798220 genotype observed"));
+    assert!(!st(lpa, &["summary"]).contains("risk allele"));
+
     // The KIV-2 count without the traits table: no sites, no risk allele count.
     let kiv2 = swap(
         "lpa",
@@ -931,6 +981,88 @@ fn cyp2d6_is_high_only_when_two_callers_agree() {
 }
 
 #[test]
+fn probable_cyp2d6_requires_verified_saved_evidence() {
+    let ok = "ok (defining ALT genotypes verified)";
+    for (name, evidence, depth, expected) in [
+        ("legacy-missing-depth", "ok", "", false),
+        ("verified-missing-depth", ok, "", false),
+        (
+            "legacy-quality",
+            "ok",
+            r#","depth_check":{"status":"ok"}"#,
+            false,
+        ),
+        (
+            "failed-depth",
+            ok,
+            r#","depth_check":{"status":"unreliable"}"#,
+            false,
+        ),
+        (
+            "verified-depth",
+            ok,
+            r#","depth_check":{"status":"ok"}"#,
+            true,
+        ),
+    ] {
+        let sections = format!(
+            r#""cpic":{{"state":"ok","data":{{"genes":[
+                {{"gene":"CYP2D6","diplotype":"Unknown/Unknown","phenotype":"No Result","status":"not called"}}
+            ]}}}},
+            "pypgx":{{"state":"ok","data":{{
+                "cyp2d6_evidence":{{"defining_filter":"PASS","quality":"{evidence}"}}{depth}
+            }}}}"#
+        );
+        let (b, _) = run(name, &sections);
+        let calls = fact(&b, "pgx", "CYP2D6");
+        assert_eq!(!calls.is_empty(), expected, "{name}: {calls:?}");
+        if expected {
+            assert_eq!(st(calls[0], &["value", "diplotype"]), "*4/*5");
+        }
+    }
+}
+
+#[test]
+fn absent_saved_pypgx_evidence_only_needs_a_summary_refresh_when_the_source_is_current() {
+    let sections = r#""cpic":{"state":"ok","data":{"genes":[
+        {"gene":"CYP2D6","diplotype":"Unknown/Unknown","phenotype":"No Result","status":"not called"}
+    ]}}"#;
+    for (name, quality, needs_rerun) in [
+        ("legacy-source", "ok", true),
+        (
+            "current-source",
+            "ok (defining ALT genotypes verified)",
+            false,
+        ),
+    ] {
+        let dir = folder(name, sections);
+        std::fs::create_dir(dir.join("pypgx")).unwrap();
+        std::fs::write(
+            dir.join(format!("pypgx/{SAMPLE}_pypgx_summary.tsv")),
+            format!("Gene\tDiplotype\tPhenotype\tDefining_filter\tQuality\nCYP2D6\t*4/*5\tPoor Metabolizer\tPASS\t{quality}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("pypgx/{SAMPLE}_cyp2d6_depth_check.tsv")),
+            "status\tok\n",
+        )
+        .unwrap();
+        let b = build(SAMPLE, &dir, &panels(), &mut genome()).unwrap();
+        assert!(fact(&b, "pgx", "CYP2D6").is_empty());
+        let recovery = b
+            .warnings
+            .iter()
+            .find(|w| w.to_lowercase().contains("regenerate the summary"));
+        assert!(recovery.is_some(), "{name}: {:?}", b.warnings);
+        assert_eq!(
+            recovery.unwrap().contains("Rerun step 32"),
+            needs_rerun,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_reference_without_grch38_names_is_refused() {
     let dir = std::env::temp_dir().join(format!("og-facts-{}-b37", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1012,6 +1144,45 @@ fn a_hit_naming_several_genes_is_filed_under_the_one_on_the_carrier_list() {
 }
 
 #[test]
+fn array_and_untyped_clinvar_matches_do_not_become_health_facts() {
+    let source = hit("chr17", 43_000_101, "BRCA1", "hom", "Pathogenic", 3, None);
+    let array = source.replace(
+        "\"low_confidence\":false",
+        "\"low_confidence\":true,\"call_evidence\":\"Genotyping array call. Confirm with clinical testing\"",
+    );
+    let missing = hit("chr17", 43_000_102, "BRCA1", "hom", "Pathogenic", 3, None)
+        .replace("\"dp\":35,\"gq\":60,", "");
+    let sections = |hits: &str| {
+        format!(
+            r#""coverage":{{"state":"ok","data":{{"mean_depth":31.5}}}},
+            "callability":{{"state":"ok","data":{{"not_read":[]}}}},
+            "clinvar":{{"state":"ok","data":{{"hits":[{hits}]}}}}"#
+        )
+    };
+    let (control, _) = run("unverified-clinvar-control", &sections(""));
+    assert_eq!(st(coverage(&control, "BRCA1")[0], &["state"]), "assessed");
+
+    let (bundle, _) = run(
+        "unverified-clinvar",
+        &sections(&format!("{array},{missing}")),
+    );
+    let row = coverage(&bundle, "BRCA1")[0];
+    assert_eq!(st(row, &["state"]), "partial", "{row:?}");
+    for reason in ["Genotyping array call", "No genotype quality or read depth"] {
+        assert!(st(row, &["note"]).contains(reason), "{row:?}");
+    }
+
+    for position in [43_000_101, 43_000_102] {
+        let rsid = format!("rs999{position}");
+        assert!(
+            facts(&bundle)
+                .iter()
+                .all(|f| !format!("{f:?}").contains(&rsid))
+        );
+    }
+}
+
+#[test]
 fn a_hypomorph_on_the_carrier_list_is_never_a_carrier_finding_on_its_own() {
     // carrier_genes.tsv: RBM8A chr1:145927447:C:T is a hypomorph (TAR syndrome).
     let hypomorph = r#"{"stars":2,"chrom":"chr1","pos":145927447,"ref":"C","alt":"T","genotype":"het","gene":"RBM8A",
@@ -1041,6 +1212,646 @@ fn a_hypomorph_on_the_carrier_list_is_never_a_carrier_finding_on_its_own() {
     let row = coverage(&b, "RBM8A")[0];
     assert_eq!(st(row, &["state"]), "partial", "{row:?}");
     assert!(st(row, &["note"]).contains("hypomorph"), "{row:?}");
+}
+
+#[test]
+fn gjb2_r75w_review_does_not_inherit_the_recessive_panel_condition() {
+    // ClinVar VCV000017011, GJB2 c.223C>T (p.Arg75Trp), with a synthetic genotype.
+    let dominant = r#"{"stars":2,"chrom":"chr13","pos":20189359,"ref":"C","alt":"T",
+        "genotype":"het","gene":"GJB2","significance":"Pathogenic","dp":35,"gq":60,
+        "clinvar_condition":"Autosomal dominant GJB2-related disorders / Palmoplantar keratoderma-deafness syndrome"}"#;
+    let recessive = hit("chr13", 20_189_400, "GJB2", "het", "Pathogenic", 2, None).replace(
+        r#""clinvar_condition":"""#,
+        r#""clinvar_condition":"Deafness, autosomal recessive 1A""#,
+    );
+    let mixed = dominant.replace(
+        "Autosomal dominant GJB2-related disorders",
+        "Deafness, autosomal recessive 1A / Autosomal dominant GJB2-related disorders",
+    );
+    let cases = [
+        ("dom-gjb2", dominant, false),
+        ("mixed-dom-gjb2", mixed.as_str(), false),
+        ("ar-gjb2", recessive.as_str(), true),
+    ];
+    for (case, record, expected_carrier) in cases {
+        let dir = folder(
+            case,
+            &format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{record}]}}}}"#),
+        );
+        let mut g = genome();
+        g.0.insert(("chr13".to_owned(), 20_189_358), b'C');
+        let b = build(SAMPLE, &dir, &panels(), &mut g).unwrap();
+        let carriers = fact(&b, "carrier", "GJB2");
+        let reviews = fact(&b, "monogenic_pathogenic", "GJB2");
+        if expected_carrier {
+            assert_eq!(carriers.len(), 1, "{:?}", facts(&b));
+            assert_eq!(st(carriers[0], &["condition", "inheritance"]), "AR");
+        } else {
+            assert!(carriers.is_empty(), "{:?}", facts(&b));
+            assert_eq!(reviews.len(), 1, "{:?}", facts(&b));
+            assert!(st(reviews[0], &["condition", "name"]).contains("keratoderma"));
+            assert!(get(reviews[0], &["condition", "inheritance"]).is_none());
+        }
+    }
+}
+
+#[test]
+fn cftr_and_hbb_known_recessive_conditions_match_beside_other_labels() {
+    // Public CFTR F508del (VCV7105) and HBB HbS (VCV15333), with synthetic
+    // heterozygous calls and representative ClinVar condition labels.
+    let cftr = r#"{"stars":3,"chrom":"chr7","pos":117559590,"ref":"ATCT","alt":"A",
+        "genotype":"het","gene":"CFTR","significance":"Pathogenic","dp":35,"gq":60,
+        "clinvar_condition":"Congenital bilateral absence of vas deferens / Cystic fibrosis / CFTR-related disorder"}"#;
+    let hbb = r#"{"stars":3,"chrom":"chr11","pos":5227002,"ref":"T","alt":"A",
+        "genotype":"het","gene":"HBB","significance":"Pathogenic","dp":35,"gq":60,
+        "clinvar_condition":"Hemoglobinopathy / HBB-related disorder / Hb SS disease"}"#;
+    let records = format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{cftr},{hbb}]}}}}"#);
+    let dir = folder("mixed-recessive-labels", &records);
+    let mut g = genome();
+    for (i, base) in b"ATCT".iter().enumerate() {
+        g.0.insert(("chr7".into(), 117_559_589 + i as u64), *base);
+    }
+    g.0.insert(("chr11".into(), 5_227_001), b'T');
+    let b = build(SAMPLE, &dir, &panels(), &mut g).unwrap();
+    for (gene, name) in [("CFTR", "Cystic fibrosis"), ("HBB", "Hb SS disease")] {
+        let carriers = fact(&b, "carrier", gene);
+        assert_eq!(carriers.len(), 1, "{gene}: {:?}", facts(&b));
+        assert!(fact(&b, "monogenic_pathogenic", gene).is_empty());
+        assert_eq!(st(carriers[0], &["condition", "inheritance"]), "AR");
+        assert_eq!(st(carriers[0], &["condition", "name"]), name);
+    }
+}
+
+#[test]
+fn each_explicit_carrier_panel_condition_can_match() {
+    for (label, expected) in [
+        ("Pendred syndrome", true),
+        ("Hearing loss, recessive 4", true),
+        ("A different hearing phenotype", false),
+    ] {
+        let record = hit("chr7", 107_680_004, "SLC26A4", "het", "Pathogenic", 2, None).replace(
+            r#""clinvar_condition":"""#,
+            &format!(r#""clinvar_condition":"{label}""#),
+        );
+        let (b, _) = run(
+            label,
+            &format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{record}]}}}}"#),
+        );
+        let carriers = fact(&b, "carrier", "SLC26A4");
+        assert_eq!(!carriers.is_empty(), expected, "{label}: {:?}", facts(&b));
+        if expected {
+            assert_eq!(st(carriers[0], &["condition", "name"]), label);
+            assert!(fact(&b, "monogenic_pathogenic", "SLC26A4").is_empty());
+        }
+    }
+}
+
+#[test]
+fn saved_carrier_mismatch_remains_for_review_for_a_supported_alias() {
+    let pos = 20_189_400;
+    let (reference, alternate) = snv(pos);
+    let record = hit("chr13", pos, "GJB2", "het", "Pathogenic", 2, None).replace(
+        r#""clinvar_condition":"""#,
+        r#""clinvar_condition":"Deafness, autosomal recessive 1A""#,
+    );
+    let sections = format!(
+        r#""clinvar":{{"state":"ok","data":{{"hits":[{record}]}}}},
+        "carrier":{{"state":"ok","data":{{"uncertain":[
+            {{"gene":"GJB2","variant":"chr13:{pos} {reference}>{alternate}","genotype":"het",
+              "inheritance":"AR","carrier_condition_mismatch":true}}
+        ]}}}}"#
+    );
+    let (b, _) = run("saved-carrier-mismatch", &sections);
+    assert!(fact(&b, "carrier", "GJB2").is_empty(), "{:?}", facts(&b));
+    let reviews = fact(&b, "monogenic_pathogenic", "GJB2");
+    assert_eq!(reviews.len(), 1);
+    assert!(st(reviews[0], &["summary"]).contains("condition"));
+    assert!(get(reviews[0], &["condition", "inheritance"]).is_none());
+}
+
+#[test]
+fn unresolved_carrier_genotype_does_not_export_a_resolved_site_call() {
+    let pos = 117_300_004;
+    let (reference, alternate) = snv(pos);
+    let record = hit("chr7", pos, "CFTR", "het", "Pathogenic", 2, None);
+    let (built, _) = run(
+        "carrier-call-conflict",
+        &format!(
+            r#""clinvar":{{"state":"ok","data":{{"hits":[{record}]}}}},
+        "carrier":{{"state":"ok","data":{{"uncertain":[
+          {{"gene":"CFTR","variant":"chr7:{pos} {reference}>{alternate}","genotype":"unknown",
+           "clinical_assessment":{{"version":4,"outcome":"unclear","witness":[]}}}}
+        ]}}}}"#,
+        ),
+    );
+    let rows = fact(&built, "monogenic_pathogenic", "CFTR");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let variant = &arr(rows[0], "variants")[0];
+    assert_eq!(st(variant, &["genotype", "zygosity"]), "unknown");
+    assert!(get(variant, &["genotype", "gt"]).is_none());
+    assert_eq!(st(rows[0], &["confidence", "level"]), "medium");
+    assert!(st(rows[0], &["confidence", "basis"]).contains("observed site call was het"));
+    assert!(st(rows[0], &["summary"]).contains("could not resolve the genotype"));
+}
+
+#[test]
+fn an_x_linked_secondary_finding_keeps_the_health_guidance() {
+    let pos = 38_340_000;
+    let (reference, alternate) = snv(pos);
+    let record = hit("chrX", pos, "OTC", "het", "Pathogenic", 2, None).replace(
+        r#""clinvar_condition":"""#,
+        r#""clinvar_condition":"Ornithine transcarbamylase deficiency""#,
+    );
+    let sections = format!(
+        r#""clinvar":{{"state":"ok","data":{{"hits":[{record}]}}}},
+        "clinical":{{"state":"ok","data":{{"acmg_sf":{{"clinvar_hits":[
+          {{"gene":"OTC","variant":"chrX:{pos} {reference}>{alternate}"}}
+        ]}}}}}}"#,
+    );
+    let (built, _) = run("xl-acmg", &sections);
+    let rows = fact(&built, "acmg_sf", "OTC");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let summary = st(rows[0], &["summary"]);
+    assert!(
+        summary.contains("can have signs") && summary.contains("passed on"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_named_hit_outside_the_panel_does_not_inherit_the_panel_mode() {
+    let record = hit("chr13", 20_200_000, "GJB2", "het", "Pathogenic", 2, None).replace(
+        r#""clinvar_condition":"""#,
+        r#""clinvar_condition":"Deafness, autosomal recessive 1A""#,
+    );
+    let (built, _) = run(
+        "outside-carrier-span",
+        &format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{record}]}}}}"#),
+    );
+    let rows = fact(&built, "monogenic_pathogenic", "GJB2");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        st(rows[0], &["condition", "name"]),
+        "Deafness, autosomal recessive 1A"
+    );
+    assert!(get(rows[0], &["condition", "inheritance"]).is_none());
+}
+
+#[test]
+fn legacy_no_condition_keeps_a_possible_carrier_fact_without_a_disease_label() {
+    let cftr = hit("chr7", 117_300_000, "CFTR", "het", "Pathogenic", 3, None)
+        .replace(r#","clinvar_condition":"Cystic fibrosis""#, "");
+    let (b, _) = run(
+        "legacy-carrier",
+        &format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{cftr}]}}}}"#,),
+    );
+    let carriers = fact(&b, "carrier", "CFTR");
+    assert_eq!(carriers.len(), 1, "{:?}", facts(&b));
+    assert!(get(carriers[0], &["condition"]).is_none());
+    assert!(st(carriers[0], &["summary"]).contains("possible carrier"));
+    assert!(fact(&b, "monogenic_pathogenic", "CFTR").is_empty());
+}
+
+#[test]
+fn a_generic_clinvar_label_keeps_the_condition_unspecified() {
+    let record = hit("chr7", 117_300_000, "CFTR", "het", "Pathogenic", 2, None).replace(
+        r#""clinvar_condition":"Cystic fibrosis""#,
+        r#""clinvar_condition":"See cases""#,
+    );
+    let (built, _) = run(
+        "generic-carrier-label",
+        &format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{record}]}}}}"#),
+    );
+    let carriers = fact(&built, "carrier", "CFTR");
+    assert_eq!(carriers.len(), 1, "{:?}", facts(&built));
+    assert!(get(carriers[0], &["condition"]).is_none());
+    assert!(st(carriers[0], &["summary"]).contains("condition is unspecified"));
+    assert!(fact(&built, "monogenic_pathogenic", "CFTR").is_empty());
+}
+
+#[test]
+fn an_exact_dominant_x_linked_condition_keeps_its_inheritance() {
+    let record = hit("chrX", 48_801_373, "HDAC6", "het", "Pathogenic", 2, None).replace(
+        r#""clinvar_condition":"""#,
+        r#""clinvar_condition":"X-linked dominant chondrodysplasia, Chassaing-Lacombe type""#,
+    );
+    let (built, _) = run(
+        "xld-hdac6",
+        &format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{record}]}}}}"#),
+    );
+    let personal = fact(&built, "monogenic_pathogenic", "HDAC6");
+    assert_eq!(personal.len(), 1, "{:?}", facts(&built));
+    assert_eq!(st(personal[0], &["condition", "inheritance"]), "XL");
+    assert!(fact(&built, "carrier", "HDAC6").is_empty());
+}
+
+#[test]
+fn x_linked_dmd_heterozygote_has_a_personal_health_fact() {
+    let dmd = hit("chrX", 32_000_001, "DMD", "het", "Pathogenic", 2, None).replace(
+        r#""clinvar_condition":"""#,
+        r#""clinvar_condition":"Duchenne muscular dystrophy""#,
+    );
+    let (b, _) = run(
+        "xl-dmd",
+        &format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{dmd}]}}}}"#),
+    );
+    assert!(fact(&b, "carrier", "DMD").is_empty(), "{:?}", facts(&b));
+    let reviews = fact(&b, "monogenic_pathogenic", "DMD");
+    assert_eq!(reviews.len(), 1, "{:?}", facts(&b));
+    assert_eq!(st(reviews[0], &["condition", "inheritance"]), "XL");
+    let summary = st(reviews[0], &["summary"]);
+    assert!(
+        summary.contains("can have signs") && summary.contains("passed on"),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("partner") && !summary.contains("not affected"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn proven_hbb_trans_with_disagreeing_labels_does_not_assign_a_condition() {
+    let sites = [5_227_100, 5_227_104];
+    let keys = sites.map(|pos| {
+        let (reference, alternate) = snv(pos);
+        format!("chr11:{pos} {reference}>{alternate}")
+    });
+    for (first_label, second_label, same) in [
+        ("Hb SS disease", "Beta thalassemia", false),
+        ("Hb SS disease", "Hb SS disease", true),
+        ("Sickle cell anemia", "Sickle cell anaemia", true),
+    ] {
+        let hits = sites
+            .into_iter()
+            .zip([first_label, second_label])
+            .map(|(pos, label)| {
+                hit("chr11", pos, "HBB", "het", "Pathogenic", 2, None).replace(
+                    r#""clinvar_condition":"""#,
+                    &format!(r#""clinvar_condition":"{label}""#),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let rows = keys
+            .iter()
+            .map(|key| {
+                format!(
+                    r#"{{"gene":"HBB","variant":"{key}","genotype":"het",
+                    "clinical_assessment":{{"version":7,"outcome":"trans","witness":["{}","{}"]}}}}"#,
+                    keys[0], keys[1]
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let (b, _) = run(
+            second_label,
+            &format!(
+                r#""clinvar":{{"state":"ok","data":{{"hits":[{hits}]}}}},
+                "carrier":{{"state":"ok","data":{{"carriers":[{rows}]}}}}"#
+            ),
+        );
+        let facts = fact(&b, "monogenic_pathogenic", "HBB");
+        assert_eq!(facts.len(), 1, "{facts:?}");
+        assert_eq!(arr(facts[0], "variants").len(), 2);
+        assert!(st(facts[0], &["summary"]).contains("separate copies"));
+        assert_eq!(get(facts[0], &["condition"]).is_some(), same, "{facts:?}");
+    }
+}
+
+#[test]
+fn proven_gjb2_trans_keeps_equivalent_dfnb1a_names() {
+    let sites = [20_189_400, 20_189_404];
+    let keys = sites.map(|pos| {
+        let (reference, alternate) = snv(pos);
+        format!("chr13:{pos} {reference}>{alternate}")
+    });
+    for (second_label, same) in [
+        ("Autosomal recessive GJB2-related disorders", false),
+        ("DFNB1A", true),
+    ] {
+        let hits = sites
+            .into_iter()
+            .zip(["Deafness, autosomal recessive 1A", second_label])
+            .map(|(pos, label)| {
+                hit("chr13", pos, "GJB2", "het", "Pathogenic", 2, None).replace(
+                    r#""clinvar_condition":"""#,
+                    &format!(r#""clinvar_condition":"{label}""#),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let rows = keys
+            .iter()
+            .map(|key| {
+                format!(
+                    r#"{{"gene":"GJB2","variant":"{key}","genotype":"het",
+                    "clinical_assessment":{{"version":7,"outcome":"trans","witness":["{}","{}"]}}}}"#,
+                    keys[0], keys[1]
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let (b, _) = run(
+            second_label,
+            &format!(
+                r#""clinvar":{{"state":"ok","data":{{"hits":[{hits}]}}}},
+                "carrier":{{"state":"ok","data":{{"carriers":[{rows}]}}}}"#
+            ),
+        );
+        let facts = fact(&b, "monogenic_pathogenic", "GJB2");
+        assert_eq!(facts.len(), 1, "{facts:?}");
+        assert_eq!(arr(facts[0], "variants").len(), 2);
+        assert!(st(facts[0], &["summary"]).contains("separate copies"));
+        assert_eq!(get(facts[0], &["condition"]).is_some(), same, "{facts:?}");
+    }
+}
+
+#[test]
+fn equivalent_first_alleles_do_not_hide_a_distinct_witness_endpoint() {
+    // The invented reference has TA here. TA>TG represents the same
+    // change as A>G one base later, but their saved raw keys differ.
+    let first = (117_300_000, "TA", "TG");
+    let equivalent_first = (117_300_001, "A", "G");
+    let second = (117_300_004, "T", "A");
+    let make_hit = |(pos, r, a)| {
+        format!(
+            r#"{{"stars":2,"chrom":"chr7","pos":{pos},"ref":"{r}","alt":"{a}",
+            "genotype":"het","gene":"CFTR","significance":"Pathogenic","dp":35,"gq":60,
+            "clinvar_condition":"Cystic fibrosis"}}"#
+        )
+    };
+    let vrs_ids = [first, equivalent_first].map(|allele| {
+        let (built, _) = run(
+            &format!("equivalent-witness-allele-{}", allele.0),
+            &format!(
+                r#""clinvar":{{"state":"ok","data":{{"hits":[{}]}}}}"#,
+                make_hit(allele)
+            ),
+        );
+        let calls = fact(&built, "carrier", "CFTR");
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let id = st(&arr(calls[0], "variants")[0], &["vrs_id"]);
+        assert!(id.starts_with("ga4gh:VA."), "{id}");
+        id.to_owned()
+    });
+    assert_eq!(vrs_ids[0], vrs_ids[1]);
+
+    for (name, other, distinct) in [
+        ("different-endpoint", (117_300_008, "T", "A"), true),
+        ("equivalent-endpoint", (117_300_004, "TA", "AA"), false),
+    ] {
+        let alleles = [first, equivalent_first, second, other];
+        let keys = alleles.map(|(pos, r, a)| format!("chr7:{pos} {r}>{a}"));
+        let rows = [(0, 0, 2), (2, 0, 2), (1, 1, 3), (3, 1, 3)]
+            .map(|(index, left, right)| {
+                format!(
+                    r#"{{"gene":"CFTR","variant":"{}","genotype":"het",
+                    "clinical_assessment":{{"version":7,"outcome":"trans","witness":["{}","{}"]}}}}"#,
+                    keys[index], keys[left], keys[right]
+                )
+            })
+            .join(",");
+        let hits = alleles.map(make_hit).join(",");
+        let (built, _) = run(
+            name,
+            &format!(
+                r#""clinvar":{{"state":"ok","data":{{"hits":[{hits}]}}}},
+                "carrier":{{"state":"ok","data":{{"carriers":[{rows}]}}}}"#
+            ),
+        );
+        let calls = fact(&built, "monogenic_pathogenic", "CFTR");
+        let positions: Vec<_> = calls
+            .iter()
+            .map(|call| {
+                arr(call, "variants")
+                    .iter()
+                    .map(|variant| get(variant, &["pos"]).unwrap().clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut expected = vec![vec![
+            Value::Int(i128::from(first.0)),
+            Value::Int(i128::from(second.0)),
+        ]];
+        if distinct {
+            expected.push(vec![
+                Value::Int(i128::from(equivalent_first.0)),
+                Value::Int(i128::from(other.0)),
+            ]);
+        }
+        assert_eq!(
+            positions, expected,
+            "{name}: distinct normalized pairs survive"
+        );
+    }
+}
+
+#[test]
+fn each_proven_trans_pair_uses_the_surviving_facts_for_its_gene() {
+    let sites = [117_300_000, 117_300_004, 117_300_008];
+    let keys = sites.map(|pos| {
+        let (reference, alternate) = snv(pos);
+        format!("chr7:{pos} {reference}>{alternate}")
+    });
+    let rows = [(0, 1), (1, 1), (2, 2)]
+        .map(|(index, partner)| {
+            format!(
+                r#"{{"gene":"CFTR","variant":"{}","genotype":"het",
+                "clinical_assessment":{{"version":7,"outcome":"trans","witness":["{}","{}"]}}}}"#,
+                keys[index], keys[0], keys[partner]
+            )
+        })
+        .join(",");
+    for count in [3, 2] {
+        let hits = sites[..count]
+            .iter()
+            .map(|&pos| hit("chr7", pos, "CFTR", "het", "Pathogenic", 2, None))
+            .collect::<Vec<_>>()
+            .join(",");
+        let (b, _) = run(
+            &format!("trans-allele-index-{count}"),
+            &format!(
+                r#""clinvar":{{"state":"ok","data":{{"hits":[{hits}]}}}},
+                "carrier":{{"state":"ok","data":{{"carriers":[{rows}]}}}}"#
+            ),
+        );
+        let calls = fact(&b, "monogenic_pathogenic", "CFTR");
+        let pairs: Vec<_> = calls
+            .iter()
+            .map(|call| {
+                arr(call, "variants")
+                    .iter()
+                    .map(|variant| get(variant, &["pos"]).unwrap().clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let expected = sites[1..count]
+            .iter()
+            .map(|&pos| {
+                vec![
+                    Value::Int(i128::from(sites[0])),
+                    Value::Int(i128::from(pos)),
+                ]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pairs, expected, "{calls:?}");
+        for call in &calls {
+            assert!(
+                arr(call, "variants").iter().any(|variant| {
+                    let id = og_facts::rules::fact_id(
+                        "monogenic_pathogenic",
+                        "CFTR",
+                        st(variant, &["vrs_id"]),
+                    );
+                    st(call, &["id"]) == id
+                }),
+                "OwnHealth requires an ID derived from a cited VRS allele: {call:?}"
+            );
+        }
+        if calls.len() == 2 {
+            assert_ne!(st(calls[0], &["id"]), st(calls[1], &["id"]));
+        }
+    }
+}
+
+#[test]
+fn cftr_export_uses_the_shared_clinical_assessment() {
+    let [left, right] = [117_300_000, 117_300_004];
+    let hits = [(left, 3), (right, 1)]
+        .map(|(pos, stars)| hit("chr7", pos, "CFTR", "het", "Pathogenic", stars, None));
+    let keys = [left, right].map(|pos| {
+        let (r, a) = snv(pos);
+        format!("chr7:{pos} {r}>{a}")
+    });
+    let trans = format!(
+        r#","clinical_assessment":{{"version":7,"outcome":"trans","witness":["{}","{}"]}}"#,
+        keys[0], keys[1]
+    );
+    let unphased = format!(
+        r#","clinical_assessment":{{"version":6,"outcome":"unphased","witness":["{}","{}"]}}"#,
+        keys[0], keys[1]
+    );
+    let unclear = r#","clinical_assessment":{"version":4,"outcome":"unclear","witness":[]}"#;
+    for (case, hit_count, assessment, expected_carriers, expected_review) in [
+        ("single", 1, "", 1, 0),
+        ("trans", 2, trans.as_str(), 0, 1),
+        ("trans-one-unnamed", 2, trans.as_str(), 0, 1),
+        ("unphased", 2, unphased.as_str(), 0, 2),
+        ("cis-unclear", 2, unclear, 0, 2),
+        ("one-trans-hit", 1, trans.as_str(), 0, 1),
+    ] {
+        let carrier_rows = keys[..hit_count].iter().map(|key| {
+            format!(r#"{{"gene":"CFTR","variant":"{key}","genotype":"het","inheritance":"AR"{assessment}}}"#)
+        }).collect::<Vec<_>>().join(",");
+        let mut case_hits = hits[..hit_count].to_vec();
+        if case == "trans-one-unnamed" {
+            case_hits[1] = case_hits[1].replace(
+                r#""clinvar_condition":"Cystic fibrosis""#,
+                r#""clinvar_condition":"""#,
+            );
+        }
+        let hits = case_hits.join(",");
+        let (b, _) = run(
+            case,
+            &format!(
+                r#""clinvar":{{"state":"ok","data":{{"hits":[{hits}]}}}},
+                "carrier":{{"state":"ok","data":{{"carriers":[{carrier_rows}]}}}}"#,
+            ),
+        );
+        assert_eq!(
+            fact(&b, "carrier", "CFTR").len(),
+            expected_carriers,
+            "{case}: {:?}",
+            facts(&b)
+        );
+        let reviews = fact(&b, "monogenic_pathogenic", "CFTR");
+        assert_eq!(reviews.len(), expected_review, "{case}: {:?}", facts(&b));
+        for review in reviews {
+            let combined = matches!(case, "trans" | "trans-one-unnamed");
+            assert_eq!(
+                arr(review, "variants").len(),
+                if combined { 2 } else { 1 },
+                "{case}: {review:?}"
+            );
+            assert_eq!(
+                st(review, &["summary"]).contains("separate copies"),
+                combined,
+                "{case}: {review:?}"
+            );
+            if case == "trans-one-unnamed" {
+                assert!(get(review, &["condition"]).is_none());
+            }
+            if case == "cis-unclear" {
+                let variant = &arr(review, "variants")[0];
+                assert_eq!(st(variant, &["genotype", "gt"]), "0/1");
+                assert!(st(review, &["summary"]).contains("could not resolve which copies"));
+            }
+            if case == "trans" {
+                assert_eq!(st(review, &["evidence", "level"]), "E2");
+                let native = st(review, &["evidence", "native"]);
+                assert!(native.contains("variant 1: 3 stars"), "{native}");
+                assert!(native.contains("variant 2: 1 star"), "{native}");
+            }
+            assert_eq!(
+                get(review, &["confirm_clinically"]),
+                Some(&Value::Bool(true))
+            );
+        }
+    }
+}
+
+#[test]
+fn acmg_condition_aliases_keep_carrier_facts_and_verified_trans() {
+    let gaa = hit("chr17", 80_108_000, "GAA", "het", "Pathogenic", 2, None).replace(
+        r#""clinvar_condition":"""#,
+        r#""clinvar_condition":"Pompe disease""#,
+    );
+    let (b, _) = run(
+        "pompe-carrier",
+        &format!(r#""clinvar":{{"state":"ok","data":{{"hits":[{gaa}]}}}}"#),
+    );
+    let carriers = fact(&b, "carrier", "GAA");
+    assert_eq!(carriers.len(), 1, "{:?}", facts(&b));
+    assert_eq!(st(carriers[0], &["condition", "name"]), "Pompe disease");
+
+    let sites = [51_936_100, 51_936_104];
+    let keys = sites.map(|pos| {
+        let (r, a) = snv(pos);
+        format!("chr13:{pos} {r}>{a}")
+    });
+    let hits = sites
+        .map(|pos| {
+            hit("chr13", pos, "ATP7B", "het", "Pathogenic", 2, None).replace(
+                r#""clinvar_condition":"""#,
+                r#""clinvar_condition":"Wilson disease""#,
+            )
+        })
+        .join(",");
+    let rows = keys
+        .iter()
+        .map(|key| {
+            format!(
+                r#"{{"gene":"ATP7B","variant":"{key}","genotype":"het","inheritance":"AR",
+                    "clinical_assessment":{{"version":7,"outcome":"trans","witness":["{}","{}"]}}}}"#,
+                keys[0], keys[1]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let (b, _) = run(
+        "atp7b-acmg-trans",
+        &format!(
+            r#""clinvar":{{"state":"ok","data":{{"hits":[{hits}]}}}},
+            "clinical":{{"state":"ok","data":{{"acmg_sf":{{"clinvar_hits":[{rows}]}}}}}},
+            "carrier":{{"state":"ok","data":{{"carriers":[{rows}]}}}}"#,
+        ),
+    );
+    let secondary = fact(&b, "acmg_sf", "ATP7B");
+    assert_eq!(secondary.len(), 1, "{:?}", facts(&b));
+    assert_eq!(arr(secondary[0], "variants").len(), 2);
+    assert_eq!(st(secondary[0], &["condition", "inheritance"]), "AR");
+    assert!(st(secondary[0], &["summary"]).contains("separate copies"));
 }
 
 #[test]
@@ -1309,6 +2120,147 @@ fn guidance_belongs_to_the_call_the_fact_holds() {
     assert!(get(d6, &["drug_guidance"]).is_none(), "{d6:?}");
     // PharmCAT's own call keeps its guidance.
     assert!(!arr(fact(&b, "pgx", "CYP2C19")[0], "drug_guidance").is_empty());
+}
+
+fn voriconazole_export(name: &str, annotations: &str) -> Built {
+    let sections = full_sections().replace(
+        r#""gene":"CYP2C19","diplotype":"*38/*38","phenotype":"Normal Metabolizer","status":"normal""#,
+        r#""gene":"CYP2C19","diplotype":"*1/*17","phenotype":"Rapid Metabolizer","status":"non-normal""#,
+    );
+    let dir = folder(name, &sections);
+    let dpwg = r#"{"classification":"Actionable",
+        "drugRecommendation":"Synthetic DPWG recommendation.",
+        "genotypes":[{"diplotypes":[{"gene":"CYP2C19","label":"*1/*17"}]}]}"#;
+    let report = format!(
+        r#"{{"genes":{{"CYP2C19":{{"sourceDiplotypes":[
+            {{"label":"*1/*17","phenotypes":["Rapid Metabolizer"]}}
+        ]}}}},"drugs":{{
+            "CPIC Guideline Annotation":{{"voriconazole":{{
+                "guidelines":[{{"annotations":[{annotations}]}}]
+            }}}},
+            "DPWG Guideline Annotation":{{"voriconazole":{{
+                "guidelines":[{{"annotations":[{dpwg},{dpwg}]}}]
+            }}}}
+        }}}}"#
+    );
+    std::fs::write(dir.join(format!("pharmcat/{SAMPLE}.report.json")), report).unwrap();
+    build(SAMPLE, &dir, &panels(), &mut genome()).unwrap()
+}
+
+#[test]
+fn export_keeps_distinct_cpic_populations_and_the_dpwg_row() {
+    let adult = r#"{"population":"adults","classification":"Moderate",
+        "drugRecommendation":"Consider an alternative.",
+        "genotypes":[{"diplotypes":[{"gene":"CYP2C19","label":"*1/*17"}]}]}"#;
+    let child = adult.replace("adults", "pediatrics").replace(
+        "Consider an alternative.",
+        "Start with standard dosing and monitor levels.",
+    );
+    let exported = voriconazole_export("voriconazole-scoped", &format!("{child},{adult},{child}"));
+    let c19 = fact(&exported, "pgx", "CYP2C19")[0];
+    let guidance: Vec<_> = arr(c19, "drug_guidance")
+        .iter()
+        .map(|g| (st(g, &["source"]), st(g, &["recommendation"])))
+        .collect();
+    assert_eq!(
+        guidance,
+        [
+            (
+                "CPIC",
+                "pediatrics: Start with standard dosing and monitor levels."
+            ),
+            ("CPIC", "adults: Consider an alternative."),
+            ("DPWG", "Synthetic DPWG recommendation."),
+        ]
+    );
+    assert!(get(c19, &["limitations"]).is_none());
+}
+
+#[test]
+fn export_keeps_only_guidance_shared_by_all_possible_diplotypes() {
+    let sections = full_sections().replace(
+        r#""gene":"CYP2C19","diplotype":"*38/*38","phenotype":"Normal Metabolizer","status":"normal""#,
+        r#""gene":"CYP2C19","diplotype":"*1/*17 (1 of 2 possible)","phenotype":"Rapid Metabolizer","status":"non-normal""#,
+    );
+    let dir = folder("voriconazole-possible", &sections);
+    let row = |scope: &str, recommendation: &str, label: &str| {
+        format!(
+            r#"{{"population":"{scope}","classification":"Moderate",
+            "drugRecommendation":"{recommendation}",
+            "genotypes":[{{"diplotypes":[{{"gene":"CYP2C19","label":"{label}"}}]}}]}}"#
+        )
+    };
+    let adult_one = row("adults", "Shared adult recommendation.", "*1/*17");
+    let adult_two = row("adults", "Shared adult recommendation.", "*2/*17");
+    let child_one = row("pediatrics", "First pediatric recommendation.", "*1/*17");
+    let child_two = row("pediatrics", "Second pediatric recommendation.", "*2/*17");
+    let report = format!(
+        r#"{{"genes":{{"CYP2C19":{{"sourceDiplotypes":[
+            {{"label":"*1/*17","phenotypes":["Rapid Metabolizer"]}},
+            {{"label":"*2/*17","phenotypes":["Rapid Metabolizer"]}}
+        ]}}}},"drugs":{{"CPIC Guideline Annotation":{{"voriconazole":{{
+            "guidelines":[{{"annotations":[{adult_one},{adult_two},{child_one},{child_two}]}}]
+        }}}}}}}}"#
+    );
+    std::fs::write(dir.join(format!("pharmcat/{SAMPLE}.report.json")), report).unwrap();
+    let exported = build(SAMPLE, &dir, &panels(), &mut genome()).unwrap();
+    let c19 = fact(&exported, "pgx", "CYP2C19")[0];
+    let rows = arr(c19, "drug_guidance");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        st(&rows[0], &["recommendation"]),
+        "adults: Shared adult recommendation."
+    );
+    assert!(
+        arr(c19, "limitations")
+            .iter()
+            .any(|note| matches!(note, Value::Str(note) if note.contains("possible diplotypes"))),
+        "{c19:?}"
+    );
+}
+
+#[test]
+fn export_deduplicates_whitespace_in_matching_cpic_classifications() {
+    let row = r#"{"classification":"Moderate",
+        "drugRecommendation":"Synthetic recommendation.",
+        "genotypes":[{"diplotypes":[{"gene":"CYP2C19","label":"*1/*17"}]}]}"#;
+    let spaced = row.replace("Moderate", " Moderate ");
+    let b = voriconazole_export("voriconazole-whitespace", &format!("{row},{spaced}"));
+    let c19 = fact(&b, "pgx", "CYP2C19")[0];
+    let rows = arr(c19, "drug_guidance");
+    let cpic: Vec<_> = rows
+        .iter()
+        .filter(|g| st(g, &["source"]) == "CPIC")
+        .collect();
+    assert_eq!(cpic.len(), 1, "{rows:?}");
+    assert_eq!(st(cpic[0], &["level"]), "Moderate");
+    assert!(get(c19, &["limitations"]).is_none());
+}
+
+#[test]
+fn export_withholds_conflicting_cpic_rows_without_scope() {
+    let first = r#"{"classification":"Moderate",
+        "drugRecommendation":"Consider an alternative.",
+        "genotypes":[{"diplotypes":[{"gene":"CYP2C19","label":"*1/*17"}]}]}"#;
+    let second = first.replace(
+        "Consider an alternative.",
+        "Start with standard dosing and monitor levels.",
+    );
+    let exported = voriconazole_export("voriconazole-unscoped", &format!("{first},{second}"));
+    let c19 = fact(&exported, "pgx", "CYP2C19")[0];
+    let guidance = arr(c19, "drug_guidance");
+    assert_eq!(guidance.len(), 1);
+    assert_eq!(st(&guidance[0], &["source"]), "DPWG");
+    let limitations = arr(c19, "limitations");
+    assert!(
+        matches!(limitations, [Value::Str(note)] if note.contains("CPIC guidance for voriconazole")),
+        "{limitations:?}"
+    );
+    assert!(
+        exported.warnings.iter().any(
+            |w| w.contains("conflicting recommendations without full population or indication")
+        )
+    );
 }
 
 #[test]
@@ -1822,4 +2774,403 @@ fn ownhealth_distinguishes_dedicated_caller_run_states() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn hla_facts_follow_the_second_caller_and_the_step36_decision() {
+    for (name, alleles, state, optitype, step36, expect) in [
+        (
+            "agree-negative",
+            r#""HLA-B*07:02:01","HLA-B*08:01:01""#,
+            "absent",
+            "yes",
+            Some("*07:02/*08:01\tyes\tT1K and OptiType (step 08), which agree at two fields"),
+            Some("ref"),
+        ),
+        (
+            "agree-positive",
+            r#""HLA-B*57:01:01","HLA-B*08:01:01""#,
+            "present",
+            "yes",
+            Some("*57:01/*08:01\tyes\tT1K and OptiType (step 08), which agree at two fields"),
+            Some("alt"),
+        ),
+        (
+            "disagree",
+            r#""HLA-B*07:02:01","HLA-B*08:01:01""#,
+            "absent",
+            "no",
+            None,
+            None,
+        ),
+        (
+            "withheld",
+            r#""HLA-B*57:01:01","HLA-B*08:01:01""#,
+            "present",
+            "yes",
+            Some("indeterminate\tno\tT1K and OptiType disagree at two fields"),
+            None,
+        ),
+        (
+            "two-allele-other-run",
+            r#""HLA-B*07:02:01","HLA-B*08:01:01""#,
+            "absent",
+            "",
+            Some("*57:01/*08:01\tyes\tT1K (step 08)"),
+            None,
+        ),
+        (
+            "two-allele-reversed",
+            r#""HLA-B*07:02:01","HLA-B*08:01:01""#,
+            "absent",
+            "",
+            Some("*08:01/*07:02\tyes\tT1K (step 08)"),
+            Some("ref"),
+        ),
+        (
+            "legacy-single",
+            r#""HLA-B*07:02:01""#,
+            "absent",
+            "",
+            Some("*07:02/*07:02\tyes\tT1K (step 08): one allele, read as homozygous"),
+            None,
+        ),
+        (
+            "corroborated-single-other-run",
+            r#""HLA-B*57:01:01""#,
+            "present",
+            "yes:*57:01/*57:01",
+            Some(
+                "*07:02/*07:02\tyes\tT1K and OptiType (step 08), which agree at two fields; OptiType called two copies of T1K's one reported allele",
+            ),
+            None,
+        ),
+        (
+            "corroborated-single-other-caller",
+            r#""HLA-B*57:01:01""#,
+            "present",
+            "yes:*07:02/*07:02",
+            Some(
+                "*57:01/*57:01\tyes\tT1K and OptiType (step 08), which agree at two fields; OptiType called two copies of T1K's one reported allele",
+            ),
+            None,
+        ),
+        (
+            "corroborated-single-legacy-summary",
+            r#""HLA-B*07:02:01""#,
+            "uncertain",
+            "yes",
+            Some(
+                "*07:02/*07:02\tyes\tT1K and OptiType (step 08), which agree at two fields; OptiType called two copies of T1K's one reported allele",
+            ),
+            None,
+        ),
+        (
+            "corroborated-single",
+            r#""HLA-B*07:02:01""#,
+            "uncertain",
+            "yes",
+            Some(
+                "*07:02/*07:02\tyes\tT1K and OptiType (step 08), which agree at two fields; OptiType called two copies of T1K's one reported allele",
+            ),
+            Some("ref"),
+        ),
+        (
+            "legacy-duplicated-agreement",
+            r#""HLA-B*07:02:01""#,
+            "uncertain",
+            "yes",
+            Some("*07:02/*07:02\tyes\tT1K and OptiType (step 08), which agree at two fields"),
+            None,
+        ),
+    ] {
+        let table =
+            |row| format!("Gene\tResult\tOutside_call\tReason\tEvidence\nHLA-B\t{row}\tT1K\n");
+        let live = step36.map(table);
+        let saved = match name {
+            "corroborated-single"
+            | "corroborated-single-other-caller"
+            | "legacy-duplicated-agreement"
+            | "two-allele-other-run"
+            | "two-allele-reversed" => live.clone(),
+            "corroborated-single-other-run" => Some(table(
+                "*57:01/*57:01\tyes\tT1K and OptiType (step 08), which agree at two fields; OptiType called two copies of T1K's one reported allele",
+            )),
+            _ => None,
+        };
+        let snapshot = saved.map_or(String::new(), |contents| {
+            format!(r#","step36_sha256":"{}""#, sha256_hex(contents.as_bytes()))
+        });
+        let comparison = if optitype.is_empty() {
+            String::new()
+        } else {
+            let pair = step36
+                .and_then(|r| r.split_once('\t'))
+                .map_or("", |(result, _)| result);
+            let (optitype, pair) = optitype.split_once(':').unwrap_or((optitype, pair));
+            format!(
+                r#","optitype":{{"genes":[{{"gene":"HLA-B","agree":"{optitype}","optitype":"{pair}"}}]}}"#
+            )
+        };
+        let sections = format!(
+            r#""hla":{{"state":"ok","data":{{
+                "loci":[{{"gene":"HLA-B","alleles":[{alleles}],"low_confidence":false}}],
+                "derived":{{"alleles":[{{"allele":"B*57:01","kind":"drug","state":"{state}"}}]}}
+                {comparison}{snapshot}
+            }}}}"#
+        );
+        let dir = folder(name, &sections);
+        if let Some(contents) = live {
+            std::fs::create_dir_all(dir.join("pgx_consensus")).unwrap();
+            std::fs::write(
+                dir.join(format!("pgx_consensus/{SAMPLE}_pgx_consensus.tsv")),
+                contents,
+            )
+            .unwrap();
+        }
+        let b = build(SAMPLE, &dir, &panels(), &mut genome()).unwrap();
+        let hla = fact(&b, "hla", "HLA-B");
+        assert_eq!(
+            hla.first().map(|f| st(f, &["value", "call_state"])),
+            expect,
+            "{name}"
+        );
+        if name == "corroborated-single" {
+            let tools = get(hla[0], &["evidence", "tools"]).unwrap();
+            assert_eq!(
+                tools,
+                &Value::Array(vec![
+                    Value::Str("T1K".into()),
+                    Value::Str("OptiType".into())
+                ])
+            );
+        }
+        if name == "corroborated-single-other-run" {
+            assert!(
+                b.warnings
+                    .iter()
+                    .any(|w| w.contains("step 36 differs from the saved HLA summary"))
+            );
+        }
+        if matches!(
+            name,
+            "corroborated-single-legacy-summary" | "corroborated-single-other-caller"
+        ) {
+            assert!(
+                b.warnings
+                    .iter()
+                    .any(|w| w.contains("step 36 cannot corroborate the saved HLA typing"))
+            );
+        }
+        if name == "withheld" {
+            assert!(
+                b.warnings
+                    .iter()
+                    .any(|w| w.contains("T1K observed this marker"))
+            );
+        }
+    }
+}
+
+#[test]
+fn hla_facts_keep_the_saved_marker_when_only_the_other_alleles_suffix_differs() {
+    for (name, other, optitype, saved, expected) in [
+        ("suffix-only", "*08:67", "*57:01/*08:67", true, Some("alt")),
+        ("different-optitype", "*08:67", "*57:01/*08:68", true, None),
+        ("no-saved-consensus", "*08:67", "*57:01/*08:67", false, None),
+        ("different-step36", "*08:68", "*57:01/*08:67", true, None),
+        ("stale-step36", "*08:67", "*57:01/*08:67", true, None),
+        ("held", "*08:67", "*57:01/*08:67", true, None),
+        ("suffix-on-marker", "*08:67", "*57:01/*08:67", true, None),
+    ] {
+        let table = format!(
+            "Gene\tResult\tOutside_call\tReason\tEvidence\nHLA-B\t*57:01/{other}\tyes\tT1K and OptiType (step 08), which agree at two fields; T1K's *08:67N passed as *08:67: PharmCAT acts on neither\tT1K, OptiType\n"
+        );
+        let snapshot = if name == "stale-step36" {
+            format!(r#","step36_sha256":"{}""#, sha256_hex(b"an older decision"))
+        } else if saved {
+            format!(r#","step36_sha256":"{}""#, sha256_hex(table.as_bytes()))
+        } else {
+            String::new()
+        };
+        let marker = if name == "suffix-on-marker" {
+            "HLA-B*57:01:01N"
+        } else {
+            "HLA-B*57:01:01"
+        };
+        let held = name == "held";
+        let sections = format!(
+            r#""hla":{{"state":"ok","data":{{
+                "loci":[{{"gene":"HLA-B","alleles":["{marker}","HLA-B*08:67:01N"],
+                    "quality":["1","1"],"low_confidence":false,"withheld_from_pharmcat":{held}}}],
+                "derived":{{"alleles":[{{"allele":"B*57:01","kind":"drug","state":"present"}}]}},
+                "optitype":{{"genes":[{{"gene":"HLA-B","agree":"no","optitype":"{optitype}"}}]}}
+                {snapshot}
+            }}}}"#
+        );
+        let dir = folder(name, &sections);
+        std::fs::create_dir_all(dir.join("pgx_consensus")).unwrap();
+        std::fs::write(
+            dir.join(format!("pgx_consensus/{SAMPLE}_pgx_consensus.tsv")),
+            table,
+        )
+        .unwrap();
+        let b = build(SAMPLE, &dir, &panels(), &mut genome()).unwrap();
+        let hla = fact(&b, "hla", "HLA-B");
+        assert_eq!(
+            hla.first().map(|f| st(f, &["value", "call_state"])),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn hla_facts_keep_an_observed_lone_positive_without_inferring_absence() {
+    let unresolved =
+        "indeterminate\tno\tT1K reports one allele: homozygous or a missing second copy";
+    let legacy = "*57:01/*57:01\tyes\tT1K (step 08): one allele, read as homozygous";
+    for (name, quality, comparison, step36, keep) in [
+        ("lone-positive", "60", "", Some(unresolved), true),
+        ("positive-without-consensus", "60", "", None, true),
+        ("legacy-t1k-only-positive", "60", "", Some(legacy), true),
+        (
+            "legacy-t1k-only-different-observation",
+            "60",
+            "",
+            Some(legacy),
+            false,
+        ),
+        (
+            "legacy-t1k-only-null-observation",
+            "60",
+            "",
+            Some(legacy),
+            false,
+        ),
+        ("legacy-t1k-only-zero-quality", "0", "", Some(legacy), false),
+        (
+            "legacy-t1k-only-discordant",
+            "60",
+            "no",
+            Some(legacy),
+            false,
+        ),
+        (
+            "legacy-t1k-only-different-allele",
+            "60",
+            "",
+            Some("*07:02/*07:02\tyes\tT1K (step 08): one allele, read as homozygous"),
+            false,
+        ),
+        ("discordant-positive", "60", "no", Some(unresolved), false),
+        ("second-caller-no-call", "60", "not compared", None, false),
+        (
+            "withheld-lone-positive",
+            "60",
+            "",
+            Some("indeterminate\tno\tT1K and OptiType disagree at two fields"),
+            false,
+        ),
+        ("lone-positive-quality-0", "0", "", Some(unresolved), false),
+    ] {
+        let optitype = if comparison.is_empty() {
+            String::new()
+        } else {
+            format!(r#", "optitype":{{"genes":[{{"gene":"HLA-B","agree":"{comparison}"}}]}}"#)
+        };
+        let contents = step36.map(|row| {
+            format!("Gene\tResult\tOutside_call\tReason\tEvidence\nHLA-B\t{row}\tT1K\n")
+        });
+        let snapshot = contents.as_ref().map_or(String::new(), |text| {
+            format!(r#","step36_sha256":"{}""#, sha256_hex(text.as_bytes()))
+        });
+        let observed = match name {
+            "legacy-t1k-only-different-observation" => "HLA-B*07:02:01",
+            "legacy-t1k-only-null-observation" => "HLA-B*57:01:01N",
+            _ => "HLA-B*57:01:01",
+        };
+        let sections = format!(
+            r#""hla":{{"state":"ok","data":{{
+                "loci":[{{"gene":"HLA-B","alleles":["{observed}"],"quality":["{quality}"],"low_confidence":false}}],
+                "derived":{{"alleles":[
+                    {{"allele":"B*57:01","kind":"drug","state":"present"}},
+                    {{"allele":"B*58:01","kind":"drug","state":"absent"}}
+                ]}}
+                {optitype}{snapshot}
+            }}}}"#
+        );
+        let dir = folder(name, &sections);
+        if let Some(contents) = contents {
+            std::fs::create_dir_all(dir.join("pgx_consensus")).unwrap();
+            std::fs::write(
+                dir.join(format!("pgx_consensus/{SAMPLE}_pgx_consensus.tsv")),
+                contents,
+            )
+            .unwrap();
+        }
+        let b = build(SAMPLE, &dir, &panels(), &mut genome()).unwrap();
+        let hla = fact(&b, "hla", "HLA-B");
+        assert_eq!(hla.len(), if keep { 1 } else { 0 }, "{name}");
+        if let Some(f) = hla.first() {
+            assert_eq!(st(f, &["value", "marker"]), "HLA-B*57:01", "{name}");
+            assert_eq!(st(f, &["value", "call_state"]), "alt", "{name}");
+            assert!(st(f, &["summary"]).contains("second allele is unresolved"));
+            assert!(arr(f, "drug_guidance").is_empty(), "{name}");
+            assert!(
+                coverage(&b, "HLA-B")
+                    .iter()
+                    .any(|c| st(c, &["state"]) == "partial")
+            );
+        }
+    }
+}
+
+#[test]
+fn hla_facts_withhold_conflicting_rows_even_with_legacy_passed_consensus() {
+    let loci = [
+        r#"{"gene":"HLA-B","alleles":["HLA-B*07:02:01","HLA-B*08:01:01"],"quality":["60","60"]}"#,
+        r#"{"gene":"HLA-B","alleles":["HLA-B*57:01:01","HLA-B*08:01:01"],"quality":["60","60"]}"#,
+    ];
+    let consensus = "Gene\tResult\tOutside_call\tReason\tEvidence\nHLA-B\t*07:02/*08:01\tyes\tT1K (step 08)\tT1K\n";
+    let sections = format!(
+        r#""hla":{{"state":"ok","data":{{"loci":[{},{}],
+        "derived":{{"alleles":[{{"allele":"B*57:01","kind":"drug","state":"absent"}}]}},
+        "step36_sha256":"{}"}}}}"#,
+        loci[0],
+        loci[1],
+        sha256_hex(consensus.as_bytes()),
+    );
+    let dir = folder("hla-conflicting-legacy-rows", &sections);
+    std::fs::create_dir_all(dir.join("pgx_consensus")).unwrap();
+    std::fs::write(
+        dir.join(format!("pgx_consensus/{SAMPLE}_pgx_consensus.tsv")),
+        consensus,
+    )
+    .unwrap();
+    let b = build(SAMPLE, &dir, &panels(), &mut genome()).unwrap();
+    let rows = fact(&b, "hla", "HLA-B");
+    assert!(
+        rows.is_empty(),
+        "conflicting T1K rows produced a marker claim: {rows:?}"
+    );
+    assert_eq!(st(coverage(&b, "HLA-B")[0], &["state"]), "partial");
+}
+
+#[test]
+fn unread_step36_leaves_an_untyped_hla_locus_not_assessed() {
+    let sections = r#""hla":{"state":"ok","data":{
+        "loci":[{"gene":"HLA-B","alleles":["HLA-B*57:01:01","HLA-B*08:01:01"]}],
+        "derived":{"alleles":[
+            {"allele":"A*31:01","kind":"drug","state":"not_determined"},
+            {"allele":"B*57:01","kind":"drug","state":"present"}
+        ]}
+    }}"#;
+    let dir = folder("hla-unread-consensus", sections);
+    std::fs::create_dir_all(dir.join(format!("pgx_consensus/{SAMPLE}_pgx_consensus.tsv"))).unwrap();
+    let b = build(SAMPLE, &dir, &panels(), &mut genome()).unwrap();
+    assert!(b.warnings.iter().any(|w| w.contains("cannot read step 36")));
+    assert_eq!(st(coverage(&b, "HLA-A")[0], &["state"]), "not_assessed");
+    assert_eq!(st(coverage(&b, "HLA-B")[0], &["state"]), "partial");
+    assert!(fact(&b, "hla", "HLA-B").is_empty());
 }

@@ -19,4 +19,16 @@ check_ge "control-region calls in the filtered calls" "$(vcf_count -r chrM:1-575
 LEFT=$(find "${GENOME_DIR}/${M}/shifted" -name '*.bam' -o -name '*.sam' -o -name '*.img' 2>/dev/null | wc -l | tr -d ' ')
 check_eq "no alignment is left in mito/shifted" "$LEFT" 0
 
+# FilterMutectCalls carries all records through, so the control-region
+# alleles in the filtered VCF must be the ones from the merged pass.
+# shellcheck disable=SC2329  # called by check
+same_control_calls() {
+  local merged filtered region=chrM:1-575,chrM:16025-16569
+  merged=$(bcf query -t "$region" -f '%POS\t%REF\t%ALT\n' "$1") || return 1
+  filtered=$(bcf query -t "$region" -f '%POS\t%REF\t%ALT\n' "$2") || return 1
+  [ -n "$merged" ] && [ "$merged" = "$filtered" ]
+}
+check "the merged control-region alleles reach the filtered calls" \
+  same_control_calls "${M}/shifted/merged_mutect2.vcf.gz" "$VCF"
+
 finish

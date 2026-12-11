@@ -3,9 +3,9 @@
 //! pair also has its control, the same pair with the result opened, which
 //! must differ, so a pair that cannot tell the two apart fails.
 //!
-//! Every summary here is cut from the public synthetic fixture
-//! `tests/parity/golden/summary-collect/all/all.json`; no real genome is
-//! read. The gene lists are the checkout's `assets/`.
+//! The summaries use the public synthetic fixture
+//! `tests/parity/golden/summary-collect/all/all.json` and case-specific
+//! synthetic rows. The gene lists come from the checkout's `assets/`.
 //!
 //! The red control (Guard's rust job): built with `planted-count-closed`,
 //! og_findings counts one closed result, and `a_closed_act_result_leaves_no_trace`
@@ -34,12 +34,6 @@ fn fixture() -> Value {
 /// The fixture with only `sections` kept, its ClinVar hits limited to
 /// `genes`, and its CPSR rows (results to act on) limited to `cpsr`.
 fn summary(genes: &[&str], cpsr: &[&str]) -> Value {
-    summary_with(genes, cpsr, false)
-}
-
-/// [`summary`], with the clinical card (its secondary findings are results
-/// to act on) when `clinical`.
-fn summary_with(genes: &[&str], cpsr: &[&str], clinical: bool) -> Value {
     let mut v = fixture();
     let all = v["sections"].as_object().unwrap().clone();
     let mut kept = serde_json::Map::new();
@@ -70,11 +64,6 @@ fn summary_with(genes: &[&str], cpsr: &[&str], clinical: bool) -> Value {
             .collect();
         c["data"]["plp"] = Value::Array(plp);
         kept.insert("cpsr".into(), c);
-    }
-    if clinical {
-        let mut cl = all["clinical"].clone();
-        cl["data"]["acmg_sf"]["not_reported"] = json!([]);
-        kept.insert("clinical".into(), cl);
     }
     v["sections"] = Value::Object(kept);
     v
@@ -190,6 +179,145 @@ fn ids(v: &Value) -> Vec<String> {
         .collect()
 }
 
+fn synthetic_hit(gene: &str, chrom: &str, pos: u64, alleles: [&str; 2], genotype: &str) -> Value {
+    json!({
+        "gene": gene, "chrom": chrom, "pos": pos, "ref": alleles[0], "alt": alleles[1],
+        "genotype": genotype, "significance": "Pathogenic", "stars": 3, "dp": 30, "gq": 90
+    })
+}
+
+fn add_secondary_finding(summary: &mut Value, gene: &str, variant: &str, genotype: &str) {
+    summary["sections"]["clinical"] = json!({
+        "title": "Clinical filter", "step": "23", "state": "ok",
+        "data": {"acmg_sf": {
+            "version": "ACMG SF", "clinvar_hits": [{
+                "gene": gene, "variant": variant, "genotype": genotype, "significance": "Pathogenic"
+            }], "high_impact": [], "structural": [], "not_reported": []
+        }}
+    });
+}
+
+#[test]
+fn dominant_ret_allele_stays_in_review_without_an_open_secondary_finding() {
+    let mut v = summary(&[], &[]);
+    let mut hit = synthetic_hit("RET", "chr10", 43610000, ["C", "T"], "het");
+    hit["clinvar_condition"] = json!("Multiple endocrine neoplasia type 2");
+    v["sections"]["clinvar"]["data"]["hits"] = json!([hit]);
+    v["sections"]["clinvar"]["data"]["count"] = json!(1);
+    v["sections"]["carrier"] = json!({
+        "title": "Carrier list", "step": "06", "state": "ok",
+        "data": {"carriers": [{
+            "gene": "RET", "variant": "chr10:43610000 C>T", "genotype": "het",
+            "inheritance": "AR", "dominant": "AD", "condition": "Hirschsprung disease; and 1 other",
+            "significance": "Pathogenic", "stars": 3
+        }]}
+    });
+    let both = [Kind::Act, Kind::Sensitive];
+    let no_sf = genome("ret-review", &v, SHOWN);
+    let ret = |g: &Genome, open: &[Kind], level: &str| {
+        structured(
+            &server(g, open),
+            "og_findings",
+            json!({"gene": "RET", "level": level}),
+        )
+    };
+    let review = ret(&no_sf, &both, "review");
+    assert_eq!(ids(&review), ["clinvar-ret-chr10-43610000-c-t"], "{review}");
+    assert_eq!(review["total"], 1);
+    assert_eq!(ret(&no_sf, &both, "carrier")["total"], 0);
+
+    add_secondary_finding(&mut v, "RET", "chr10:43610000 C>T", "het");
+    let with_sf = genome("ret-act", &v, SHOWN);
+    let act = ret(&with_sf, &both, "act");
+    assert_eq!(ids(&act), ["sf-ret-chr10-43610000-c-t"], "{act}");
+    assert_eq!(ret(&with_sf, &both, "review")["total"], 0);
+    assert_eq!(ret(&with_sf, &both, "carrier")["total"], 0);
+    let with_optout = genome("ret-optout", &v, OPTED_OUT);
+    assert_eq!(ret(&with_optout, &both, "review")["total"], 0);
+    assert_eq!(ret(&with_optout, &both, "carrier")["total"], 0);
+    assert_eq!(ret(&with_optout, &both, "act")["total"], 0);
+    let baseline = genome("ret-closed-baseline", &summary(&[], &[]), SHOWN);
+    assert_eq!(
+        answers(&server(&with_sf, &[Kind::Sensitive])),
+        answers(&server(&baseline, &[Kind::Sensitive]))
+    );
+}
+
+#[test]
+fn a_grouped_finding_keeps_clinvar_evidence_after_cpsr_evidence() {
+    let mut v = summary(&[], &["APC"]);
+    let mut hit = synthetic_hit("APC", "chr5", 112000000, ["A", "G"], "het");
+    hit["clinvar_condition"] = json!("Synthetic test condition");
+    v["sections"]["clinvar"]["data"]["hits"] = json!([hit]);
+    v["sections"]["clinvar"]["data"]["count"] = json!(1);
+    v["sections"]["cpsr"]["data"]["plp"][0] = json!({
+        "gene": "APC", "variant": "chr5:112000000 A>G", "genotype": "het",
+        "final": "Pathogenic", "authority": "CPSR", "clinvar": "Pathogenic",
+        "cpsr": "Likely pathogenic", "inheritance": "AD"
+    });
+    let g = genome("merged-evidence", &v, SHOWN);
+    let result = structured(
+        &server(&g, &[Kind::Act, Kind::Sensitive]),
+        "og_findings",
+        json!({"gene": "APC"}),
+    );
+    assert_eq!(result["total"], 1, "{result}");
+    let item = &result["items"][0];
+    let evidence = item["evidence"].as_array().unwrap();
+    assert!(
+        evidence
+            .iter()
+            .any(|e| e["value"] == "Synthetic test condition"),
+        "{item}"
+    );
+    assert!(item.get("evidence_omitted").is_none(), "{item}");
+}
+
+#[test]
+fn same_allele_keeps_visible_source_genes() {
+    let mut v = summary(&[], &[]);
+    let hit = synthetic_hit("BRCA1,NBR2", "chr17", 1234567, ["A", "G"], "het");
+    v["sections"]["clinvar"]["data"]["hits"] = json!([hit]);
+    v["sections"]["clinvar"]["data"]["count"] = json!(1);
+    let both = [Kind::Act, Kind::Sensitive];
+    let before = genome("multi-gene-clinvar", &v, SHOWN);
+    let for_gene = |g: &Genome, can_open: &[Kind], gene: &str| {
+        structured(&server(g, can_open), "og_findings", json!({"gene": gene}))
+    };
+    assert_eq!(for_gene(&before, &both, "NBR2")["total"], 1);
+
+    add_secondary_finding(&mut v, "BRCA1", "chr17:1234567 A>G", "het");
+    let after = genome("multi-gene-grouped", &v, SHOWN);
+    let act = for_gene(&after, &both, "BRCA1");
+    assert_eq!(act["total"], 1, "{act}");
+    assert_eq!(ids(&act), ["sf-brca1-chr17-1234567-a-g"], "{act}");
+    let via_other_gene = for_gene(&after, &both, "NBR2");
+    assert_eq!(ids(&via_other_gene), ids(&act), "{via_other_gene}");
+    assert_eq!(for_gene(&after, &[Kind::Sensitive], "NBR2")["total"], 0);
+}
+
+#[test]
+fn same_position_hfe_alleles_keep_separate_dispositions() {
+    let mut v = summary(&[], &[]);
+    let a = synthetic_hit("HFE", "chr6", 26092913, ["G", "A"], "hom");
+    let t = synthetic_hit("HFE", "chr6", 26092913, ["G", "T"], "het");
+    v["sections"]["clinvar"]["data"]["hits"] = json!([a, t]);
+    v["sections"]["clinvar"]["data"]["count"] = json!(2);
+    add_secondary_finding(&mut v, "HFE", "chr6:26092913 G>A", "hom");
+    let g = genome("hfe-distinct-alleles", &v, SHOWN);
+    let s = server(&g, &[Kind::Act, Kind::Sensitive]);
+    let out = structured(&s, "og_findings", json!({"gene": "HFE"}));
+    assert_eq!(out["total"], 2, "{out}");
+    assert_eq!(out["counts"]["act"], 1);
+    assert_eq!(out["counts"]["review"], 1);
+    assert_eq!(
+        ids(&out),
+        ["sf-hfe-chr6-26092913-g-a", "clinvar-hfe-chr6-26092913-g-t"]
+    );
+    let review = structured(&s, "og_findings", json!({"gene": "HFE", "level": "review"}));
+    assert_eq!(ids(&review), ["clinvar-hfe-chr6-26092913-g-t"], "{review}");
+}
+
 #[test]
 fn secondary_findings_opted_out_leave_no_trace() {
     // BTD is an ACMG SF gene outside the sensitive list: only the run's
@@ -214,7 +342,11 @@ fn a_closed_act_result_leaves_no_trace() {
     // APC: a result to act on (CPSR), in a gene no other row names.
     let sensitive = [Kind::Sensitive];
     let a = genome("act-a", &summary(&["CFTR", "GJB2"], &[]), SHOWN);
-    let b = genome("act-b", &summary(&["CFTR", "GJB2"], &["APC"]), SHOWN);
+    let mut with_cpsr = summary(&["CFTR", "GJB2"], &["APC"]);
+    let apc = &mut with_cpsr["sections"]["cpsr"]["data"]["plp"][0];
+    apc["final"] = json!("Pathogenic");
+    apc["clinvar"] = json!("Pathogenic");
+    let b = genome("act-b", &with_cpsr, SHOWN);
     assert_eq!(
         answers(&server(&a, &sensitive)),
         answers(&server(&b, &sensitive))
@@ -225,25 +357,51 @@ fn a_closed_act_result_leaves_no_trace() {
         json!({}),
     );
     assert!(
-        ids(&v).iter().any(|i| i.starts_with("cpsr-apc")),
+        v["items"].as_array().unwrap().iter().any(|item| {
+            item["level"] == "act"
+                && item["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("cpsr-apc"))
+        }),
         "control: {v}"
     );
     // A ClinVar hit in the gene of a closed result to act on is closed
-    // with it (rule 4): MUTYH, reported on the clinical card.
-    let c = genome(
-        "act-c",
-        &summary_with(&["CFTR", "GJB2", "MUTYH"], &[], true),
-        SHOWN,
-    );
+    // with it (rule 4). Give MUTYH a confirmed synthetic secondary
+    // finding so the fixture tests the act gate independently.
+    let mut with_sf = summary(&["CFTR", "GJB2", "MUTYH"], &[]);
+    let variant = "chr1:45332000 G>A";
+    with_sf["sections"]["clinical"] = json!({
+        "state": "ok",
+        "data": { "acmg_sf": {
+            "clinvar_hits": [{
+                "gene": "MUTYH",
+                "variant": variant,
+                "genotype": "hom",
+                "significance": "Pathogenic",
+                "low_confidence": false,
+                "clinical_assessment": {
+                    "version": 4,
+                    "outcome": "hom",
+                    "witness": [variant]
+                }
+            }],
+            "high_impact": []
+        }}
+    });
+    let c = genome("act-c", &with_sf, SHOWN);
     let v = structured(
         &server(&c, &[Kind::Act, Kind::Sensitive]),
         "og_findings",
         json!({"limit": 50}),
     );
     assert!(
-        ids(&v).iter().any(|i| i.starts_with("sf-mutyh")),
-        "control: {}",
-        ids(&v).join(" ")
+        v["items"].as_array().unwrap().iter().any(|item| {
+            item["level"] == "act"
+                && item["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("sf-mutyh"))
+        }),
+        "control: {v}"
     );
     assert_eq!(
         answers(&server(&a, &sensitive)),
@@ -374,7 +532,7 @@ fn counts_pages_and_related_come_from_shown_rows_only() {
             }
         }
         // No synthetic card rows (P3), and no ClinVar hit listed twice
-        // beside a shown clinical or carrier row of its gene.
+        // beside a shown clinical or carrier row of the same allele.
         assert!(shown.iter().all(|i| !i.starts_with("card-")));
         if open.contains(&Kind::Sensitive) {
             assert!(shown.contains("sf-apart-mutyh-chr1-45331556-c-t"));
@@ -793,4 +951,33 @@ fn an_unreadable_row_leaves_no_trace() {
     let a = genome("unreadable-a", &summary(&["CFTR", "GJB2"], &[]), OPTED_OUT);
     let b = genome("unreadable-b", &with_sv(json!(["BRCA1", null])), OPTED_OUT);
     assert_eq!(answers(&server(&a, &both)), answers(&server(&b, &both)));
+}
+
+#[test]
+fn a_demoted_cpsr_finding_stays_closed_with_act() {
+    let before = genome("cpsr-without", &summary(&["CFTR"], &[]), SHOWN);
+    let mut with_cpsr = summary(&["CFTR"], &["APC"]);
+    let row = &mut with_cpsr["sections"]["cpsr"]["data"]["plp"][0];
+    row["gene"] = json!("TESTCPSR");
+    row["variant"] = json!("chr5:100 A>G");
+    row["final"] = json!("Pathogenic");
+    row["clinvar"] = json!("Uncertain significance");
+    let after = genome("cpsr-with-review", &with_cpsr, SHOWN);
+    assert_eq!(
+        answers(&server(&before, &[Kind::Sensitive])),
+        answers(&server(&after, &[Kind::Sensitive]))
+    );
+    let open = structured(
+        &server(&after, &[Kind::Act, Kind::Sensitive]),
+        "og_findings",
+        json!({ "level": "review" }),
+    );
+    assert!(
+        open["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["level"] == "review" && item["gene"] == "TESTCPSR" }),
+        "{open}"
+    );
 }

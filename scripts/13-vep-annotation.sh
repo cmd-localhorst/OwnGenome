@@ -32,6 +32,9 @@
 # CLNSIG, CLNREVSTAT and CLNDN become the CSQ fields ClinVar_CLNSIG,
 # ClinVar_CLNREVSTAT and ClinVar_CLNDN. Step 23's ClinVar tier then follows a
 # refresh of that file, not the ClinVar of the cache release (CLIN_SIG).
+# While a ClinVar refresh is incomplete (clinvar/.refresh-incomplete), the
+# step stops when that file or its index is there, and runs on the cache
+# alone, with a warning, when neither is.
 set -euo pipefail
 
 SAMPLE=${1:?Usage: $0 <sample_name>}
@@ -43,6 +46,48 @@ VCF_DIR=${VCF_DIR:-vcf}
 VCF="${GENOME_DIR}/${SAMPLE}/${VCF_DIR}/${SAMPLE}.vcf.gz"
 CACHE_DIR="${GENOME_DIR}/vep_cache"
 OUTPUT_DIR="${GENOME_DIR}/${SAMPLE}/vep"
+CLINVAR="${GENOME_DIR}/clinvar/clinvar_pathogenic_chr.vcf.gz"
+# Decide once whether to use custom ClinVar. Inspect names without following
+# links. For a path that resolves, probe its spelling directly so case aliases
+# work on case-insensitive filesystems. For an apparently absent path, scan the
+# directory by exact name. An absent name is a successful empty result, and
+# this also sees a canonical name created after the initial check. Probe the
+# marker last because refresh writes it before replacing either ClinVar file.
+CUSTOM=()
+listed=
+if [ -e "${GENOME_DIR}/clinvar" ] || [ -L "${GENOME_DIR}/clinvar" ]; then
+  listed=$(CDPATH='' cd -P -- "${GENOME_DIR}/clinvar" &&
+    find . -mindepth 1 -maxdepth 1 \( -name .refresh-incomplete \
+      -o -name "${CLINVAR##*/}" -o -name "${CLINVAR##*/}.tbi" \) -print &&
+    for name in "${CLINVAR##*/}" "${CLINVAR##*/}.tbi" .refresh-incomplete; do
+      if [ -e "$name" ] || [ -L "$name" ]; then
+        find "./${name}" -maxdepth 0 -print || exit "$?"
+      else
+        find . -mindepth 1 -maxdepth 1 -name "$name" -print || exit "$?"
+      fi
+    done) || {
+    printf 'ERROR: cannot list %s/clinvar (lookup exit %s). Treating the ClinVar refresh as interrupted. VEP will not run.\n' \
+      "$GENOME_DIR" "$?" >&2
+    exit 1
+  }
+fi
+marker=false file=false index=false
+while IFS= read -r n; do
+  case $n in
+    ./.refresh-incomplete) marker=true ;;
+    "./${CLINVAR##*/}") file=true ;;
+    "./${CLINVAR##*/}.tbi") index=true ;;
+  esac
+done <<<"$listed"
+if $marker && { $file || $index; }; then
+  printf 'ERROR: ClinVar refresh is incomplete. Run ./scripts/setup.sh --refresh clinvar %q\n' "$GENOME_DIR" >&2
+  printf 'To refresh and rerun this sample: GENOME_DIR=%q bin/og recheck --sample %q --rerun --refresh-clinvar\n' \
+    "$GENOME_DIR" "$SAMPLE" >&2
+  exit 1
+fi
+if $file && $index && [ -f "$CLINVAR" ] && [ -f "${CLINVAR}.tbi" ]; then
+  CUSTOM=(--custom "file=$(cpath "$CLINVAR"),short_name=ClinVar,format=vcf,type=exact,coords=0,fields=CLNSIG%CLNREVSTAT%CLNDN")
+fi
 
 echo "=== VEP Annotation: ${SAMPLE} ==="
 
@@ -66,13 +111,13 @@ if [ ! -f "${CACHE_DIR}/homo_sapiens/${VEP_CACHE_RELEASE}_GRCh38/info.txt" ]; th
 fi
 
 OUT="${OUTPUT_DIR}/${SAMPLE}_vep.vcf.gz"
-CLINVAR="${GENOME_DIR}/clinvar/clinvar_pathogenic_chr.vcf.gz"
-CUSTOM=()
-if [ -f "$CLINVAR" ] && [ -f "${CLINVAR}.tbi" ]; then
-  CUSTOM=(--custom "file=$(cpath "$CLINVAR"),short_name=ClinVar,format=vcf,type=exact,coords=0,fields=CLNSIG%CLNREVSTAT%CLNDN")
+if [ "${#CUSTOM[@]}" -gt 0 ]; then
   echo "ClinVar: ${CLINVAR} (as ClinVar_CLNSIG; the file step 06 screens against)"
 else
   echo "ClinVar: ${CLINVAR} is not installed; only the cache's CLIN_SIG (run setup.sh for the current file)"
+  if $marker; then
+    printf 'WARNING: ClinVar refresh is incomplete; VEP runs on the cache alone. Run ./scripts/setup.sh --refresh clinvar %q\n' "$GENOME_DIR"
+  fi
 fi
 OUT_C="/genome/${SAMPLE}/vep/${SAMPLE}_vep.vcf.gz"
 
@@ -94,7 +139,8 @@ run_in --cpus 2 --memory 2g "$BCFTOOLS_IMAGE" \
 # --keep-sum AD (when the VCF has AD): a split 1/2 keeps the reads of the other ALT in its REF
 # count, so the allele balance of each half stays true. The split writes the
 # ALT the sample does not carry as 0/0 (0/1 with ALT A,C gives a 0/0 record
-# for C), so the view after it keeps the records whose genotype holds an ALT.
+# for C), so the view after it keeps records with an observed ALT index.
+# A partial genotype such as 1/. keeps its known ALT and its missing copy.
 awk -v OFS='\t' '{print $1, 1, 2147483647}' "${REF_FASTA}.fai" > "$REF_TARGETS"
 OFF_REF=$(run_in --cpus 2 --memory 2g "$BCFTOOLS_IMAGE" \
     bcftools index -s "/genome/${SAMPLE}/${VCF_DIR}/${SAMPLE}.vcf.gz" \
@@ -109,7 +155,7 @@ case "$PASS_HDR" in *'##FORMAT=<ID=AD,'*) KEEP_SUM=(--keep-sum AD) ;; esac
 run_in --cpus 2 --memory 2g "$BCFTOOLS_IMAGE" \
   bcftools norm -m -any ${KEEP_SUM[@]+"${KEEP_SUM[@]}"} -c w -f "$REF_FASTA_C" -T "$(cpath "$REF_TARGETS")" -Oz -o "$(cpath "$NORM_VCF")" "$(cpath "$PASS_VCF")"
 run_in --cpus 2 --memory 2g "$BCFTOOLS_IMAGE" \
-  bcftools view -i 'GT="alt"' -Oz -o "$(cpath "$PASS_VCF")" "$(cpath "$NORM_VCF")"
+  bcftools view -i 'ALT!="." && GT~"[1-9]"' -Oz -o "$(cpath "$PASS_VCF")" "$(cpath "$NORM_VCF")"
 rm -f "$NORM_VCF"
 # Each VEP fork holds its own copy of the cache index: 2 GB per thread, 8 GB at least.
 VEP_MEM=$(( THREADS * 2 > 8 ? THREADS * 2 : 8 ))

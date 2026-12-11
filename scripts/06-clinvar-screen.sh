@@ -49,6 +49,9 @@ SAMPLE=${1:?Usage: $0 <sample_name>}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/companion-input.sh
+. "$(dirname "$0")/lib/companion-input.sh"
+trap cleanup_input_validation EXIT
 validate_sample "$SAMPLE"
 VCF_DIR=${VCF_DIR:-vcf}
 VCF="${GENOME_DIR}/${SAMPLE}/${VCF_DIR}/${SAMPLE}.vcf.gz"
@@ -88,6 +91,8 @@ if [ -d "${GENOME_DIR}/clinvar" ] && command -v flock >/dev/null 2>&1; then
   fi
 fi
 
+require_clinvar_ready "$GENOME_DIR" || exit 1
+
 for f in "$VCF" "${VCF}.tbi" "$CLINVAR" "${CLINVAR}.tbi" "$REF" "${REF}.fai" "$SITES"; do
   if [ ! -f "$f" ]; then
     echo "ERROR: File not found: ${f}" >&2
@@ -96,6 +101,9 @@ for f in "$VCF" "${VCF}.tbi" "$CLINVAR" "${CLINVAR}.tbi" "$REF" "${REF}.fai" "$S
 done
 
 mkdir -p "$OUTPUT_DIR"
+prepare_variant_inputs "$VCF" "$GVCF" optional "$OUTPUT_DIR"
+VCF=$CHECKED_VCF
+GVCF=$CHECKED_GVCF
 
 # bcftools_run [--rw DIR] ARGS...: bcftools in its container.
 bcftools_run() {
@@ -170,7 +178,7 @@ if norm_stale; then
     flock -n 8 || { echo "Waiting for the run that builds ${CLINVAR_NORM} ..."; flock 8; }
   fi
   lock_acquire "${NORM_LOCK}.d"
-  trap 'lock_release "${NORM_LOCK}.d"' EXIT
+  trap 'lock_release "${NORM_LOCK}.d"; cleanup_input_validation' EXIT
   if norm_stale; then
     echo "Normalising ClinVar into ${CLINVAR_NORM} ..."
     rm -f "${CLINVAR_NORM}.part.vcf.gz" "${CLINVAR_NORM}.part.vcf.gz.tbi"
@@ -184,7 +192,7 @@ if norm_stale; then
     mv "${CLINVAR_NORM}.part.vcf.gz" "$CLINVAR_NORM"
   fi
   lock_release "${NORM_LOCK}.d"
-  trap - EXIT
+  trap cleanup_input_validation EXIT
   exec 8<&-
 fi
 
@@ -292,12 +300,17 @@ run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" --cpus 2 --memory 2g "$BCFTOOLS_IMAGE" \
     rm -f '$(cpath "${HITS}.untagged")'
     bcftools query -f '%CHROM\\t%POS\\t%REF\\t%ALT\\t[%GT]\\t%ID\\t%INFO/GENEINFO\\t%INFO/CLNSIG\\t%INFO/CLNREVSTAT\\n' \
       -o '$(cpath "${HITS_TSV}.body")' '$(cpath "${HITS}.part")'"
-# A floor other than the default, for og clinvar hits and the reports. At
-# the default the hits file stays as it was before the floor existed.
-if [ "$MIN_GQ" -ne 30 ] || [ "$MIN_DP" -ne 10 ]; then
-  awk -v l="##PGP_CALL_FLOOR=GQ=${MIN_GQ},DP=${MIN_DP}" '/^#CHROM/ {print l} {print}' "${HITS}.part" > "${HITS}.floor"
-  mv "${HITS}.floor" "${HITS}.part"
-fi
+# Store the producer's record count in the VCF header so step 39 can
+# reject a truncated copy that ends on a complete record or header line.
+awk -v gq="$MIN_GQ" -v dp="$MIN_DP" '
+  NR == FNR { if ($0 !~ /^#/) n++; next }
+  /^#CHROM/ {
+    print "##PGP_CLINVAR_HIT_COUNT=" n+0
+    if (gq != 30 || dp != 10) print "##PGP_CALL_FLOOR=GQ=" gq ",DP=" dp
+  }
+  { print }
+' "${HITS}.part" "${HITS}.part" > "${HITS}.header"
+mv "${HITS}.header" "${HITS}.part"
 # The same hits as a table, one row per hit.
 {
   printf 'chrom\tpos\tref\talt\tgenotype\tclinvar_id\tgeneinfo\tclnsig\tclnrevstat\n'
@@ -354,7 +367,7 @@ bcftools_run bcftools query -T "$(cpath "$SITES_POS")" -f "$(query_format "$PASS
   -o "$(cpath "${DEEP_TSV}.vcf")" "$(cpath "$PASS_VCF")"
 : > "${DEEP_TSV}.gvcf"
 HAS_GVCF=no
-if [ -f "$GVCF" ] && [ -f "${GVCF}.tbi" ]; then
+if [ -n "$GVCF" ]; then
   HAS_GVCF=yes
   bcftools_run bcftools query -R "$(cpath "$SITES_POS")" -f "$(query_format "$GVCF")" \
     -o "$(cpath "${DEEP_TSV}.gvcf")" "$(cpath "$GVCF")"
@@ -409,19 +422,24 @@ else
   echo "Conflicting records some labs call pathogenic (review with a clinician; not hits): $(awk 'NR > 1' "$CONFLICTING_TSV" | grep -c . || true) in ${CONFLICTING_TSV}"
 fi
 if [ "$HIT_COUNT" -gt 0 ]; then
-  HIT_ROWS=$(run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" "$BCFTOOLS_IMAGE" /pgp-bin/og clinvar hits "$(cpath "$HITS")")
-  LOW_COUNT=$(awk -F'\t' '$13 == "yes"' <<< "$HIT_ROWS" | wc -l | tr -d ' ')
-  echo "Low-confidence calls among them (GQ below ${MIN_GQ} or DP below ${MIN_DP}): ${LOW_COUNT}"
+  HIT_ROWS=$(run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" "$BCFTOOLS_IMAGE" /pgp-bin/og clinvar hits --with-call-evidence "$(cpath "$HITS")")
+  read -r BELOW_COUNT HELD_COUNT < <(awk -F'\t' '$13 == "yes" { if ($14 == ".") below++; else held++ } END { print below+0, held+0 }' <<< "$HIT_ROWS")
+  if [ "$HELD_COUNT" -gt 0 ]; then
+    echo "Calls needing clinical confirmation among them: ${HELD_COUNT}"
+  fi
+  if [ "$BELOW_COUNT" -gt 0 ] || [ "$HELD_COUNT" -eq 0 ]; then
+    echo "Low-confidence calls among them (GQ below ${MIN_GQ} or DP below ${MIN_DP}): ${BELOW_COUNT}"
+  fi
 fi
 # A zero-star submission counts as a hit like an expert-panel one; the review
 # status (CLNREVSTAT, copied on above) says how much weight each deserves.
 # og clinvar hits maps it to ClinVar's stars, as both reports do, and its
-# 10th column says when a hit is a combined allele or part of one, and the
-# last when the call is below the floor.
+# 10th column describes combined alleles. Columns 13 and 14 carry the
+# low-confidence flag and any clinical confirmation reason.
 if [ "$HIT_COUNT" -gt 0 ]; then
   echo "By review status (ClinVar stars):"
   sort -t$'\t' -k1,1nr -k2,2V -k3,3n <<< "$HIT_ROWS" \
-    | awk -F'\t' '{n[$1]++; line[$1] = line[$1] sprintf("    %s %s:%s %s>%s %s %s [%s]%s%s\n", $7, $2, $3, $4, $5, $6, $8, $9, ($10 != "." && $10 != "" ? " (" $10 ")" : ""), ($13 == "yes" ? " LOW-CONFIDENCE CALL (GQ " $12 ", DP " $11 "): check the reads" : ""))}
+    | awk -F'\t' '{n[$1]++; line[$1] = line[$1] sprintf("    %s %s:%s %s>%s %s %s [%s]%s%s\n", $7, $2, $3, $4, $5, $6, $8, $9, ($10 != "." && $10 != "" ? " (" $10 ")" : ""), ($13 != "yes" ? "" : ($14 != "." ? " LOW-CONFIDENCE CALL: " $14 : " LOW-CONFIDENCE CALL (GQ " $12 ", DP " $11 "): check the reads")))}
         END {for (s = 4; s >= 0; s--) if (n[s]) printf "  %d star%s: %d\n%s", s, (s == 1 ? "" : "s"), n[s], line[s]}'
 fi
 echo "Records whose REF differs from the reference (REF_MISMATCH): ${REF_MISMATCH}"

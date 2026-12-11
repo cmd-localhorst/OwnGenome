@@ -54,7 +54,8 @@ process VEP_NORM {
     HDR=\$(bcftools view -h \$P)
     case "\$HDR" in *'##FORMAT=<ID=AD,'*) KEEP_SUM="--keep-sum AD" ;; esac
     bcftools norm -m -any \$KEEP_SUM -c w -f ${reference} -T \$T -Oz -o \$N \$P
-    bcftools view -i 'GT="alt"' -Oz -o ${meta.id}.norm.vcf.gz \$N
+    # Keep the observed ALT of a partial GT, leaving its unread copy missing.
+    bcftools view -i 'ALT!="." && GT~"[1-9]"' -Oz -o ${meta.id}.norm.vcf.gz \$N
     bcftools index -t ${meta.id}.norm.vcf.gz
     rm -f \$P \$N \$T
 

@@ -108,6 +108,53 @@ fn families_split_by_column() {
 }
 
 #[test]
+fn family_name_collision_ignores_missing_relatives() {
+    let dir = std::env::temp_dir().join(format!("og-pedigree-family-name-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pedigree = dir.join("pedigree.tsv");
+    let path = pedigree.to_str().unwrap();
+    std::fs::write(
+        path,
+        "sample\tfather\tmother\tpartner\nA\t 0 \t0\tB\nB\t.\t-9\t0\n",
+    )
+    .unwrap();
+
+    let (name, rows) = family_rows(path, Some("0"), None).expect("0 means a relative is missing");
+    assert_eq!(name.as_deref(), Some("0"));
+    let (members, errors) = build_members(&rows, &HashMap::new(), path, "test");
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        members.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["A", "B"]
+    );
+    assert!(
+        members
+            .values()
+            .all(|member| member.parents().next().is_none())
+    );
+    assert_eq!(members["A"].partner.as_deref(), Some("B"));
+    assert!(members["B"].partner.is_none());
+
+    std::fs::write(
+        path,
+        "sample\tfather\tmother\tpartner\nA\t dad \tmom\tpartner-only\n",
+    )
+    .unwrap();
+    for name in ["A", "dad", "mom", "partner-only"] {
+        let error = family_rows(path, Some(name), None).unwrap_err();
+        assert_eq!(error.code, 2);
+        assert_eq!(
+            error.lines,
+            [format!(
+                "{path} line 2: the family name '{name}' is also a person's name; its folder would be the \
+                 sample's. Give the family another name"
+            )]
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn par_is_bed() {
     let dir = std::env::temp_dir().join(format!("og-pedigree-par-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
