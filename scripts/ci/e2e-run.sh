@@ -315,7 +315,8 @@ within() {
   "$@" & pid=$!
   ( sleep "$secs"; echo over > "$over"; kill_tree "$pid" ) & wd=$!
   wait "$pid" || rc=$?
-  kill_tree "$wd"
+  # Once the watchdog records a timeout, let it finish stopping descendants.
+  if [ ! -s "$over" ]; then kill_tree "$wd"; fi
   wait "$wd" 2> /dev/null || true
   if [ -s "$over" ]; then rm -f "$over"; return 124; fi
   rm -f "$over"

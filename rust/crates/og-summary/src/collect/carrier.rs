@@ -1,7 +1,10 @@
 //! The sample's ClinVar carrier findings and their shared genotype assessment.
 
+use super::acmg::{same_allele, words};
 use super::assets::carrier_genes;
-use super::clinvar::{Floor, Hit, HitRecords, VarKey, condition_fields, obj, opt_int};
+use super::clinvar::{
+    Floor, Hit, HitRecords, VarKey, condition_fields, names_dominant_condition, obj, opt_int,
+};
 use super::phase::{self, Call, Context, Decision, Disease, Genotype, Quality, Rule};
 use super::text::{self, gt_field};
 use super::two_hits::{DeletionInputs, locus_records};
@@ -20,7 +23,65 @@ struct Raw {
     dp: Option<i128>,
     disease: Disease,
     aside: bool,
+    unverified: bool,
     item: IndexMap<String, Value>,
+}
+
+/// An explicit panel condition or a recognized name for that gene's condition.
+pub fn matches_condition(gene: &str, panel: &str, label: &str) -> bool {
+    let name = words(label);
+    if name.is_empty() {
+        return false;
+    }
+    let explicit = panel.split_once("; and ").map_or(panel, |(names, _)| names);
+    explicit
+        .split(';')
+        .any(|condition| words(condition) == name)
+        || match gene {
+            "GJB2" => is_dfnb1a(&name) || name == "autosomal recessive gjb2 related disorders",
+            "DMD" => matches!(
+                name.as_str(),
+                "duchenne muscular dystrophy" | "becker muscular dystrophy" | "dystrophinopathy"
+            ),
+            "HBB" => matches!(
+                name.as_str(),
+                "sickle cell disease"
+                    | "sickle cell anemia"
+                    | "sickle cell anaemia"
+                    | "sickle cell trait"
+                    | "hb ss disease"
+                    | "hbs disease"
+                    | "hemoglobin s disease"
+                    | "beta thalassemia"
+                    | "beta thalassemia trait"
+                    | "beta thalassemia major"
+                    | "beta thalassemia intermedia"
+            ),
+            _ => false,
+        }
+}
+
+/// Specific names for the same GJB2 recessive condition, after normalization.
+pub(super) fn is_dfnb1a(name: &str) -> bool {
+    matches!(
+        name,
+        "dfnb1a"
+            | "autosomal recessive nonsyndromic hearing loss 1a"
+            | "deafness autosomal recessive 1a"
+            | "nonsyndromic hearing loss recessive dfnb1a"
+    )
+}
+
+/// Canonical name used to compare two condition labels for one gene.
+pub fn condition_key(gene: &str, label: &str) -> String {
+    let name = words(label);
+    if gene == "GJB2" && is_dfnb1a(&name) {
+        "dfnb1a".to_owned()
+    } else if gene == "HBB" && name == "sickle cell anaemia" {
+        "sickle cell anemia".to_owned()
+    } else {
+        name
+    }
 }
 
 impl Carrier {
@@ -68,6 +129,9 @@ impl Carrier {
                 item.insert("gq".into(), opt_int(row.gq));
                 item.insert("dp".into(), opt_int(row.dp));
                 item.insert("low_confidence".into(), Value::Bool(row.low_confidence));
+                if let Some(reason) = row.call_evidence {
+                    item.insert("call_evidence".into(), Value::Str(reason.to_owned()));
+                }
                 item.insert("inheritance".into(), Value::Str(x.inheritance.clone()));
                 item.insert("condition".into(), Value::Str(x.condition.clone()));
                 if let Some(dom) = &x.dominant {
@@ -100,6 +164,9 @@ impl Carrier {
                     );
                     item.insert("name".into(), Value::Str(s.name.clone()));
                 }
+                let conditions = row.conditions.as_deref().unwrap_or_default();
+                let dominant = x.inheritance == "AR"
+                    && conditions.iter().any(|c| names_dominant_condition(&c.name));
                 groups.entry(g.to_owned()).or_default().push(items.len());
                 items.push(Raw {
                     key: key.clone(),
@@ -107,20 +174,19 @@ impl Carrier {
                     ad: gt_field(r, "AD"),
                     gq: row.gq,
                     dp: row.dp,
-                    disease: Disease::of(
-                        g,
-                        row.conditions.as_deref().unwrap_or_default(),
-                        |condition| {
-                            super::acmg::words(&condition.name) == super::acmg::words(&x.condition)
-                                || phenotypes.get(g).is_some_and(|p| p.matches(condition))
-                        },
-                    ),
+                    disease: Disease::of(g, conditions, |condition| {
+                        !dominant
+                            && (matches_condition(g, &x.condition, &condition.name)
+                                || phenotypes.get(g).is_some_and(|p| p.matches(condition)))
+                    }),
                     aside: sev.is_some(),
+                    unverified: row.call_evidence.is_some(),
                     item,
                 });
             }
         }
         let (evidence, read, unread) = locus_records(deletions);
+        let combined = phase::CombinedAlleles::from_hits(recs);
         let mut rows = Vec::new();
         for (gene, indexes) in &groups {
             let calls: Vec<_> = indexes
@@ -138,36 +204,76 @@ impl Carrier {
                             flagged: false,
                         },
                         disease: &raw.disease,
-                        excluded: raw.aside,
+                        excluded: raw.aside || raw.unverified,
                         specific: false,
                         predicted: false,
                     }
                 })
                 .collect();
-            let rule = if genes[gene].inheritance == "AR" {
+            let rule = if gene == "ABCD1" {
+                Rule::Hemizygous
+            } else if genes[gene].inheritance == "AR" {
                 Rule::Recessive
             } else {
                 Rule::Single
             };
-            let result = phase::evaluate(gene, &calls, &evidence, context, rule);
+            let mut result = phase::evaluate(gene, &calls, &evidence, context, rule, &combined);
+            let held_alternates: Vec<_> = indexes
+                .iter()
+                .map(|&i| &items[i])
+                .filter(|raw| {
+                    raw.unverified && !raw.aside && !raw.disease.mismatch && phase::has_alt(&raw.gt)
+                })
+                .map(|raw| &raw.key)
+                .collect();
+            for (call, row) in calls.iter().zip(&mut result.rows) {
+                if !call.excluded
+                    && !call.disease.mismatch
+                    && row.genotype == Genotype::Het
+                    && matches!(row.decision, None | Some(Decision::Unphased(_)))
+                    && held_alternates.iter().any(|key| {
+                        !same_allele(key, call.key) && !combined.shares_call_sequence(key, call.key)
+                    })
+                {
+                    // A distinct held allele needs confirmation before this can be called carrier-only.
+                    row.decision = Some(Decision::Unclear);
+                }
+            }
             rows.extend(indexes.iter().copied().zip(result.rows));
         }
         rows.sort_by_key(|(i, _)| *i);
         let (mut carriers, mut both, mut set_aside, mut uncertain) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for (raw, (_, row)) in items.into_iter().zip(rows) {
+        for (raw, (_, mut row)) in items.into_iter().zip(rows) {
+            if !raw.aside
+                && row.genotype == Genotype::Het
+                && context.verified_one_copy_x_het(&raw.key)
+            {
+                row.genotype = Genotype::Unknown;
+                row.decision = Some(Decision::Unclear);
+            }
             let mut item = raw.item;
             item.insert("genotype".into(), Value::Str(row.genotype.word().into()));
             item.insert("zygosity".into(), Value::Str(row.genotype.word().into()));
-            row.record(&mut item);
+            if !raw.unverified {
+                row.record(&mut item);
+            }
+            let mismatch = raw.disease.mismatch && row.genotype != Genotype::Reference;
+            if mismatch {
+                item.insert("carrier_condition_mismatch".into(), Value::Bool(true));
+            }
             let item = Value::Object(item);
             if raw.aside {
                 set_aside.push(item);
-            } else if row.decision == Some(Decision::Unclear) || row.genotype == Genotype::Unknown {
+            } else if mismatch
+                || raw.unverified
+                || row.decision == Some(Decision::Unclear)
+                || row.genotype == Genotype::Unknown
+            {
                 uncertain.push(item);
             } else {
                 match row.genotype {
-                    Genotype::Hom => both.push(item),
+                    Genotype::Hom | Genotype::Hemi => both.push(item),
                     Genotype::Het => carriers.push(item),
                     Genotype::Unknown | Genotype::Reference => {}
                 }
@@ -199,5 +305,75 @@ impl Carrier {
 
     pub fn to_json(&self) -> Value {
         self.0.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::Dir;
+
+    #[test]
+    fn gjb2_recessive_alias_passes_a_read_backed_trans_assessment() {
+        let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets");
+        let dir = Dir::new("gjb2-alias-phase");
+        let phase = dir.put(
+            "phase.tsv",
+            format!(
+                "{}\tCHROM\tPOS_1\tREF_1\tALT_1\tPOS_2\tREF_2\tALT_2\tGENE\tCIS_READS\tTRANS_READS\tPHASE\nS\tchr13\t20189400\tA\tT\t20189500\tG\tA\tGJB2\t0\t12\ttrans\n",
+                og_bam::comphet::PROVENANCE_COLUMN,
+            ),
+        );
+        let mut context = Context::production(assets);
+        context.source = phase::SourceSites::Supplied;
+        context.load_phase(&phase, "S", "phase.tsv").unwrap();
+        let hits = Ok((
+            Floor::default(),
+            [
+                ("20189400", "A", "T", "DFNB1A"),
+                ("20189500", "G", "A", "Deafness,_autosomal_recessive_1A"),
+            ]
+                .map(|(pos, reference, alternate, label)| {
+                    let info = format!(
+                        "GENEINFO=GJB2:1;CLNSIG=Pathogenic;CLNREVSTAT=criteria_provided,_multiple_submitters,_no_conflicts;CLNDN={label}"
+                    );
+                    [
+                        "chr13",
+                        pos,
+                        ".",
+                        reference,
+                        alternate,
+                        ".",
+                        "PASS",
+                        &info,
+                        "GT:GQ:DP:AD",
+                        "0/1:60:30:15,15",
+                    ]
+                    .map(str::to_owned)
+                    .to_vec()
+                })
+                .to_vec(),
+        ));
+        let deletions = DeletionInputs {
+            annotsv: Ok(None),
+            step35: Ok(None),
+        };
+        let result = Carrier::read_with_context(assets, &hits, &deletions, &context)
+            .unwrap()
+            .to_json();
+        let Value::Object(fields) = &result else {
+            panic!("{result:?}");
+        };
+        let Some(Value::Array(rows)) = fields.get("carriers") else {
+            panic!("{result:?}");
+        };
+        assert_eq!(rows.len(), 2, "{result:?}");
+        for row in rows {
+            assert!(
+                matches!(phase::interpretation(row), Some((phase::TWO, witness))
+                if witness == ["chr13:20189400 A>T", "chr13:20189500 G>A"]),
+                "{row:?}"
+            );
+        }
     }
 }

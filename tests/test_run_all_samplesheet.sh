@@ -31,6 +31,9 @@
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
+REPO_ROOT=$REPO
+# shellcheck source=fake-docker/variant-pair-fixture.bash
+. "${REPO}/tests/fake-docker/variant-pair-fixture.bash"
 RUN_ALL=${1:-${REPO}/scripts/run-all.sh}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -60,7 +63,8 @@ expect() {  # expect SAMPLE WHAT WANT
 
 # 1. A FASTQ run's row, after that run published the BAM, the VCF and the gVCF
 S="${G}/s1" B="${G}/s1/aligned/s1_sorted.bam" V="${G}/s1/vcf/s1.vcf.gz" GV="${G}/s1/vcf/s1.g.vcf.gz"
-touchf "${S}/fastq/s1_R1.fastq.gz" "${S}/fastq/s1_R2.fastq.gz" "$B" "${B}.bai" "$V" "${V}.tbi" "$GV" "${GV}.tbi"
+touchf "${S}/fastq/s1_R1.fastq.gz" "${S}/fastq/s1_R2.fastq.gz" "$B" "${B}.bai"
+seed_fixture_pair "$G" s1
 leftover s1 "${S}/fastq/s1_R1.fastq.gz,${S}/fastq/s1_R2.fastq.gz,,,,"; ended s1
 run s1
 expect s1 "a FASTQ row gives way to the BAM, VCF and gVCF its run published" \

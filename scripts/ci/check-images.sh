@@ -181,10 +181,10 @@ self_test() {
   # SAMTOOLS_IMAGE or MINIMAP2_IMAGE bumped (a Renovate PR) while the
   # alignment task's image still holds the old release.
   copy coupled-samtools
-  sed -i.bak -E 's|^(SAMTOOLS_IMAGE="[^"]*:)[^"]*"|\19.99"|' "${tmp}/coupled-samtools/versions.env"
+  sed -i.bak -E 's|^(SAMTOOLS_IMAGE="[^":]*:)[^"]*"|\19.99"|' "${tmp}/coupled-samtools/versions.env"
   expect coupled-samtools '^FAIL: MINIMAP2_SAMTOOLS_IMAGE says samtools=[0-9][^ ]* in its versions\.env comment, but SAMTOOLS_IMAGE is 9\.99:'
   copy coupled-minimap2
-  sed -i.bak -E 's|^(MINIMAP2_IMAGE="[^"]*:)[^"]*"|\19.99--h0_0"|' "${tmp}/coupled-minimap2/versions.env"
+  sed -i.bak -E 's|^(MINIMAP2_IMAGE="[^":]*:)[^"]*"|\19.99--h0_0"|' "${tmp}/coupled-minimap2/versions.env"
   expect coupled-minimap2 '^FAIL: MINIMAP2_SAMTOOLS_IMAGE says minimap2=[0-9][^ ]* in its versions\.env comment, but MINIMAP2_IMAGE is 9\.99:'
 
   # A module process with no selector in conf/containers.config.
@@ -195,7 +195,7 @@ self_test() {
 
   # A tag bumped in versions.env without running the generators.
   copy stale
-  sed -i.bak -E 's|^(MOSDEPTH_IMAGE="[^"]*:)[^"]*"|\19.99"|' "${tmp}/stale/versions.env"
+  sed -i.bak -E 's|^(MOSDEPTH_IMAGE="[^":]*:)[^"]*"|\19.99"|' "${tmp}/stale/versions.env"
   expect stale 'conf/containers.config does not match versions.env'
   expect stale 'docs/versions.md is out of date'
 

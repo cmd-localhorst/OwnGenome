@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use og_steps::consumer::export::{ExportArgs, export};
 use og_steps::consumer::zip::{DosDate, read_all};
 
+const GVCF_HEADER: &str = "##fileformat=VCFv4.2\n##contig=<ID=chr20,length=64444167>\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n";
+
 fn input(name: &str) -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../tests/parity/inputs/consumer")
@@ -75,10 +77,7 @@ fn a_negative_genotype_index_is_unreadable() {
         // One negative part is enough.
         "chr20\t180\t.\tA\tT\t30\tPASS\t.\tGT:GQ\t1/-1:30",
     ];
-    let text = format!(
-        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n{}\n",
-        body.join("\n")
-    );
+    let text = format!("{GVCF_HEADER}{}\n", body.join("\n"));
     let (calls, tsv) = run("rv_gt_negative_index_consumer", &text);
     let call = |id: &str| -> &str {
         &calls
@@ -101,9 +100,7 @@ fn a_negative_genotype_index_is_unreadable() {
 fn a_past_the_end_index_does_not_hide_the_reference_block() {
     let export_call = |label, gt| {
         let text = format!(
-            "##fileformat=VCFv4.2\n\
-             #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n\
-             chr20\t168\t.\tGTTT\tG,<*>\t30\tPASS\t.\tGT:GQ\t{gt}:30\n\
+            "{GVCF_HEADER}chr20\t168\t.\tGTTT\tG,<*>\t30\tPASS\t.\tGT:GQ\t{gt}:30\n\
              chr20\t169\t.\tT\t<*>\t0\t.\tEND=179\tGT:GQ\t0/0:30\n"
         );
         let (calls, _) = run(label, &text);

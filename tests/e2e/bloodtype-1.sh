@@ -5,24 +5,15 @@
 # each side) and over the RH locus (chr1:25.15-25.45 Mb) from GIAB's 60x
 # GRCh38 BAM, the file the fixture is cut from, on GIAB's S3 mirror; and it
 # takes HG002's genotypes at those sites from GIAB's v4.2.1 benchmark VCF,
-# which the fixture holds whole. What is expected comes from those published
-# calls and reads, not from a serological typing of HG002: no c.261 insertion
-# in ABO, so both chromosomes carry c.261delG (group O); two RHD copies by
-# depth (D+); Fya and Fyb (Fy(a+b+)); no c.578C>T (K-k+); Jkb on both (Jk(a-b+)).
-# ABO is also checked on the reads alone: under 10% of HG002's reads over c.261
-# carry the insertion an A or a B allele would show.
-# Then:
-#   - planted variants flip Duffy (the GATA box with one Fyb: Fy(a+b-)) and
-#     Kell (c.578C>T: K+k+);
-#   - the same reads without any RHD read (both copies deleted) give D-, and
-#     with half of them (one copy) D+ with one copy;
-#   - the VCF without a BAM gives RhD not determined, and ABO, with no
-#     record at any of its sites (HG002 matches GRCh38 there), not assessed:
-#     without reads nothing tells that from a VCF that does not cover ABO;
-#     Kidd, with GIAB's record at c.838, is still read;
+# which the fixture holds whole. These records are variants-only. Read depth
+# checks the RHD copy estimate and checks that absent genotypes remain unknown.
+# An independent read check confirms that an insertion at ABO c.261 is rare
+# in these reads. That coverage does not add a genotype to the VCF.
+# Then the case plants Duffy and Kell variants and simulates RHD deletions.
+# It also checks the same VCF without a BAM and with explicit synthetic ABO calls.
 #   - ABO c.1061delC written two bases right (GG>G) gives A2/A2 as the table's
 #     CG>C does, because step 41 left-aligns first (og on the VCF as written
-#     reads A1/A1, the control), and a C>A,G 1/2 at c.803 keeps its one B copy;
+#     cannot resolve the A subgroup), and a C>A,G 1/2 at c.803 keeps its one B copy;
 #   - that right-shifted VCF still gives A2/A2 read through a current .tbi,
 #     read from the start in plain gzip with no ##contig line and no index, and
 #     read from the start with a current .tbi beside a stale .csi (htslib loads
@@ -113,13 +104,11 @@ sample "$H" "${T}/truth.vcf.gz" "${T}/win.bam"
 step "$H"
 cat "${G}/${H}/bloodtype/${H}_bloodtype.tsv" 2>/dev/null
 check_eq "a row per system" "$(awk 'END {print NR - 1}' "${G}/${H}/bloodtype/${H}_bloodtype.tsv" 2>/dev/null)" 55
-check_eq "ABO: GIAB has no c.261 insertion, both alleles O.01" "$(cell "$H" ABO phenotype)/$(cell "$H" ABO genotype)" "O/O.01/O.01"
-check_eq "RhD: two RHD copies by depth" "$(cell "$H" RhD phenotype)" "D+"
-check "RhD genotype RHD/RHD" has '^RHD/RHD \(RHD copies by read depth (1\.[5-9]|2\.[0-4])' "$(cell "$H" RhD genotype)"
-check_eq "Duffy: GIAB's c.125G>A 0/1" "$(cell "$H" Duffy phenotype)" "Fy(a+b+)"
-check "Kell: no c.578C>T in GIAB's calls" has '^K-k\+ ' "$(cell "$H" Kell phenotype)"
+check_eq "ABO: GIAB has no genotype at c.261" "$(cell "$H" ABO phenotype)" "not determined"
+check_eq "RhD: pseudogene genotypes missing" "$(cell "$H" RhD phenotype)" "not determined"
+check "RhD retains the two-copy depth estimate" has '^RHD copies by read depth (1\.[5-9]|2\.[0-4])' "$(cell "$H" RhD genotype)"
+check_eq "Duffy: c.125G>A alone cannot establish expression" "$(cell "$H" Duffy phenotype)" "not determined"
 check_eq "Kidd: GIAB's c.838G>A 1/1" "$(cell "$H" Kidd phenotype)" "Jk(a-b+)"
-check_eq "ABO confidence (every site has reads)" "$(cell "$H" ABO confidence)" "high"
 check_eq "the evidence file has a row per site and per RhD region (the RHD row of bin/cn_loci.tsv)" \
   "$(awk 'END {print NR - 1}' "${G}/${H}/bloodtype/${H}_bloodtype_evidence.tsv" 2>/dev/null)" \
   "$(( $(grep -v '^#' "$MARKERS" | awk 'END {print NR - 1}') + $("${REPO}/bin/og" cn bed --locus RHD | wc -l) ))"
@@ -131,7 +120,7 @@ step "$P"
 check_eq "Duffy flips: the GATA box silences the one Fyb" "$(cell "$P" Duffy phenotype)" "Fy(a+b-)"
 check_eq "Duffy genotype" "$(cell "$P" Duffy genotype)" "FY*A/FY*B GATA"
 check "Kell flips: c.578C>T 0/1 is K+k+" has '^K\+k\+ ' "$(cell "$P" Kell phenotype)"
-check_eq "ABO is unchanged by the planted sites" "$(cell "$P" ABO phenotype)" "O"
+check_eq "ABO is unchanged by the planted sites" "$(cell "$P" ABO phenotype)" "not determined"
 
 # --- RHD deleted -------------------------------------------------------------------
 D="${SAMPLE}btd"
@@ -142,8 +131,8 @@ check "RhD genotype: both deleted" has '^RHD deleted/RHD deleted ' "$(cell "$D" 
 E="${SAMPLE}bth"
 sample "$E" "${T}/truth.vcf.gz" "${T}/het.bam"
 step "$E"
-check_eq "RhD with half the RHD reads: D+" "$(cell "$E" RhD phenotype)" "D+"
-check "RhD genotype: one copy deleted" has '^RHD/RHD deleted ' "$(cell "$E" RhD genotype)"
+check_eq "RhD with half the RHD reads and no pseudogene calls" "$(cell "$E" RhD phenotype)" "not determined"
+check "RhD retains the one-copy depth estimate" has '^RHD copies by read depth (0\.[5-9]|1\.[0-4])' "$(cell "$E" RhD genotype)"
 
 # --- no BAM ------------------------------------------------------------------------
 V="${SAMPLE}btv"
@@ -153,7 +142,7 @@ check_eq "without a BAM RhD is not determined" "$(cell "$V" RhD phenotype)" "not
 check "and the step says why" has 'No BAM .*RhD needs read depth' "$(cat "$STEP_LOG")"
 check_eq "without a BAM and with no ABO record, ABO is not assessed" \
   "$(cell "$V" ABO phenotype)/$(cell "$V" ABO confidence)" "not assessed/not assessed"
-check "and the note says why" has 'no VCF record at any of its 5 sites and no BAM' "$(cell "$V" ABO note)"
+check "and the note says why" has 'no VCF record or BAM depth at any of its 5 sites' "$(cell "$V" ABO note)"
 check_eq "control: Kidd, with GIAB's record at c.838, is read without a BAM" "$(cell "$V" Kidd phenotype)" "Jk(a-b+)"
 
 # --- an indel written further right, and a multi-allelic record ------------------------
@@ -196,9 +185,11 @@ ev() {
 # The realigned count of bcftools norm's summary in the last step's log.
 realigned() { awk -F'\t' '/realigned/ {split($2, n, "/"); print n[4]}' "$STEP_LOG"; }
 R="${SAMPLE}btr" L="${SAMPLE}btl" M="${SAMPLE}btm"
-bt_vcf "$R" 'chr9|133255671|.|GG|G|50|PASS|.|GT|1/1' 'chr9|133257521|.|T|TC|50|PASS|.|GT|1/1'
-bt_vcf "$L" 'chr9|133255669|.|CG|C|50|PASS|.|GT|1/1' 'chr9|133257521|.|T|TC|50|PASS|.|GT|1/1'
-bt_vcf "$M" 'chr9|133255928|.|C|A,G|50|PASS|.|GT|1/2' 'chr9|133257521|.|T|TC|50|PASS|.|GT|1/1'
+ref802='chr9|133255929|.|C|T|50|PASS|.|GT|0/0'
+ref803='chr9|133255928|.|C|G|50|PASS|.|GT|0/0'
+bt_vcf "$R" 'chr9|133255671|.|GG|G|50|PASS|.|GT|1/1' "$ref802" "$ref803" 'chr9|133257521|.|T|TC|50|PASS|.|GT|1/1'
+bt_vcf "$L" 'chr9|133255669|.|CG|C|50|PASS|.|GT|1/1' "$ref802" "$ref803" 'chr9|133257521|.|T|TC|50|PASS|.|GT|1/1'
+bt_vcf "$M" 'chr9|133255669|.|CG|C|50|PASS|.|GT|0/0' "$ref802" 'chr9|133255928|.|C|A,G|50|PASS|.|GT|1/2' 'chr9|133257521|.|T|TC|50|PASS|.|GT|1/1'
 export REF_FASTA="$REFBT"
 sample "$R" "${T}/${R}.vcf.gz" "${T}/win.bam"
 step "$R"
@@ -212,11 +203,11 @@ check_eq "the same deletion as the table writes it: nothing to move" "$(realigne
 check_eq "both forms give the same ABO row" "$(grep '^ABO' "${G}/${R}/bloodtype/${R}_bloodtype.tsv" 2>/dev/null)" \
   "$(grep '^ABO' "${G}/${L}/bloodtype/${L}_bloodtype.tsv" 2>/dev/null)"
 # Control: og on the right-shifted VCF as written, with the same depth, misses
-# the deletion (what step 41 gave before it left-aligned).
+# the deletion and leaves the subgroup unknown.
 "${REPO}/bin/og" bloodtype report --sample "$R" --vcf "${T}/${R}.vcf.gz" --markers "$MARKERS" \
   --depth "${G}/${R}/bloodtype/${R}_bloodtype_depth.tsv" --out "${T}/raw.tsv" --evidence "${T}/raw_evidence.tsv" > /dev/null
-check_eq "control: og on the VCF as written reads A1/A1" \
-  "$(awk -F'\t' '$1 == "ABO" {print $3}' "${T}/raw.tsv" 2>/dev/null)" "A1/A1"
+check_eq "control: og on the VCF as written leaves the A subgroup unresolved" \
+  "$(awk -F'\t' '$1 == "ABO" {print $3}' "${T}/raw.tsv" 2>/dev/null)" "A/A"
 sample "$M" "${T}/${M}.vcf.gz" "${T}/win.bam"
 step "$M"
 check_eq "C>A,G 1/2 at c.803 stays one record: one B copy" "$(ev "$M" ABO_803)" "called 1"

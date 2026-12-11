@@ -160,10 +160,12 @@ rm -f "${OD}/sample1.vcf.gz.tbi"
 run_expect 0 octopus-no-index "${SCRIPTS}/03d-octopus.sh" sample1
 [ "$(octopus_runs)" -eq 1 ] || fail "step 03d kept a VCF without its index"
 # Other INTERVALS call again.
+printf 'chr22\t50818468\t0\t60\t61\n' >> "${GENOME_DIR}/reference/GRCh38_no_alt_analysis_set.fasta.fai"
 : > "$FAKE_DOCKER_LOG"
 INTERVALS=chr22 run_expect 0 octopus-intervals "${SCRIPTS}/03d-octopus.sh" sample1
 [ "$(octopus_runs)" -eq 1 ] || fail "step 03d reused a whole-genome VCF for INTERVALS=chr22"
-docker_log_has ' octopus .* --regions chr22( |$)' "INTERVALS=chr22 did not reach Octopus"
+docker_log_has ' octopus .* --regions-file /genome/sample1/vcf_octopus/ploidy/001\.regions( |$)' \
+  "INTERVALS=chr22 did not reach Octopus"
 # A BAM replaced under the same size and time calls again.
 replace_bam placeholdeR
 : > "$FAKE_DOCKER_LOG"

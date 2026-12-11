@@ -32,6 +32,9 @@ GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 THREADS=${THREADS:-4}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/companion-input.sh
+. "$(dirname "$0")/lib/companion-input.sh"
+trap cleanup_input_validation EXIT
 validate_sample "$SAMPLE"
 require_image BCFTOOLS_IMAGE OG_IMAGE BEAGLE_IMAGE
 
@@ -77,17 +80,20 @@ GENO="${WORK}/genotypes.vcf"
 # The awk below reads the first sample column only, so a file with more than
 # one sample would give that person's ancestry under this sample's name: the
 # inner bash stops first unless the file holds exactly one sample.
-if [ -f "$GVCF" ] && [ -f "${GVCF}.tbi" ]; then
+prepare_variant_inputs "$VCF" "$GVCF" optional "$OUT"
+VCF=$CHECKED_VCF
+GVCF=$CHECKED_GVCF
+if [ -n "$GVCF" ]; then
   INPUT_KIND=gvcf
   echo "[1/5] Genotyping the panel's SNVs from the gVCF (${GVCF})..."
   # shellcheck disable=SC2016  # $1 to $3 belong to the inner bash
   CMD=(bash -euo pipefail -c 'n=$(bcftools query -l "$3" | wc -l | tr -d " "); [ "$n" -eq 1 ] || { echo "ERROR: $3 holds $n samples; step 26b reads a one-sample file (keep one with bcftools view -s <sample>)." >&2; exit 1; }; bcftools convert --gvcf2vcf -f "$1" -R "$2" -Ou "$3" | bcftools view -f PASS,. -T "$2" --trim-alt-alleles -i "GT!=\"mis\"" -Ov'
-       _ "$REF_FASTA_C" "${P}/panel/positions.tsv" "/genome/${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz")
+       _ "$REF_FASTA_C" "${P}/panel/positions.tsv" "$(cpath "$GVCF")")
 else
   INPUT_KIND=vcf
   echo "[1/5] No gVCF beside the VCF: genotyping the panel's SNVs from the VCF (${VCF})..."
   # shellcheck disable=SC2016  # $1 and $2 belong to the inner bash
-  CMD=(bash -euo pipefail -c 'n=$(bcftools query -l "$2" | wc -l | tr -d " "); [ "$n" -eq 1 ] || { echo "ERROR: $2 holds $n samples; step 26b reads a one-sample file (keep one with bcftools view -s <sample>)." >&2; exit 1; }; bcftools view -f PASS,. -T "$1" -Ov "$2"' _ "${P}/panel/positions.tsv" "/genome/${SAMPLE}/vcf/${SAMPLE}.vcf.gz")
+  CMD=(bash -euo pipefail -c 'n=$(bcftools query -l "$2" | wc -l | tr -d " "); [ "$n" -eq 1 ] || { echo "ERROR: $2 holds $n samples; step 26b reads a one-sample file (keep one with bcftools view -s <sample>)." >&2; exit 1; }; bcftools view -f PASS,. -T "$1" -Ov "$2"' _ "${P}/panel/positions.tsv" "$(cpath "$VCF")")
 fi
 run_in --cpus 2 --memory 4g "$BCFTOOLS_IMAGE" "${CMD[@]}" \
   | awk -F'\t' -v OFS='\t' -v sites="${PANEL}/panel/sites.tsv" -v counts="${WORK}/counts.tsv" '
@@ -116,7 +122,7 @@ echo "  ${N_GENO} of the panel's ${N_SITES} SNVs genotyped, ${N_HOMREF} of them 
 # alleles are common. Stop rather than report that.
 if [ "$INPUT_KIND" = vcf ] && [ "$(( N_HOMREF * 5 ))" -lt "$N_GENO" ]; then
   echo "ERROR: ${VCF} has reference calls (0/0) at only ${N_HOMREF} of the ${N_GENO} panel SNVs it genotypes." >&2
-  echo "  Step 26b needs the gVCF beside it (${GVCF}, step 03 writes it) or a VCF that holds reference calls" >&2
+  echo "  Step 26b needs a validated companion gVCF (step 03 writes one) or a VCF that holds reference calls" >&2
   echo "  (chip-to-vcf.sh output does): from variant sites alone the fractions would be biased." >&2
   exit 1
 fi

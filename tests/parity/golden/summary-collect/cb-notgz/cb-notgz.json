@@ -94,28 +94,18 @@
      "clinvar_checked": false,
      "high_impact": [
       {
-       "gene": "MYBPC3",
-       "variant": "chr11:47332000 G>A",
-       "consequence": "splice_donor_variant,intron_variant",
-       "transcript": "ANY",
+       "gene": "MUTYH",
+       "variant": "chr1:45332000 G>A",
+       "consequence": "stop_gained",
+       "transcript": "MANE",
        "frequency": "rare",
        "frequency_unknown": false,
        "weak_call": false,
-       "call_unverified": true,
        "call_note": null,
-       "gq": null,
-       "dp": null,
-       "ad": null,
-       "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
-       "rule": "All P and LP",
-       "rule_note": null,
-       "severity": null
+       "gq": 40,
+       "dp": 30,
+       "ad": "15,15",
+       "genotype": "het"
       },
       {
        "gene": "MSH2",
@@ -129,42 +119,7 @@
        "gq": 50,
        "dp": 30,
        "ad": "28,2",
-       "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
-       "rule": "All P and LP",
-       "rule_note": "A deletion of the 3' end of EPCAM silences MSH2 and counts as an MSH2 finding.",
-       "severity": null
-      }
-     ],
-     "high_impact_checked": true,
-     "high_impact_rare": 0,
-     "high_impact_weak": 1,
-     "high_impact_frequency_unknown": 0,
-     "high_impact_unverified": 1,
-     "structural": [],
-     "structural_checked": false,
-     "structural_note": null,
-     "not_reported": [
-      {
-       "gene": "MUTYH",
-       "variant": "chr1:45332000 G>A",
-       "consequence": "stop_gained",
-       "transcript": "MANE",
-       "frequency": "rare",
-       "frequency_unknown": false,
-       "weak_call": false,
-       "call_note": null,
-       "gq": 40,
-       "dp": 30,
-       "ad": "15,15",
-       "genotype": "het",
-       "source": "HIGH impact",
-       "reason": "MUTYH is reported for P and LP (2 variants)"
+       "genotype": "het"
       },
       {
        "gene": "HFE",
@@ -178,15 +133,35 @@
        "gq": 12,
        "dp": 5,
        "ad": "3,4",
-       "genotype": "unknown",
-       "interpretation": "two variants found, phase not determined; confirm with clinical testing",
-       "clinical_assessment": {
-        "version": 4,
-        "outcome": "unphased",
-        "witness": []
-       },
+       "genotype": "hom"
+      }
+     ],
+     "high_impact_checked": true,
+     "high_impact_rare": 1,
+     "high_impact_weak": 2,
+     "high_impact_frequency_unknown": 1,
+     "high_impact_unverified": 1,
+     "structural": [],
+     "structural_checked": false,
+     "structural_note": null,
+     "not_reported": [
+      {
+       "gene": "MYBPC3",
+       "variant": "chr11:47332000 G>A",
+       "consequence": "splice_donor_variant,intron_variant",
+       "transcript": "ANY",
+       "frequency": "rare",
+       "frequency_unknown": false,
+       "weak_call": false,
+       "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+       "call_unverified": true,
+       "call_note": null,
+       "gq": null,
+       "dp": null,
+       "ad": null,
+       "genotype": "het",
        "source": "HIGH impact",
-       "reason": "two variants found, phase not determined; confirm with clinical testing"
+       "reason": "No genotype quality or read depth. Confirm with clinical testing"
       }
      ],
      "two_hit_note": null

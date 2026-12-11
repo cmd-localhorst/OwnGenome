@@ -60,7 +60,7 @@ process PRS_PREPARE {
     def keep_amb = params.prs_keep_ambiguous.toString() == 'true' ? "--keep-ambiguous --reference ${reference}" : ''
     def academic = params.pgs_academic.toString() == 'true' ? '--academic' : ''
     """
-    og prs format --scores ${scoring_dir} --labels ${labels} --out pgs --alleles score_alleles.tsv ${keep_x} ${keep_amb} ${academic}
+    og prs format --scores ${scoring_dir} --labels ${labels} --out pgs --alleles score_alleles.tsv --allele-pairs ${keep_x} ${keep_amb} ${academic}
 
     og_tree=\$(og --tree-hash)
     printf '"%s":\\n    ubuntu: %s\\n    owngenome: %s\\n' "${task.process}" "${task.container.replaceFirst(/^[^:@]+[:@]/, '')}" "\$og_tree" > versions.yml
@@ -76,12 +76,7 @@ process PRS_PREPARE {
     """
 }
 
-// gvcf2vcf expands each reference block over a position into a 0/0 record
-// with the reference base, -T keeps the positions, --trim-alt-alleles drops
-// <*>, and a no-call is dropped, so a position without coverage stays
-// missing. A 0/0 record has ALT '.', which no allele matches: the awk sets
-// ALT to the position's first candidate (a score allele, the panel's ALT)
-// that is not the reference. The same commands as step 25.
+// Use the same reference-call floor and biallelic pairs as step 25.
 process PRS_SCORE_SITES {
     tag "$meta.id"
     label 'process_low'
@@ -103,9 +98,16 @@ process PRS_SCORE_SITES {
     task.ext.when == null || task.ext.when
 
     script:
-    def panel = panel_sites ? "cut -f1,2,4 ${panel_sites};" : ''
+    def panel = panel_sites ? "awk -F'\\t' -v OFS='\\t' '{print \$1, \$2, \$3, \$4, 0}' ${panel_sites};" : ''
+    def with_panel = panel_sites ? 1 : 0
+    def helpers = "${moduleDir}/../../../scripts/lib"
+    def panel_extract = file("${helpers}/gvcf-panel-sites.sh", checkIfExists: true).text
+    def reference_alleles = file("${helpers}/prs-reference-alleles.awk", checkIfExists: true).text
     """
-    { cat ${score_alleles}; ${panel} } | LC_ALL=C sort -u -k1,1 -k2,2n -k3,3 > alleles.tsv
+    {
+        ${panel}
+        awk -F'\\t' -v OFS='\\t' '{print \$1, \$2, \$3, \$4, 1}' ${score_alleles}
+    } | LC_ALL=C sort -u -k1,1 -k2,2n -k5,5 -k3,3 -k4,4 > alleles.tsv
     cut -f1,2 alleles.tsv | uniq > sites.tsv
     if [ ! -s sites.tsv ]; then
         echo "ERROR: no score position to genotype" >&2
@@ -115,18 +117,39 @@ process PRS_SCORE_SITES {
     if [ "${input_kind}" = vcf ]; then
         bcftools view -f PASS,. -T sites.tsv -Ov ${gvcf} | gzip -c > ${meta.id}_score_sites.vcf.gz
     else
-    bcftools convert --gvcf2vcf -f ${reference} -R sites.tsv -Ou ${gvcf} \\
-        | bcftools view -f PASS,. -T sites.tsv --trim-alt-alleles -i 'GT!="mis"' -Ov \\
-        | awk -F'\\t' -v OFS='\\t' -v alleles=alleles.tsv '
-            BEGIN { while ((getline l < alleles) > 0) { split(l, f, "\\t"); k = f[1] ":" f[2]; ea[k] = ea[k] " " f[3] } }
-            /^#/ { print; next }
-            \$5 == "." {
-                n = split(ea[\$1 ":" \$2], c, " ")
-                for (i = 1; i <= n; i++) if (c[i] != \$4) { \$5 = c[i]; break }
-            }
-            { print }' | gzip -c > ${meta.id}_score_sites.vcf.gz
+        cat > gvcf-panel-sites.sh <<'OG_GVCF_PANEL_SITES'
+${panel_extract}
+OG_GVCF_PANEL_SITES
+        cat > prs-reference-alleles.awk <<'OG_PRS_REFERENCE_ALLELES'
+${reference_alleles}
+OG_PRS_REFERENCE_ALLELES
+        # Read the reference span for each score insertion candidate. Keep the
+        # probe coordinates fixed and let bcftools supply the FASTA bases.
+        awk -F'\\t' -v OFS='\\t' '
+          BEGIN { print "##fileformat=VCFv4.2" }
+          NR == FNR {
+            lengths[\$1] = \$2
+            printf "##contig=<ID=%s,length=%s>\\n", \$1, \$2
+            next
+          }
+          FNR == 1 { print "#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO" }
+          \$5 == 1 && \$2 ~ /^[1-9][0-9]*\$/ && \$3 ~ /^[ACGT]+\$/ && \$4 ~ /^[ACGT]+\$/ {
+            if (length(\$3) == 1 && length(\$4) > 1 && substr(\$4, 1, 1) == \$3) n = length(\$4)
+            else if (length(\$4) == 1 && length(\$3) > 1 && substr(\$3, 1, 1) == \$4) n = length(\$3)
+            else next
+            if (!(\$1 in lengths) || \$2 + n - 1 > lengths[\$1]) next
+            unknown = sprintf("%*s", n, "")
+            gsub(/ /, "N", unknown)
+            print \$1, \$2, ".", unknown, ".", ".", ".", "."
+          }' ${reference_fai} alleles.tsv > reference-probes.vcf
+        bcftools norm --do-not-normalize --check-ref s -f ${reference} -Ou reference-probes.vcf \\
+            | bcftools query -f '%CHROM:%POS-%END\\t%REF\\n' > reference-windows.tsv
+        bash gvcf-panel-sites.sh ${reference} sites.tsv ${gvcf} \\
+            | awk -v pairs=alleles.tsv -v reference_windows=reference-windows.tsv \\
+                -v with_panel=${with_panel} -f prs-reference-alleles.awk \\
+            | gzip -c > ${meta.id}_score_sites.vcf.gz
     fi
-    rm -f alleles.tsv sites.tsv
+    rm -f alleles.tsv sites.tsv reference-probes.vcf reference-windows.tsv
 
     printf '"%s":\\n    bcftools: %s\\n' "${task.process}" "${task.container.replaceFirst(/^[^:@]+[:@]/, '')}" > versions.yml
     """

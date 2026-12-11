@@ -33,15 +33,19 @@
 //! POS is not a whole number, a record of fewer than 8 columns and a
 //! missing file are an `ERROR:` line and exit 1, not a traceback.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::io::BufRead;
 use std::io::{self, Write};
+use std::path::Path;
 
 use og_filters::TextLines;
 use og_filters::args::{self, ArgError, Spec};
 use og_pedigree::Par;
 
 use super::{
-    DEPTH_MIN_SIZE, OverlapIndex, Rdcn, Sex, SvKind, call_holds, depth_contradicts, first_gt,
+    DEPTH_MIN_SIZE, OverlapIndex, Rdcn, Sex, SvKind, call_holds, chrom_key, cnvpytor_exclusion,
+    delly_par, depth_contradicts, first_gt,
 };
 
 const USAGE: &str = "usage: og sv add-callers --base BASE.vcf[.gz]|- [--base-name NAME]
@@ -152,6 +156,8 @@ pub struct Opts {
 pub enum Error {
     /// A file that cannot be opened or read.
     Read(String, io::Error),
+    /// The native calls table name cannot be determined from this VCF name.
+    CnvpytorName(String),
     /// The PAR file could not be read.
     Par(String),
     /// A record of fewer than 8 columns: file and record number.
@@ -166,6 +172,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Read(p, e) => write!(f, "cannot read {p}: {}", og_filters::os_error(e, p)),
+            Error::CnvpytorName(p) => {
+                write!(f, "CNVpytor VCF name must end in .vcf or .vcf.gz: {p}")
+            }
             Error::Par(m) => write!(f, "{m}"),
             Error::Short(p, n) => write!(
                 f,
@@ -320,6 +329,63 @@ struct Taken {
     added: usize,
 }
 
+type CnvGaps = HashMap<(String, SvKind, i64, i64), f64>;
+
+/// CNVpytor 1.3.2 converts the fractional pN to an integer in its VCF.
+/// Read the original step-18 table rather than using that truncated field.
+fn cnvpytor_gaps(vcf: &str) -> Result<Option<CnvGaps>, Error> {
+    let path = Path::new(vcf);
+    let stem = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|file| {
+            file.strip_suffix(".vcf.gz")
+                .or_else(|| file.strip_suffix(".vcf"))
+        })
+        .filter(|stem| !stem.is_empty())
+        .ok_or_else(|| Error::CnvpytorName(vcf.to_owned()))?;
+    let native = path.with_file_name(format!("{stem}.txt"));
+    let read = |e| Error::Read(native.display().to_string(), e);
+    let input = match og_io::open(&native) {
+        Ok(input) => input,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(read(e)),
+    };
+    let mut gaps = CnvGaps::new();
+    for line in input.lines() {
+        let line = line.map_err(&read)?;
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let kind = match fields.first() {
+            Some(&"deletion") => SvKind::Del,
+            Some(&"duplication") => SvKind::Dup,
+            _ => continue,
+        };
+        let Some((chrom, coords)) = fields.get(1).and_then(|v| v.rsplit_once(':')) else {
+            continue;
+        };
+        let Some((start, end)) = coords.split_once('-') else {
+            continue;
+        };
+        let (Some(start), Some(end)) = (int(start), int(end)) else {
+            continue;
+        };
+        let Some(pn) = fields
+            .get(9)
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| (0.0..=1.0).contains(v))
+        else {
+            continue;
+        };
+        // pysam's pos is one greater than the 0-based start passed by the
+        // exporter, which subtracts one except at native position 1.
+        let pos = if start == 1 { 2 } else { start };
+        gaps.entry((chrom_key(chrom).to_ascii_uppercase(), kind, pos, end))
+            .and_modify(|previous| *previous = previous.max(pn))
+            .or_insert(pn);
+    }
+    Ok(Some(gaps))
+}
+
 /// Runs the step: the VCF to `out`, and the summary line it returns.
 pub fn run(o: &Opts, out: impl Write) -> Result<String, Error> {
     let mut header = Vec::new();
@@ -456,7 +522,8 @@ pub fn run(o: &Opts, out: impl Write) -> Result<String, Error> {
                 (Vec::new(), Vec::new())
             };
             let rdcn = Rdcn::from_format(&keys, &vals);
-            if depth_contradicts(kind, f[0], e - s, rdcn, o.sex, par.contains(f[0], s)) {
+            let in_par = delly_par(f[0], s, e, |chrom, pos| par.contains(chrom, pos));
+            if depth_contradicts(kind, f[0], e - s, rdcn, o.sex, in_par) {
                 no_depth += 1;
                 return false;
             }
@@ -470,8 +537,23 @@ pub fn run(o: &Opts, out: impl Write) -> Result<String, Error> {
         ));
     }
     if let Some(cnvpytor) = o.cnvpytor.as_deref() {
-        let mut keep = |_: &[&str], info: &Info, _: SvKind, _: (i64, i64)| {
-            info.float("pytorP1") < o.max_eval && info.float("pytorQ0") < o.max_q0
+        let native = cnvpytor_gaps(cnvpytor)?;
+        let mut unavailable = 0;
+        let mut excluded = 0;
+        let mut keep = |f: &[&str], info: &Info, kind: SvKind, (start, end): (i64, i64)| {
+            if !(info.float("pytorP1") < o.max_eval && info.float("pytorQ0") < o.max_q0) {
+                return false;
+            }
+            let key = (chrom_key(f[0]).to_ascii_uppercase(), kind, start, end);
+            let Some(&pn) = native.as_ref().and_then(|native| native.get(&key)) else {
+                unavailable += 1;
+                return false;
+            };
+            if cnvpytor_exclusion(f[0], start.into(), end.into(), Some(pn), o.sex).is_some() {
+                excluded += 1;
+                return false;
+            }
+            true
         };
         let t = take("cnvpytor", cnvpytor, &mut keep, &mut records)?;
         added_any |= t.added > 0;
@@ -482,6 +564,11 @@ pub fn run(o: &Opts, out: impl Write) -> Result<String, Error> {
             pycompat::fmt::general(o.max_q0, 6),
             t.added
         ));
+        if unavailable != 0 || excluded != 0 {
+            summary.push(format!(
+                "CNVpytor calls held for review: {unavailable} without matching native gap evidence and {excluded} on gaps, masked bands or female chrY"
+            ));
+        }
     }
 
     // Contig order: the header's ##contig lines (a contig listed twice

@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use og_summary::collect::acmg::{Phenotype, phenotypes};
+
 /// OwnHealth pads every gene span by this many bases on each side
 /// (`SPAN_PAD_BP` of its `sensitive.rs`).
 pub const SPAN_PAD_BP: u64 = 2_000;
@@ -55,6 +57,7 @@ pub struct Site {
 pub struct Panels {
     /// ACMG SF v3.3 genes and their inheritance.
     pub acmg: Vec<(String, String)>,
+    pub(crate) acmg_phenotypes: HashMap<String, Phenotype>,
     pub cpic: Vec<String>,
     pub carrier: Vec<Carrier>,
     /// OwnHealth's sensitive genes, with their group.
@@ -131,6 +134,10 @@ impl Panels {
                 col(&r, "inheritance", &f)?.to_owned(),
             ));
         }
+        p.acmg_phenotypes = assets
+            .to_str()
+            .and_then(|path| phenotypes(path).ok())
+            .unwrap_or_default();
         let f = oh.join("cpic_genes.tsv");
         for r in rows(&f)? {
             p.cpic.push(col(&r, "gene", &f)?.to_owned());

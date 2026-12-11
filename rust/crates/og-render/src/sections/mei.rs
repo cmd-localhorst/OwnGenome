@@ -1,5 +1,5 @@
 //! Step 50's mobile element insertions (MEGAnE): the calls per element,
-//! then each known disease insertion of the catalog, seen or not.
+//! then the status of the search near each known disease insertion.
 
 use pycompat::json::Value;
 use std::sync::LazyLock;
@@ -12,6 +12,27 @@ use crate::notes::MEI_NOTE;
 use crate::{html, text};
 
 const PATH: &str = "sections.mei.data.sites[]";
+pub const TAF1_CANDIDATE: &str = "nearby SVA candidate (insertion identity needs confirmation)";
+
+/// The site screen identifies the element class and proximity, not the
+/// sequence of the disease-associated TAF1 insertion.
+pub fn taf1_candidate(site: &Value) -> bool {
+    let Value::Object(site) = site else {
+        return false;
+    };
+    let status = site.get("status");
+    is_str(site.get("gene"), "TAF1")
+        && is_str(site.get("element"), "SVA")
+        && (is_str(status, "seen") || is_str(status, "nearby call (unconfirmed)"))
+}
+
+fn site_cell(site: &Value, key: &str) -> Result<String, Malformed> {
+    if key == "status" && taf1_candidate(site) {
+        Ok(TAF1_CANDIDATE.to_owned())
+    } else {
+        py(need(site, key, PATH)?)
+    }
+}
 
 /// The catalog caveat with the same status wording as the site table.
 pub fn note() -> &'static str {
@@ -55,7 +76,7 @@ fn counts(d: &Section<'_>) -> Result<String, Malformed> {
 pub fn lines(d: &Section<'_>) -> Result<Vec<String>, Malformed> {
     let mut out = vec![format!("Insertions called: {}", counts(d)?)];
     for x in sites(d)? {
-        let f = |k: &str| need(x, k, PATH).and_then(py);
+        let f = |k: &str| site_cell(x, k);
         let call = need(x, "call", PATH)?;
         let call = if is_str(Some(call), ".") {
             String::new()
@@ -118,7 +139,7 @@ pub fn html(s: &Summary) -> Result<HtmlPart, Malformed> {
                 "mean_depth",
                 "call",
             ] {
-                row.push(Cell::Text(py(need(x, k, PATH)?)?));
+                row.push(Cell::Text(site_cell(x, k)?));
             }
             rows.push(row);
         }
@@ -146,4 +167,26 @@ pub fn html(s: &Summary) -> Result<HtmlPart, Malformed> {
         cards: vec![html::card(&d, card)?],
         files: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taf1_site_renders_raw_and_normalized_calls_as_candidates() {
+        for status in ["seen", "nearby call (unconfirmed)"] {
+            let site = pycompat::json::loads(&format!(
+                r#"{{"gene":"TAF1","element":"SVA","status":"{status}"}}"#
+            ))
+            .unwrap();
+            assert_eq!(site_cell(&site, "status").unwrap(), TAF1_CANDIDATE);
+        }
+
+        let filtered = pycompat::json::loads(
+            r#"{"gene":"TAF1","element":"SVA","status":"call filtered out"}"#,
+        )
+        .unwrap();
+        assert_eq!(site_cell(&filtered, "status").unwrap(), "call filtered out");
+    }
 }

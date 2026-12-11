@@ -5,14 +5,18 @@
 
 use super::clinvar::{obj, opt_int, opt_s};
 use super::model::{Section, State};
+use super::scan::FolderIndex;
 use super::sections::Data;
 use super::text::{self, cell, stripped};
 use indexmap::IndexMap;
-use og_steps::pgx_rules::{is_call, same_diplotype};
-use og_steps::pypgx_summary::{LOW_GQ, NOT_CALLABLE};
+use og_steps::pgx_rules::{CYP2D6_GT_OK, is_call, same_diplotype};
+use og_steps::pypgx_summary::{LOW_GQ, NOT_CALLABLE, cyp2d6_phenotype};
 use pycompat::csv::DictRow;
 use pycompat::json::Value;
 use pycompat::text::{lower, strip, upper};
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 
 /// The label of pypgx's CYP2D6 call when it is the only usable one.
 pub const PROBABLE: &str = "probable (one caller: pypgx)";
@@ -44,6 +48,81 @@ fn get_default(r: &DictRow, key: &str) -> Value {
 /// `row[key]` as JSON: a `KeyError` note without the column.
 fn need(r: &DictRow, key: &str) -> Result<Value, String> {
     text::need(r, key).map(opt_s)
+}
+
+/// Identity and timestamps of the file that supplied an output. Comparing
+/// both timestamps, size, and inode catches edits and atomic replacements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PgxFileStamp {
+    identity: (u64, u64),
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl PgxFileStamp {
+    pub(super) fn from_metadata(meta: &Metadata) -> Self {
+        Self {
+            identity: (meta.dev(), meta.ino()),
+            size: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+
+    pub(super) fn mtime_ns(self) -> i128 {
+        i128::from(self.modified.0) * 1_000_000_000 + i128::from(self.modified.1)
+    }
+
+    pub(super) fn mtime(self) -> f64 {
+        pycompat::mtime::from_parts(self.modified.0, self.modified.1)
+    }
+}
+
+fn read_stamped<T>(
+    path: &str,
+    io_note: impl Fn(&io::Error) -> String,
+    read: impl FnOnce(&File, PgxFileStamp) -> Result<T, String>,
+) -> Result<(T, PgxFileStamp), String> {
+    let file = File::open(path).map_err(|e| io_note(&e))?;
+    let stamp = || {
+        file.metadata()
+            .map(|m| PgxFileStamp::from_metadata(&m))
+            .map_err(|e| io_note(&e))
+    };
+    let before = stamp()?;
+    let data = read(&file, before)?;
+    if stamp()? != before {
+        return Err(format!(
+            "{} changed while it was being read. Try again.",
+            crate::basename(path)
+        ));
+    }
+    Ok((data, before))
+}
+
+fn text_open_note(path: &str, error: &io::Error) -> String {
+    text::ReadError::Os(crate::os_error(error, path)).note()
+}
+
+fn text_reader(path: &str, file: &File) -> Result<Box<dyn io::BufRead>, String> {
+    file.try_clone()
+        .and_then(og_io::reader)
+        .map_err(|e| text_open_note(path, &e))
+}
+
+fn rows_from_file(path: &str, file: &File) -> Result<Vec<DictRow>, String> {
+    text::rows_from(text_reader(path, file)?).map_err(|e| e.note())
+}
+
+pub(super) fn read_pharmcat_report(path: &str) -> Result<(Vec<u8>, PgxFileStamp), String> {
+    let io_note =
+        |e: &io::Error| format!("{}: {}", crate::basename(path), crate::os_error(e, path));
+    read_stamped(path, io_note, |mut file, _| {
+        let mut raw = Vec::new();
+        file.read_to_end(&mut raw).map_err(|e| io_note(&e))?;
+        Ok(raw)
+    })
 }
 
 // --- PharmCAT ------------------------------------------------------------------------
@@ -80,8 +159,11 @@ fn json_load(raw: &str) -> Result<Value, String> {
 
 impl PharmCat {
     pub fn read(path: &str) -> Result<PharmCat, String> {
-        let raw = std::fs::read(path)
-            .map_err(|e| format!("{}: {}", crate::basename(path), crate::os_error(&e, path)))?;
+        let (raw, _) = read_pharmcat_report(path)?;
+        Self::from_bytes(path, raw)
+    }
+
+    pub(super) fn from_bytes(path: &str, raw: Vec<u8>) -> Result<PharmCat, String> {
         let body = String::from_utf8(raw)
             .map_err(|e| format!("{}: 'utf-8' codec can't decode: {e}", crate::basename(path)))?;
         let data = json_load(&body).map_err(|e| format!("{}: {e}", crate::basename(path)))?;
@@ -128,7 +210,66 @@ impl Cpic {
     /// `sec_cpic`: the phenotype table and, beside it, the recommendation
     /// text's parse failure and warnings.
     pub fn read(path: &str, s: &str) -> Result<Cpic, String> {
-        let genes: Vec<CpicGene> = rows_or_note(path)?
+        let rows = rows_or_note(path)?;
+        let rec = Self::recommendations_path(path, s);
+        let lines = if crate::is_file(&rec) {
+            text::lines(&rec).map_err(|e| e.note())?
+        } else {
+            Vec::new()
+        };
+        Ok(Self::from_outputs(&rows, &lines))
+    }
+
+    fn recommendations_path(path: &str, s: &str) -> String {
+        crate::join(
+            text::dirname(path),
+            &format!("{s}_cpic_recommendations.txt"),
+        )
+    }
+
+    pub(super) fn read_with_index(
+        path: &str,
+        s: &str,
+        index: &FolderIndex,
+        report_mtime: Option<i128>,
+    ) -> Result<(Cpic, PgxFileStamp), String> {
+        let check = |stamp: PgxFileStamp| {
+            if report_mtime.is_some_and(|report| stamp.mtime_ns() < report) {
+                Err(
+                    "CPIC output predates the selected PharmCAT report. Run step 27 again."
+                        .to_owned(),
+                )
+            } else {
+                Ok(())
+            }
+        };
+        let (rows, stamp) = read_stamped(
+            path,
+            |e| text_open_note(path, e),
+            |file, stamp| {
+                check(stamp)?;
+                rows_from_file(path, file)
+            },
+        )?;
+        let rec = Self::recommendations_path(path, s);
+        let lines = if index.is_file(&rec) {
+            let (lines, _) = read_stamped(
+                &rec,
+                |e| text_open_note(&rec, e),
+                |file, stamp| {
+                    check(stamp)?;
+                    text::lines_from(text_reader(&rec, file)?).map_err(|e| e.note())
+                },
+            )?;
+            lines
+        } else {
+            Vec::new()
+        };
+        Ok((Self::from_outputs(&rows, &lines), stamp))
+    }
+
+    fn from_outputs(rows: &[DictRow], recommendations: &[String]) -> Cpic {
+        let genes: Vec<CpicGene> = rows
             .iter()
             .map(|r| CpicGene {
                 gene: get_default(r, "Gene"),
@@ -137,28 +278,22 @@ impl Cpic {
                 status: get_default(r, "Status"),
             })
             .collect();
-        let rec = crate::join(
-            text::dirname(path),
-            &format!("{s}_cpic_recommendations.txt"),
-        );
         let (mut warnings, mut failed) = (Vec::new(), false);
-        if crate::is_file(&rec) {
-            for line in text::lines(&rec).map_err(|e| e.note())? {
-                if line.contains("PARSING FAILED") {
-                    failed = true;
-                }
-                let t = strip(&line, None);
-                if let Some(w) = t.strip_prefix("WARNING:") {
-                    warnings.push(strip(w, None).to_owned());
-                }
+        for line in recommendations {
+            if line.contains("PARSING FAILED") {
+                failed = true;
+            }
+            let t = strip(line, None);
+            if let Some(w) = t.strip_prefix("WARNING:") {
+                warnings.push(strip(w, None).to_owned());
             }
         }
         let parse_failed = failed || genes.is_empty();
-        Ok(Cpic {
+        Cpic {
             genes,
             parse_failed,
             warnings,
-        })
+        }
     }
 
     fn count(&self, status: &str) -> Value {
@@ -235,6 +370,7 @@ pub struct Pypgx {
     pub depth_check: Option<IndexMap<String, String>>,
     /// conflicts, one_tool_only, concordant.
     pub comparison: Option<[usize; 3]>,
+    unresolved_comparisons: usize,
 }
 
 /// A JSON object key from a cell that may be `None` (`json.dumps` writes `null`).
@@ -244,7 +380,80 @@ fn key_text(v: Option<&str>) -> String {
 
 impl Pypgx {
     pub fn read(path: &str, s: &str) -> Result<Pypgx, String> {
-        let rows = rows_or_note(path)?;
+        let index = FolderIndex::default();
+        let mut data = Self::from_rows(path, s, &index, &rows_or_note(path)?)?;
+        let comp = Self::comparison_path(path, s);
+        if index.is_file(&comp) {
+            data.count_comparison(&rows_or_note(&comp)?);
+        }
+        Ok(data)
+    }
+
+    fn comparison_path(path: &str, s: &str) -> String {
+        crate::join(text::dirname(path), &format!("{s}_pharmcat_comparison.tsv"))
+    }
+
+    pub(super) fn read_with_index(
+        path: &str,
+        s: &str,
+        index: &FolderIndex,
+        report_mtime: Option<i128>,
+    ) -> Result<(Pypgx, PgxFileStamp), String> {
+        let (rows, stamp) = read_stamped(
+            path,
+            |e| text_open_note(path, e),
+            |file, _| rows_from_file(path, file),
+        )?;
+        let mut data = Self::from_rows(path, s, index, &rows)?;
+        let comp = Self::comparison_path(path, s);
+        if let Some(report) = report_mtime
+            && index.is_file(&comp)
+        {
+            let minimum = report.max(stamp.mtime_ns());
+            // The comparison is optional. A stale or unreadable copy
+            // cannot establish agreement and does not hide step 32 itself.
+            let rows = read_stamped(
+                &comp,
+                |e| text_open_note(&comp, e),
+                |file, stamp| {
+                    if stamp.mtime_ns() < minimum {
+                        return Ok(None);
+                    }
+                    rows_from_file(&comp, file).map(Some)
+                },
+            )
+            .ok()
+            .and_then(|(rows, _)| rows);
+            if let Some(rows) = rows
+                && fs::metadata(path).is_ok_and(|meta| PgxFileStamp::from_metadata(&meta) == stamp)
+            {
+                data.count_comparison(&rows);
+            }
+        }
+        Ok((data, stamp))
+    }
+
+    fn count_comparison(&mut self, rows: &[DictRow]) {
+        let (mut conflicts, mut one_tool, mut concordant, mut unresolved) = (0, 0, 0, 0);
+        for row in rows {
+            match cell(row, "Match") {
+                Some("No") => conflicts += 1,
+                Some("pypgx only" | "PharmCAT only") => one_tool += 1,
+                Some("Yes") => concordant += 1,
+                Some("unresolved") => unresolved += 1,
+                _ => {}
+            }
+        }
+        self.comparison = Some([conflicts, one_tool, concordant]);
+        self.unresolved_comparisons = unresolved;
+    }
+
+    fn from_rows(
+        path: &str,
+        s: &str,
+        index: &FolderIndex,
+        rows: &[DictRow],
+    ) -> Result<Pypgx, String> {
         // A called gene is one whose diplotype is a call by
         // `og_steps::pgx_rules::is_call`, the rule of step 32's Status column
         // and of step 36: `*1/Indeterminate`, one allele or several
@@ -256,7 +465,7 @@ impl Pypgx {
         let cyp_row = rows.iter().find(|r| cell(r, "Gene") == Some("CYP2D6"));
         let cyp = cyp_row.and_then(|r| cell(r, "Diplotype")).unwrap_or("");
         let mut cnv_call = IndexMap::new();
-        for r in &rows {
+        for r in rows {
             let status = stripped(r, "Status");
             if upper(stripped(r, "Source")) != "BAM" || status == NOT_CALLABLE {
                 continue;
@@ -309,7 +518,7 @@ impl Pypgx {
         });
         let dir = text::dirname(path);
         let dc = crate::join(dir, &format!("{s}_cyp2d6_depth_check.tsv"));
-        let depth_check = if crate::is_file(&dc) {
+        let depth_check = if index.is_file(&dc) {
             let mut kv: IndexMap<String, String> = IndexMap::new();
             for line in text::lines(&dc).map_err(|e| e.note())? {
                 if let Some((k, v)) = line.split_once('\t') {
@@ -325,19 +534,6 @@ impl Pypgx {
         } else {
             None
         };
-        let comp = crate::join(dir, &format!("{s}_pharmcat_comparison.tsv"));
-        let comparison = if crate::is_file(&comp) {
-            let c = rows_or_note(&comp)?;
-            let n =
-                |f: &dyn Fn(Option<&str>) -> bool| c.iter().filter(|r| f(cell(r, "Match"))).count();
-            Some([
-                n(&|m| m == Some("No")),
-                n(&|m| matches!(m, Some("pypgx only" | "PharmCAT only"))),
-                n(&|m| m == Some("Yes")),
-            ])
-        } else {
-            None
-        };
         Ok(Pypgx {
             genes_total: rows.len(),
             genes_called: called,
@@ -347,7 +543,8 @@ impl Pypgx {
             low_gq,
             cyp2d6_evidence,
             depth_check,
-            comparison,
+            comparison: None,
+            unresolved_comparisons: 0,
         })
     }
 
@@ -391,14 +588,18 @@ impl Pypgx {
             );
         }
         if let Some([c, o, y]) = self.comparison {
-            m.insert(
-                "comparison".into(),
-                obj([
-                    ("conflicts", Value::Int(c as i128)),
-                    ("one_tool_only", Value::Int(o as i128)),
-                    ("concordant", Value::Int(y as i128)),
-                ]),
-            );
+            let mut counts = vec![
+                ("conflicts", Value::Int(c as i128)),
+                ("one_tool_only", Value::Int(o as i128)),
+                ("concordant", Value::Int(y as i128)),
+            ];
+            if self.unresolved_comparisons > 0 {
+                counts.push((
+                    "unresolved",
+                    Value::Int(self.unresolved_comparisons as i128),
+                ));
+            }
+            m.insert("comparison".into(), obj(counts));
         }
         Value::Object(m)
     }
@@ -470,6 +671,15 @@ pub struct Cyp2d6 {
     pub probable: Option<Probable>,
 }
 
+/// The PyPGx evidence needed to keep a probable, one-caller CYP2D6 call.
+pub fn verified_cyp2d6_evidence(
+    depth_status: Option<&str>,
+    defining_filter: Option<&str>,
+    quality: Option<&str>,
+) -> bool {
+    depth_status == Some("ok") && defining_filter == Some("PASS") && quality == Some(CYP2D6_GT_OK)
+}
+
 /// `probable_cyp2d6`: pypgx's call when it is the only usable one.
 fn probable(
     diplotype: &str,
@@ -486,21 +696,13 @@ fn probable(
     {
         return None;
     }
-    if depth_status.is_some_and(|d| d != "ok") {
-        return None;
-    }
-    let [phenotype, filter, quality] = evidence.cloned().unwrap_or_default();
-    // A row without the evidence passes None, which neither list holds.
-    let have = evidence.is_some();
-    if !have
-        || !matches!(filter.as_str(), "PASS" | "none")
-        || !matches!(quality.as_str(), "ok" | "N/A")
-    {
+    let [_, filter, quality] = evidence?;
+    if !verified_cyp2d6_evidence(depth_status, Some(filter), Some(quality)) {
         return None;
     }
     Some(Probable {
         diplotype: strip(diplotype, None).to_owned(),
-        phenotype: strip(&phenotype, None).to_owned(),
+        phenotype: cyp2d6_phenotype(diplotype)?.to_owned(),
     })
 }
 
@@ -691,7 +893,7 @@ mod tests {
     fn pypgx_alone_is_probable_only_on_clean_evidence() {
         let ev = |filter: &str, quality: &str| {
             Some([
-                "Normal Metabolizer".to_owned(),
+                "Ultrarapid Metabolizer".to_owned(),
                 filter.to_owned(),
                 quality.to_owned(),
             ])
@@ -701,30 +903,33 @@ mod tests {
             filter: Some(f.into()),
         };
         let p = |e: Option<[String; 3]>, c: Option<&Cyrius>, depth: &str| {
-            probable("*1/*2", e.as_ref(), c, Some(depth))
+            probable("*2x2/*41", e.as_ref(), c, Some(depth))
         };
         assert_eq!(
-            p(ev("PASS", "ok"), None, "ok"),
+            p(ev("PASS", CYP2D6_GT_OK), None, "ok"),
             Some(Probable {
-                diplotype: "*1/*2".into(),
+                diplotype: "*2x2/*41".into(),
                 phenotype: "Normal Metabolizer".into()
             })
         );
         let none = cy("None", "Not_assigned_to_haplotypes");
         assert!(
-            p(ev("PASS", "ok"), Some(&none), "ok").is_some(),
+            p(ev("PASS", CYP2D6_GT_OK), Some(&none), "ok").is_some(),
             "Cyrius ran, no call"
         );
         assert!(
-            p(ev("PASS", "ok"), None, "unreliable").is_none(),
+            p(ev("PASS", CYP2D6_GT_OK), None, "unreliable").is_none(),
             "a failed depth check"
         );
-        let call = cy("*1/*2", "PASS");
+        let call = cy("*2x2/*41", "PASS");
         assert!(
-            p(ev("PASS", "ok"), Some(&call), "ok").is_none(),
+            p(ev("PASS", CYP2D6_GT_OK), Some(&call), "ok").is_none(),
             "two callers decide"
         );
         for (filter, quality) in [
+            ("PASS", "ok"),
+            ("none", "N/A"),
+            ("PASS", "CYP2D6 reference allele not verified"),
             ("PASS", "low-confidence: check the reads"),
             ("not PASS: chr22:42128945 C>T RefCall", "ok"),
             ("not in pypgx's table: *99", "ok"),
@@ -739,7 +944,9 @@ mod tests {
             p(None, None, "ok").is_none(),
             "a summary without the columns"
         );
-        assert!(probable("None", ev("PASS", "ok").as_ref(), None, None).is_none());
+        let verified = ev("PASS", CYP2D6_GT_OK);
+        assert!(probable("*2x2/*41", verified.as_ref(), None, None).is_none());
+        assert!(probable("None", verified.as_ref(), None, Some("ok")).is_none());
     }
 
     /// Step 27's phenotypes table with these rows, read as the summary reads

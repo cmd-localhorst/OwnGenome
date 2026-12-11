@@ -231,6 +231,10 @@ fn red(what: &str, seen: &dyn std::fmt::Debug) {
 
 /// `og live results -` with `summary` on stdin and `args` after it.
 fn og_results(og: &Path, summary: &str, args: &[&str]) -> Value {
+    // These synthetic inputs represent filtered summaries and have no sample directory.
+    let mut summary = loads(summary).unwrap();
+    obj(&mut summary).insert("secondary_findings".into(), Value::Bool(false));
+    let input = dumps(&summary, &Default::default()).unwrap();
     let mut child = Command::new(og)
         .args(["live", "results", "-"])
         .args(args)
@@ -243,7 +247,7 @@ fn og_results(og: &Path, summary: &str, args: &[&str]) -> Value {
         .stdin
         .take()
         .unwrap()
-        .write_all(summary.as_bytes())
+        .write_all(input.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(
@@ -1988,7 +1992,17 @@ impl LiveServe {
             child: Command::new(og)
                 // The report fixture stays independent of the runner's changing disk usage.
                 .env("OWNGENOME_DISK_WARN_PERCENT", "invalid")
-                .args(["live", "serve", "--port", "0", "--quiet", "--root"])
+                // Port 0 for the ingest listener too: its default, 8788, may be taken.
+                .args([
+                    "live",
+                    "serve",
+                    "--port",
+                    "0",
+                    "--ingest-port",
+                    "0",
+                    "--quiet",
+                    "--root",
+                ])
                 .arg(root)
                 .arg("--state-dir")
                 .arg(state)
@@ -3134,10 +3148,8 @@ fn families_live_page() {
 
     let fam = root.join("family_a");
     let tsv = fam.join("couple_father_a_mother_a.tsv");
-    let mut text = fs::read_to_string(&tsv)
-        .unwrap()
-        .replace("\tshared\t25%\t", "\tshared\t1 in 4 per pregnancy\t");
-    text.push_str("GENE4\tAR\tACMG\tinvented condition four\tshared\t1 in 2 per pregnancy\tfather_a\tinvented finding\tmother_a\tinvented finding\tinvented\n");
+    let mut text = fs::read_to_string(&tsv).unwrap();
+    text.push_str("GENE4\tAR\tACMG\tinvented condition four\tshared\t1 in 2 inherit both changes (conditional)\tfather_a\tinvented finding\tmother_a\tinvented finding\tinvented\t.\n");
     fs::write(&tsv, text).unwrap();
     let secret = scratch.path().join("outside-folder-name.tsv");
     fs::write(
@@ -3171,16 +3183,53 @@ fn families_live_page() {
         "var k = document.querySelector('div[data-shared=GENE1] .kids4 .grid4'); k ? k.children.length : -1",
     );
     assert_eq!(four, Value::Int(4));
-    pass("browser: a 1-in-4 shared row draws the four children");
+    pass("browser: a two-heterozygote shared row draws the four children");
+    // GENE4 has no two-heterozygote model: no drawing, and its table row
+    // gives the screen's chance in words.
     let two = words(&eval(
         b,
-        "var d = document.querySelector('div[data-shared=GENE4]'); d ? [!!d.querySelector('.kids4'), d.textContent].join('|') : ''",
+        "var d = document.querySelector('div[data-shared=GENE4]'); var r = Array.from(document.querySelectorAll('#ch-couples tbody tr')).filter(function (t) { return t.textContent.indexOf('GENE4') >= 0; }); d ? [!!d.querySelector('.kids4'), r.map(function (t) { return t.textContent; }).join()].join('|') : ''",
     ));
     assert!(
-        two.starts_with("false|") && two.contains("1 in 2 per pregnancy"),
+        two.starts_with("false|") && two.contains("1 in 2 inherit both changes (conditional)"),
         "{two}"
     );
-    pass("browser: a 1-in-2 shared row gives the chance in words, without the drawing");
+    pass(
+        "browser: a shared row without the two-heterozygote model gives the chance in words, without the drawing",
+    );
+    // A table step 39 wrote before genotype_model, in its old words: no
+    // drawing, even at 1 in 4; the card asks for step 39 again and the
+    // table's chance cell says the assessment needs an update.
+    let current = fs::read_to_string(&tsv).unwrap();
+    fs::write(
+        &tsv,
+        "gene\tinheritance\tlists\tcondition\tresult\toffspring_risk\tpartner_a\tfindings_a\tpartner_b\tfindings_b\texplanation\n\
+         GENE1\tAR\tACMG\tinvented condition one\tshared\t1 in 4 per pregnancy\tfather_a\tinvented finding\tmother_a\tinvented finding\tinvented\n",
+    )
+    .unwrap();
+    go(b, &run_url(&base, "family_a"));
+    wait(
+        b,
+        &format!(
+            "{FAMILY_READY} && !!document.querySelector('div[data-shared=GENE1]') && !document.querySelector('div[data-shared=GENE4]')"
+        ),
+    );
+    let card = words(&eval(
+        b,
+        "var d = document.querySelector('div[data-shared=GENE1]'); d ? [!!d.querySelector('.kids4'), d.textContent].join('|') : ''",
+    ));
+    assert!(
+        card.starts_with("false|")
+            && card.contains("Rerun step 39 for a condition-specific assessment."),
+        "{card}"
+    );
+    let chance = words(&eval(
+        b,
+        "var r = Array.from(document.querySelectorAll('#ch-couples tbody tr')).filter(function (t) { return t.textContent.indexOf('GENE1') >= 0; })[0]; r ? r.cells[3].textContent : ''",
+    ));
+    assert_eq!(chance, "Assessment needs update");
+    pass("browser: a table without genotype_model draws nothing and asks for step 39 again");
+    fs::write(&tsv, current).unwrap();
     let de_novo = words(&eval(
         b,
         "var p = document.querySelector('details[data-child=child_a] p[data-trio=de_novo]'); p && p.textContent",

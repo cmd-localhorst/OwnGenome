@@ -192,14 +192,77 @@ if command -v nextflow >/dev/null; then
   NF="${CASE_TMP}/nf"
   rm -rf "$NF" && mkdir -p "$NF"
   V="${GENOME_DIR}/${SAMPLE}/vcf/${SAMPLE}.vcf.gz"
+  # Keep the source BAM's sequence order in the reduced FASTA. For contigs
+  # absent from the BAM, retain the FASTA order after the shared contigs.
+  # Re-encode the SAM after removing unused dictionary entries.
+  SOURCE_BAM="${P}/aligned_longread/${P}_sorted.bam"
+  NF_FIXTURE="${P}/aligned_longread/nf"
+  NF_BAM="${NF_FIXTURE}/${P}_sorted.bam"
+  NF_REF="${NF_FIXTURE}/$(basename "$REF")"
+  mkdir -p "${GENOME_DIR}/${NF_FIXTURE}"
+  if ! sam view -H "$SOURCE_BAM" | awk -F'\t' '
+      FILENAME == ARGV[1] { reference[$1] = 1; order[++n] = $1; next }
+      $1 == "@SQ" {
+        for (i = 2; i <= NF; i++) {
+          if ($i !~ /^SN:/) continue
+          name = substr($i, 4)
+          if (name in reference) {
+            print name
+            delete reference[name]
+          }
+        }
+      }
+      END { for (i = 1; i <= n; i++) if (order[i] in reference) print order[i] }
+    ' "$REF.fai" - > "${GENOME_DIR}/${NF_FIXTURE}/reference-contigs.txt" ||
+    ! sam faidx -r "${NF_FIXTURE}/reference-contigs.txt" -o "$NF_REF" "reference/$(basename "$REF")" ||
+    ! sam faidx "$NF_REF"; then
+    fail "the reduced FASTA follows the HiFi fixture dictionary"
+    finish
+  fi
+  if ! sam view -h "$SOURCE_BAM" | awk -F'\t' '
+      NR == FNR { reference[$1] = 1; next }
+      /^@SQ\t/ {
+        for (i = 2; i <= NF; i++)
+          if ($i ~ /^SN:/ && (substr($i, 4) in reference)) print
+        next
+      }
+      !/^@/ && (($3 != "*" && !($3 in reference)) ||
+                ($7 != "*" && $7 != "=" && !($7 in reference))) {
+        print "fixture slice has an alignment outside its reference" > "/dev/stderr"
+        incompatible = 1
+      }
+      { print }
+      END { if (incompatible) exit 1 }
+    ' "${GENOME_DIR}/${NF_REF}.fai" - | in_genome "$SAMTOOLS_IMAGE" samtools view -b -o "$NF_BAM" -; then
+    fail "the HiFi fixture dictionary matches the reduced reference without dropping alignments"
+    finish
+  fi
+  sam index "$NF_BAM"
+  check_eq "the pipeline fixture retains every HiFi alignment" "$(sam view -c "$NF_BAM")" "$(sam view -c "$SOURCE_BAM")"
+  # Give the Illumina control two reads in separate 16 KiB index bins.
+  # This lets indexcov finish so the sample reaches the platform check.
+  NF_SHORT="${NF_FIXTURE}/illumina.bam"
+  if ! read -r short_chrom short_length < <(
+    awk '$1 ~ /^(chr)?[0-9]+$/ && $2 >= 16385 { print $1, $2; exit }' "${GENOME_DIR}/${NF_REF}.fai"
+  ) || ! {
+    printf '@HD\tVN:1.6\tSO:coordinate\n'
+    printf '@SQ\tSN:%s\tLN:%s\n' "$short_chrom" "$short_length"
+    printf '@RG\tID:short\tSM:HG002ill\tPL:ILLUMINA\n'
+    for position in 1 16385; do
+      printf 'short-%s\t0\t%s\t%s\t60\t1M\t*\t0\t0\tN\tI\tRG:Z:short\n' "$position" "$short_chrom" "$position"
+    done
+  } | in_genome "$SAMTOOLS_IMAGE" samtools view -b -o "$NF_SHORT" - || ! sam index "$NF_SHORT"; then
+    fail "the synthetic Illumina fixture uses the reduced reference"
+    finish
+  fi
   {
     echo 'sample,vcf,vcf_index,bam,bam_index,sex'
-    echo "${P},${V},${V}.tbi,${D}/${P}_sorted.bam,${D}/${P}_sorted.bam.bai,male"
-    echo "HG002ill,${V},${V}.tbi,${FIXTURE_DIR}/${SAMPLE}_slice.bam,${FIXTURE_DIR}/${SAMPLE}_slice.bam.bai,male"
+    echo "${P},${V},${V}.tbi,${GENOME_DIR}/${NF_BAM},${GENOME_DIR}/${NF_BAM}.bai,male"
+    echo "HG002ill,${V},${V}.tbi,${GENOME_DIR}/${NF_SHORT},${GENOME_DIR}/${NF_SHORT}.bai,male"
   } > "${NF}/samplesheet.csv"
   echo "+ nextflow run main.nf --tools paraphase,html_report --paraphase_regions hba"
   ( cd "$NF" && nextflow run "${REPO}/main.nf" -profile docker -ansi-log false -work-dir "${NF}/work" \
-      --input "${NF}/samplesheet.csv" --reference "$REF" --tools paraphase,html_report \
+      --input "${NF}/samplesheet.csv" --reference "${GENOME_DIR}/${NF_REF}" --tools paraphase,html_report \
       --paraphase_regions hba --sex_check warn --outdir "${NF}/out" --max_cpus 4 --max_memory 14.GB ) > "${NF}/run.log" 2>&1
   RC=$?
   grep -vE 'Pulling|Waiting|Verifying|Download complete|Pull complete|Already exists' "${NF}/run.log"

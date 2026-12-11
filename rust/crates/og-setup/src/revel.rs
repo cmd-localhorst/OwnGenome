@@ -118,7 +118,7 @@ fn convert(zip: &str, tsv: &Path) -> Result<(), ZipError> {
         .find(MEMBER)
         .cloned()
         .ok_or_else(|| ZipError::Bad(format!("ZIP does not contain {MEMBER}")))?;
-    let mut output = AtomicFile::create(tsv)?;
+    let mut output = crate::lock::with_stage_write(|| AtomicFile::create(tsv))?;
     output.write_all(HEADER)?;
     let dir = tsv
         .parent()
@@ -141,15 +141,13 @@ fn convert(zip: &str, tsv: &Path) -> Result<(), ZipError> {
         drop(sorted);
         (writer.join().expect("REVEL projection thread"), copied)
     });
-    let status = sort.wait();
-    ticket.done();
-    let status = status?;
+    let status = ticket.wait(&mut sort)?;
     copied?;
     projected?;
     if !status.success() {
         return Err(ZipError::Bad(format!("sort exited with {status}")));
     }
-    output.commit()?;
+    crate::lock::with_stage_write(|| output.commit())?;
     Ok(())
 }
 

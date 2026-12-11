@@ -48,6 +48,8 @@ DIR=changelog.d
 # Paths whose change needs no fragment, as one extended regular expression.
 NOT_USER_FACING='^(\.github/|scripts/ci/|tests/|rust/crates/[^/]+/tests/|changelog\.d/|\.beads/|\.agents/|\.claude/|\.codex/)|^(CHANGELOG\.md|AGENTS\.md|CLAUDE\.md|ROADMAP\.md|renovate\.json|\.coderabbit\.yaml|\.ghost-portfolio\.yml|\.gitattributes|\.gitignore|\.gitleaksignore|\.nf-core\.yml|\.shellcheckrc)$'
 
+RELEASE_METADATA='^(UPGRADING[.]md|nextflow[.]config|rust/Cargo[.](toml|lock))$'
+
 die() { echo "ERROR: $*" >&2; exit 1; }
 g() { git -C "$ROOT" "$@"; }
 indent() { local l; while IFS= read -r l; do printf '  %s\n' "$l"; done; }
@@ -87,17 +89,59 @@ lint() {
   echo "OK: ${n} fragment(s) in ${DIR}/ read as changelog bullets"
 }
 
+# A release can include a feature from the same branch. Its fragment must
+# have been committed and then joined in full into this release entry.
+# Print their join commits, or fail if a body is missing.
+joined_branch_fragments() {
+  local base=$1 version=$2 release fragment deleted body added
+  release=$(awk -v heading="## $version" '
+    $0 == heading { in_release=1; next }
+    in_release && /^## / { exit }
+    in_release { print }
+  ' "$ROOT/CHANGELOG.md")
+  added=$(g log --full-history -c --format= --name-only --diff-filter=A "$base..HEAD" -- "$DIR/" | sort -u) || return 1
+  while IFS= read -r fragment; do
+    case "$fragment" in
+      "$DIR/README.md") continue ;;
+      "$DIR/"*.md) ;;
+      *) continue ;;
+    esac
+    deleted=$(g log --full-history --topo-order -c --no-patch -1 --format=%H --diff-filter=D "$base..HEAD" -- "$fragment") || return 1
+    [ -n "$deleted" ] || return 1
+    body=$(g show "$deleted^:$fragment" | awk '
+      /[^[:space:]]/ { if (!first) first=NR; last=NR }
+      { lines[NR]=$0 }
+      END { if (first) for (i=first; i<=last; i++) print lines[i] }
+    ') || return 1
+    [ -n "$body" ] || return 1
+    [[ $'\n'$release$'\n' == *$'\n'"$body"$'\n'* ]] || return 1
+    printf '%s\n' "$deleted"
+  done <<< "$added"
+}
+
+release_notes_cover_changes() {
+  local base=$1 version=$2 user=$3 joins last_join
+  joins=$(joined_branch_fragments "$base" "$version") || return 1
+  if [ -n "$joins" ]; then
+    # Use a verified branch fragment's join, not a later deletion of a base
+    # fragment or GitHub's synthetic merge of the already-joined release.
+    last_join=$(g rev-list --topo-order "$base..HEAD" | grep -xF -- "$joins" | sed -n '1p') || return 1
+    user=$(g diff --name-only "$last_join" HEAD) || return 1
+  fi
+  ! grep -qvE "$NOT_USER_FACING|$RELEASE_METADATA|^$" <<< "$user"
+}
+
 # check_base BASE: what HEAD changes since BASE needs a fragment, or a way out.
 check_base() {
-  local BASE=$1 changed user added emails bullets
+  local BASE=$1 changed user added removed version emails bullets
   [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || die "the base must be a full commit sha (the value is not echoed)"
   g merge-base --is-ancestor "$BASE" HEAD || die "${BASE} is not an ancestor of HEAD"
   changed=$(g diff --name-only "$BASE" HEAD) || die "could not list the files changed since ${BASE}"
   # New bullets in CHANGELOG.md belong in a fragment. Only the release pull
   # request, which removes the fragments it joins, adds bullets there; a
   # correction of an existing bullet adds none.
-  if grep -qxF CHANGELOG.md <<< "$changed" \
-    && ! g diff --name-only --diff-filter=D "$BASE" HEAD -- "${DIR}/" | grep -vxF "${DIR}/README.md" | grep -q .; then
+  removed=$(g diff --name-only --diff-filter=D "$BASE" HEAD -- "${DIR}/" | grep -vxF "${DIR}/README.md" || true)
+  if grep -qxF CHANGELOG.md <<< "$changed" && [ -z "$removed" ]; then
     bullets=$(g diff -U0 "$BASE" HEAD -- CHANGELOG.md | awk '/^\+- /{n++} /^-- /{n--} END{print n+0}')
     [ "$bullets" -le 0 ] \
       || die "this change adds ${bullets} bullet(s) to CHANGELOG.md: move them to a fragment, ${DIR}/<branch-name>.md, and leave CHANGELOG.md as main has it (${DIR}/README.md)"
@@ -106,6 +150,16 @@ check_base() {
   if [ -z "$user" ]; then
     echo "OK: no user-facing file changed since ${BASE}, so no fragment is needed"
     return 0
+  fi
+  # A version bump consumes the fragments instead of leaving them in changelog.d.
+  if [ -n "$removed" ] && [ -z "$(fragments)" ] &&
+    grep -qxF nextflow.config <<< "$user" &&
+    version=$(bash "$(dirname "$0")/check-release.sh" --repo "$ROOT" declared 2>/dev/null) &&
+    grep -qxF "+## ${version#OK: declared version }" < <(g diff -U0 "$BASE" HEAD -- CHANGELOG.md); then
+    if release_notes_cover_changes "$BASE" "${version#OK: declared version }" "$user"; then
+      echo "OK: release metadata changed and the release entry joins the fragments"
+      return 0
+    fi
   fi
   added=$(g diff --name-only --diff-filter=AM "$BASE" HEAD -- "${DIR}/" | grep -vxF "${DIR}/README.md" || true)
   if [ -n "$added" ]; then
@@ -159,7 +213,8 @@ case "$MODE" in
     trap 'rm -f "$list" "$block"' EXIT
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      t=$(g log --diff-filter=A --format=%ct -1 -- "$f")
+      # A merge can introduce a fragment absent from all of its parents.
+      t=$(g log -c --no-patch --diff-filter=A --format=%ct -1 -- "$f")
       [ -n "$t" ] || die "${f} is not committed: commit it first, so its place in the list is the commit that added it"
       printf '%s\t%s\n' "$t" "$f"
     done < <(fragments) | sort -t $'\t' -k1,1nr -k2,2 > "$list"

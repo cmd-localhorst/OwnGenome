@@ -16,11 +16,11 @@
     REF or ALT is longer than one base (an indel such as UGT1A1 *28), so
     og pgx refblock-fill writes a 0/0 record with PharmCAT's own
     alleles there when reference blocks with GQ >= 20 cover the whole REF
-    span and no other record overlaps it. The same GQ 20 floor holds for
-    every reference call it passes on: a 0/0 record (a block or a
-    DeepVariant RefCall) below GQ 20, or without a GQ, is left out, so
-    PharmCAT reads that position as missing, not as a confident 0/0. The
-    expanded file is named without .g.vcf, which PharmCAT refuses.
+    span and no other record overlaps it. Both VCF routes remove calls
+    that fail FILTER or fall below GQ 20 before the preprocessor. A
+    rejected alternate stays missing, including where a reference block
+    overlaps it. A regular VCF can supply genotypes without GQ; gVCF
+    reference calls still need GQ. The preprocessor receives a plain VCF.
 
     PharmCAT types neither HLA nor CYP2D6 from a VCF. When PGX_CONSENSUS
     wrote outside calls for the sample (HLA-A and HLA-B from T1K, a CYP2D6
@@ -54,9 +54,11 @@ process PHARMCAT_PREPROCESS {
     label 'process_low'
 
     input:
-    tuple val(meta), path(vcf), path(vcf_index), path(gvcf), path(gvcf_index)  // gVCF pair or []
-    path(reference)
-    path(reference_fai)  // staged beside the FASTA, so no task builds its own
+    // Keep each input pair together and separate from task-generated files.
+    tuple val(meta), path(vcf, stageAs: 'input-vcf/*'), path(vcf_index, stageAs: 'input-vcf/*'),
+        path(gvcf, stageAs: 'input-gvcf/*'), path(gvcf_index, stageAs: 'input-gvcf/*')  // gVCF pair or []
+    path(reference, stageAs: 'input-reference/*')
+    path(reference_fai, stageAs: 'input-reference/*')
 
     output:
     tuple val(meta), path("*.preprocessed.vcf.bgz"), emit: preprocessed_vcf
@@ -66,17 +68,21 @@ process PHARMCAT_PREPROCESS {
     task.ext.when == null || task.ext.when
 
     script:
-    def pgx_input = gvcf ? "${meta.id}.pgx_regions.vcf.gz" : "${vcf}"
+    def pgx_input = "${meta.id}.pgx_regions.vcf.gz"
+    def input_name = (gvcf ?: vcf).toString().tokenize('/').last()
     def expand = gvcf ? """
-    echo "Input: ${gvcf} (reference blocks expanded over PharmCAT's gene regions)"
+    echo "Input: ${input_name} (reference blocks expanded over PharmCAT's gene regions)"
     bcftools view -R /pharmcat/pharmcat_regions.bed -Ov -o gvcf_records.vcf ${gvcf}
     bcftools convert --gvcf2vcf -f ${reference} -R /pharmcat/pharmcat_regions.bed -Ou ${gvcf} \\
         | bcftools view --trim-alt-alleles -i 'GT!="mis"' -Ov \\
         | og pgx refblock-fill /pharmcat/pharmcat_positions.vcf.bgz gvcf_records.vcf \\
-        | bcftools view -Oz -o ${meta.id}.pgx_regions.vcf.gz --write-index=tbi
+        | bcftools view -Oz -o ${pgx_input} --write-index=tbi
     rm -f gvcf_records.vcf
     """ : """
-    echo "Input: ${vcf} (no gVCF: PGx positions where the sample matches the reference read as missing)"
+    echo "Input: ${input_name} (no gVCF: only explicit genotypes are available)"
+    bcftools view -Ov ${vcf} \\
+        | og pgx refblock-fill --input-kind vcf /pharmcat/pharmcat_positions.vcf.bgz ${vcf} \\
+        | bcftools view -Oz -o ${pgx_input} --write-index=tbi
     """
     """
     ${expand}

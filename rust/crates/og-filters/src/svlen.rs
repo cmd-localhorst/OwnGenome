@@ -1,15 +1,13 @@
 //! `og sv svlen-fix IN|-`: give AnnotSV the net length change of a
 //! sequence-resolved SV record (replaces `bin/sv_svlen_fix.py`).
 //!
-//! Manta writes a deletion that also inserts bases with REF and ALT
-//! sequences, `END` at the last deleted base and `SVLEN` as the deleted
-//! length. AnnotSV takes the length from `SVLEN` and the coding overlap
-//! from `POS-1..END`, so REF 137 bp with ALT 2 bp read as 137 deleted
-//! coding bases: a frameshift and ACMG criterion 2E-1 for an in-frame
-//! change. A record whose REF and one ALT are both plain sequence of
-//! different lengths gets `SVLEN = len(ALT) - len(REF)` and, for a net
-//! deletion, `END = POS - 1 + len(REF) - len(ALT)`; the old values stay in
-//! `ORIG_SVLEN` and `ORIG_END`. Everything else passes through.
+//! For biallelic sequence records, SVLEN is the net change, len(ALT) -
+//! len(REF). A precise net deletion spans the reference bases from POS
+//! through END = POS + len(REF) - 1, including any shared padding base.
+//! AnnotSV's adapter removes shared bases from the annotation interval;
+//! the coordinates and alleles in this VCF still follow VCF conventions.
+//! Imprecise endpoints are caller estimates and are preserved. Changed
+//! INFO values are kept in ORIG_SVLEN and ORIG_END.
 //!
 //! A VCF with more than one sample column stops it (exit 2): step 05 reads
 //! the first sample's genotype only.
@@ -29,13 +27,7 @@ use crate::TextLines;
 /// The two INFO declarations written by this command.
 const NEW_INFO: [&str; 2] = [
     "##INFO=<ID=ORIG_SVLEN,Number=1,Type=Integer,Description=\"SVLEN before og sv svlen-fix set it to the net length change len(ALT)-len(REF)\">",
-    "##INFO=<ID=ORIG_END,Number=1,Type=Integer,Description=\"END before og sv svlen-fix set it to POS-1+len(REF)-len(ALT) for a net deletion, so AnnotSV reads the net length\">",
-];
-
-/// Declarations from older VCFs that get the current descriptions on read.
-const LEGACY_INFO: [&str; 2] = [
-    "##INFO=<ID=ORIG_SVLEN,Number=1,Type=Integer,Description=\"SVLEN before sv_svlen_fix.py set it to the net length change len(ALT)-len(REF)\">",
-    "##INFO=<ID=ORIG_END,Number=1,Type=Integer,Description=\"END before sv_svlen_fix.py set it to POS-1+len(REF)-len(ALT) for a net deletion, so AnnotSV reads the net length\">",
+    "##INFO=<ID=ORIG_END,Number=1,Type=Integer,Description=\"END before og sv svlen-fix corrected the inclusive end of a precise net deletion\">",
 ];
 
 const USAGE: &str = "Usage: og sv svlen-fix IN.vcf[.gz]|- > OUT.vcf\n";
@@ -124,10 +116,9 @@ fn fix(fields: &[&str], line: u64) -> Result<Option<String>, SvlenError> {
     if lookup(&items, "SVLEN").map(|(_, v)| v).as_deref() != Some(net_s.as_str()) {
         changed.push(("SVLEN", net_s));
     }
-    if net < 0 && svtype == "DEL" {
+    if net < 0 && svtype == "DEL" && !items.iter().any(|item| item == "IMPRECISE") {
         let ref_len = i128::from(fields[3].len() as u64);
-        let alt_len = i128::from(fields[4].len() as u64);
-        let end = (pos - 1 + ref_len - alt_len).to_string();
+        let end = (pos + ref_len - 1).to_string();
         if lookup(&items, "END").map(|(_, v)| v).as_deref() != Some(end.as_str()) {
             changed.push(("END", end));
         }
@@ -138,7 +129,10 @@ fn fix(fields: &[&str], line: u64) -> Result<Option<String>, SvlenError> {
     for (key, value) in changed {
         match lookup(&items, key) {
             Some((at, old)) => {
-                items.push(format!("ORIG_{key}={old}"));
+                let original = format!("ORIG_{key}");
+                if lookup(&items, &original).is_none() && old != "." {
+                    items.push(format!("{original}={old}"));
+                }
                 items[at] = format!("{key}={value}");
             }
             None => items.push(format!("{key}={value}")),
@@ -169,11 +163,9 @@ pub fn run<R: BufRead>(mut lines: TextLines<R>, mut out: impl Write) -> Result<u
                     }
                 }
             }
-            if let Some((i, header)) = NEW_INFO
-                .iter()
-                .enumerate()
-                .find(|(i, header)| body == **header || body == LEGACY_INFO[*i])
-            {
+            if let Some((i, header)) = NEW_INFO.iter().enumerate().find(|(i, _)| {
+                body.starts_with(["##INFO=<ID=ORIG_SVLEN,", "##INFO=<ID=ORIG_END,"][*i])
+            }) {
                 seen[i] = true;
                 write!(out, "{header}{}", &line[body.len()..])?;
             } else {
@@ -277,7 +269,7 @@ mod tests {
         let (out, n) = fixed(&vcf);
         assert_eq!(n, 1);
         assert!(
-            out.contains("\tEND=1005534;SVTYPE=DEL;SVLEN=-135;ORIG_SVLEN=-136;ORIG_END=1005536\t"),
+            out.contains("\tEND=1005536;SVTYPE=DEL;SVLEN=-135;ORIG_SVLEN=-136\t"),
             "{out}"
         );
         assert!(out.contains(NEW_INFO[0]) && out.contains(NEW_INFO[1]));
@@ -287,11 +279,29 @@ mod tests {
     }
 
     #[test]
-    fn red_first_the_end_is_one_base_short_of_annotsvs_default() {
-        // AnnotSV's own END is POS + len(REF) - len(ALT); ours is one less.
-        let vcf = format!("{HEAD}c\t100\t.\tACGTA\tA\t.\tPASS\t.\n");
+    fn restores_the_last_base_of_a_precise_deletion() {
+        let r = format!("A{}", "C".repeat(51));
+        let vcf = format!("{HEAD}c\t100\t.\t{r}\tA\t.\tPASS\tSVTYPE=DEL;END=150\tGT\t0/1\n");
+        let (out, n) = fixed(&vcf);
+        assert_eq!(n, 1);
+        assert!(
+            out.ends_with("\tSVTYPE=DEL;END=151;SVLEN=-51;ORIG_END=150\tGT\t0/1\n"),
+            "{out}"
+        );
+        assert_eq!(fixed(&out), (out, 0));
+    }
+
+    #[test]
+    fn adds_a_missing_endpoint_and_keeps_an_imprecise_estimate() {
+        let vcf = format!(
+            "{HEAD}c\t100\t.\tACGTA\tA\t.\tPASS\t.\nc\t200\t.\tACGTA\tA\t.\tPASS\tIMPRECISE;SVTYPE=DEL;END=300\n"
+        );
         let (out, _) = fixed(&vcf);
-        assert!(out.ends_with("\tSVLEN=-4;END=103\n"), "{out}");
+        assert!(out.contains("\tSVLEN=-4;END=104\n"), "{out}");
+        assert!(
+            out.ends_with("\tIMPRECISE;SVTYPE=DEL;END=300;SVLEN=-4\n"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -299,7 +309,7 @@ mod tests {
         let vcf = format!("{HEAD}c\t100\t.\tACGTA\tA\t.\tPASS\tSVLEN=-1;SVLEN=-2;END=103\n");
         let (out, _) = fixed(&vcf);
         assert!(
-            out.ends_with("\tSVLEN=-1;SVLEN=-4;END=103;ORIG_SVLEN=-2\n"),
+            out.ends_with("\tSVLEN=-1;SVLEN=-4;END=104;ORIG_SVLEN=-2;ORIG_END=103\n"),
             "{out}"
         );
     }

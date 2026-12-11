@@ -373,9 +373,10 @@ fn owner_status(
     step: &str,
     file: Option<&std::path::Path>,
     run: Option<&RunStatus>,
+    index: &super::scan::FolderIndex,
 ) -> OwnerStatus {
     let Some(mtime) = file
-        .filter(|f| f.is_file())
+        .filter(|f| index.is_file(f))
         .and_then(|f| pycompat::mtime::mtime(f).ok())
     else {
         return OwnerStatus::NotRun;
@@ -569,6 +570,14 @@ impl Callability {
     /// the catalog's genes: chrom, start, end, gene, bases at the depth)
     /// read against the catalog.
     pub fn read(catalog: &[CatalogRow], table: &str) -> Result<Callability, String> {
+        Self::read_with_index(catalog, table, &super::scan::FolderIndex::default())
+    }
+
+    pub(super) fn read_with_index(
+        catalog: &[CatalogRow],
+        table: &str,
+        index: &super::scan::FolderIndex,
+    ) -> Result<Callability, String> {
         let name = basename(table);
         let (min_depth, rows) = thresholds(table)?;
         let bases: HashMap<&str, CallableBases> = rows
@@ -592,14 +601,16 @@ impl Callability {
         // earlier run left (Folder::open has read it already; a run status it
         // could not read stopped the summary before this reader).
         let run = folder
-            .and_then(|d| std::fs::read_to_string(d.join("logs").join("run_status.tsv")).ok())
+            .map(|d| d.join("logs/run_status.tsv"))
+            .filter(|p| index.allows(p))
+            .and_then(|p| std::fs::read_to_string(p).ok())
             .map(|t| RunStatus::parse(&t));
         // Step 16b's exon table beside it, when that step measured exons:
         // the worst coding exon of each catalog gene.
         let exon_table = sample.and_then(|s| {
             let p =
                 std::path::Path::new(table).with_file_name(format!("{s}_callability_exons.bed.gz"));
-            p.is_file().then(|| p.to_string_lossy().into_owned())
+            index.is_file(&p).then(|| p.to_string_lossy().into_owned())
         });
         let (worst, exons_checked) = match &exon_table {
             Some(p) => {
@@ -638,7 +649,7 @@ impl Callability {
             let owner_run = match (folder, sample) {
                 (Some(dir), Some(s)) => owner_file(r, dir, s).map(|(step, file)| OwnerRun {
                     step,
-                    status: owner_status(step, file.as_deref(), run.as_ref()),
+                    status: owner_status(step, file.as_deref(), run.as_ref(), index),
                 }),
                 _ => None,
             };

@@ -1,3 +1,3 @@
-0	chr1	100	C	T	het	A,B	.	.	.	.	.	no
-0	chr1	101	C	T	het	.	.	.	.	.	.	no
-0	chr1	102	C	T	het	A,	.	.	.	.	.	no
+0	chr1	100	C	T	het	A,B	.	.	.	.	.	yes
+0	chr1	101	C	T	het	.	.	.	.	.	.	yes
+0	chr1	102	C	T	het	A,	.	.	.	.	.	yes

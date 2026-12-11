@@ -23,8 +23,9 @@
 #                  ploidy.
 #   03d Octopus    `male` runs Octopus twice, the haploid regions with
 #                  --contig-ploidies chrX=1 chrY=1 and the rest with MT=1
-#                  chrM=1, and joins the two VCFs; `female` runs it once as
-#                  before, with no ploidy and no region file.
+#                  chrM=1, and joins the two VCFs. Female and unspecified-sex
+#                  calls keep Octopus' default ploidy. Bounded regions use the
+#                  same coordinates for all three cases.
 #   All four      a cut at the PARs that fails part way (here at the chrX unit)
 #                  stops a male run with exit 1 before any call, and leaves no
 #                  result to reuse.
@@ -267,12 +268,27 @@ run_expect 0 octopus-female "${SCRIPTS}/03d-octopus.sh" sample1 female
 output_has octopus-female "^Ploidy: female, every contig diploid but chrY and chrM \(Octopus' default\)"
 [ "$(octopus_runs)" -eq 1 ] || fail "03d female did not run Octopus once"
 [ "$(count ' octopus .*(--regions-file|--contig-ploidies)')" -eq 0 ] || fail "03d female passed a region file or a ploidy"
-# Two INTERVALS regions reach Octopus as two words of --regions, not one
-# word with a space inside (the fake docker logs each argument %q-quoted).
+# Both bases of 100-101 and the single base 200 reach every calling path.
+for sex in male female unspecified; do
+  fresh
+  octopus_args=(sample1)
+  if [ "$sex" = unspecified ]; then
+    # Simulate the old female/unspecified run record. The fix must recall it.
+    sed 's/ interval_coordinates=1-based-inclusive$//' "${OD}/sample1.run" > "${OD}/sample1.run.old"
+    mv -f "${OD}/sample1.run.old" "${OD}/sample1.run"
+  else
+    octopus_args+=("$sex")
+  fi
+  INTERVALS="chr1:100-101 chr1:200-200" run_expect 0 "octopus-${sex}-intervals" \
+    "${SCRIPTS}/03d-octopus.sh" "${octopus_args[@]}"
+  same "03d ${sex} bounded intervals" "$(calls octopus)" $'dip\tchr1:99-101,chr1:199-200,'
+done
+output_has octopus-unspecified-intervals '^Ploidy: no sex given'
+
+# The last base of PAR1 and the first base beyond it go to separate runs.
 fresh
-INTERVALS="chr1:1-100 chrX:1000001-1200000" run_expect 0 octopus-female-intervals "${SCRIPTS}/03d-octopus.sh" sample1 female
-[ "$(count ' octopus .*--regions chr1:1-100 chrX:1000001-1200000( |$)')" -eq 1 ] \
-  || fail "03d female did not pass the two INTERVALS regions as two words: $(grep -E ' octopus ' "$FAKE_DOCKER_LOG" | tail -1)"
+INTERVALS=chrX:2781479-2781480 run_expect 0 octopus-par-end "${SCRIPTS}/03d-octopus.sh" sample1 male
+same "03d male PAR1 endpoint" "$(calls octopus)" $'dip\tchrX:2781478-2781479,\nhap\tchrX:2781479-2781480,'
 
 # --- A failed PAR cut ---------------------------------------------------------------------
 # This awk fails when it cuts a unit that holds chrX at the PARs. Whole-genome

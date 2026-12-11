@@ -112,6 +112,7 @@ struct Part {
     gt: Vec<u8>,
     gq: Option<Vec<u8>>,
     dp: Option<Vec<u8>>,
+    failed_filter: Option<Vec<u8>>,
 }
 
 /// A pair found and waiting for its turn in POS order.
@@ -369,6 +370,11 @@ pub fn join(
         let gt = gt_of(f[8], f[9]).to_vec();
         let gq = metric(f[8], f[9], b"GQ");
         let dp = metric(f[8], f[9], b"DP");
+        let failed_filter = f[8]
+            .split(|&c| c == b':')
+            .zip(f[9].split(|&c| c == b':'))
+            .find_map(|(key, value)| (key == b"FT").then_some(value))
+            .filter(|value| !matches!(*value, b"" | b"." | b"PASS"));
         let end = pos + ref_.len() as i64 - 1;
         let chrom_now = chrom.clone().unwrap_or_default();
         for b in &parts {
@@ -376,11 +382,18 @@ pub fn join(
             if d < 1 || d > window || b.hap != hap {
                 continue;
             }
-            let (fmt, smp) = hap.format_columns(
+            let (mut fmt, mut smp) = hap.format_columns(
                 &hap.joined_gt(&b.gt, &gt),
                 weakest(b.gq.as_deref(), gq, has_gq).as_deref(),
                 weakest(b.dp.as_deref(), dp, has_dp).as_deref(),
             );
+            // Keep a sample filter failure from either part on the joined
+            // record, even when the record itself has a passing site filter.
+            if let Some(filter) = b.failed_filter.as_deref().or(failed_filter) {
+                fmt.extend_from_slice(b":FT");
+                smp.push(b':');
+                smp.extend_from_slice(filter);
+            }
             pending.insert(
                 (b.pos, found),
                 Pair {
@@ -406,6 +419,7 @@ pub fn join(
             gt,
             gq: gq.map(<[u8]>::to_vec),
             dp: dp.map(<[u8]>::to_vec),
+            failed_filter: failed_filter.map(<[u8]>::to_vec),
         });
         flush(&mut pending, Some(parts[0].pos), &mut mode, samples, out)?;
     }
@@ -649,6 +663,25 @@ mod tests {
         );
         assert!(out.contains("##FILTER=<ID=PASS,"), "{out}");
         assert!(!out.contains("PGP_JOIN_SEQ"), "{out}");
+    }
+
+    #[test]
+    fn a_sample_filter_failure_from_either_part_survives_the_join() {
+        for (first, second, expected) in [
+            ("LowQual", "PASS", "\tGT:FT\t0/1:LowQual"),
+            ("PASS", "LowQual", "\tGT:FT\t0/1:LowQual"),
+            (".", "PASS", "\tGT\t0/1"),
+        ] {
+            let a = format!("t\t4\t.\tT\tA\t50\tPASS\t.\tGT:FT\t0/1:{first}");
+            let b = format!("t\t9\t.\tT\tC\t50\tPASS\t.\tGT:FT\t0/1:{second}");
+            let input = vcf("S", &[&a, &b]).replace(
+                "#CHROM",
+                "##FORMAT=<ID=FT,Number=1,Type=String,Description=\"Sample filter\">\n#CHROM",
+            );
+            let out = build("sample-filter", &input).unwrap();
+            assert_eq!(records(&out).len(), 1, "{out}");
+            assert!(records(&out)[0].ends_with(expected), "{out}");
+        }
     }
 
     #[test]

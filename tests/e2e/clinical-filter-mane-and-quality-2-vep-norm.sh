@@ -9,6 +9,8 @@
 #                   AD with the other ALT's reads on REF (13,15 and 15,13)
 #   chrT 40 C>A,G   a 0/1 call -> the A record only; the G half is 0/0 and
 #                   never reaches VEP
+#   chrT 41/42     partial genotypes with called ALT, preserving the missing copy
+#   chrT 43/44     partial reference and entirely missing, both omitted
 #   chrZ 5 A>G      a contig the reference lacks -> left out, and the step says so
 # The Nextflow VEP_NORM process runs the same normalisation (docs/13-vep-annotation.md).
 . "$(dirname "$0")/lib.sh"
@@ -31,6 +33,10 @@ printf 'chrT\t%s\t6\t%s\t%s\n' "${#SEQ}" "${#SEQ}" "$(( ${#SEQ} + 1 ))" > "${GD}
   printf 'chrT\t17\t.\tGCAG\tG\t50\tPASS\t.\tGT:AD\t0/1:12,10\n'
   printf 'chrT\t30\t.\tG\tA,C\t50\tPASS\t.\tGT:AD\t1/2:0,15,13\n'
   printf 'chrT\t40\t.\tC\tA,G\t50\tPASS\t.\tGT:AD\t0/1:10,9,0\n'
+  printf 'chrT\t41\t.\tG\tA\t50\tPASS\t.\tGT:AD\t1/.:8,7\n'
+  printf 'chrT\t42\t.\tG\tT\t50\tPASS\t.\tGT:AD\t.|1:8,7\n'
+  printf 'chrT\t43\t.\tC\tG\t50\tPASS\t.\tGT:AD\t0/.:8,0\n'
+  printf 'chrT\t44\t.\tA\tC\t50\tPASS\t.\tGT:AD\t./.:0,0\n'
   printf 'chrZ\t5\t.\tA\tG\t50\tPASS\t.\tGT:AD\t0/1:8,7\n'
 } > "${GD}/${S}/vcf/${S}.vcf"
 docker run --rm --user "$(id -u):$(id -g)" -v "${GD}:/genome" -w /genome "$BCFTOOLS_IMAGE" \
@@ -77,8 +83,10 @@ check_step_exit 13-vep-annotation.sh
 check "step 13 says a contig is not in the reference" has 'NOTICE: 1 contig\(s\) of .* are not in ' "$(cat "$STEP_LOG")"
 SEEN=$(gzip -dc "$WRAP_SEEN" 2>/dev/null | grep -v '^#' | cut -f1,2,4,5 | tr '\t' ' ' | paste -sd';' -)
 echo "VEP was given: ${SEEN:-nothing}"
-check_eq "VEP gets the deletion left-aligned, the multiallelic records split, no 0/0 half, chrZ left out" \
-  "${SEEN:-nothing}" "chrT 8 ACAG A;chrT 30 G A;chrT 30 G C;chrT 40 C A"
+check_eq "VEP gets the deletion left-aligned, the multiallelic records split, only records with a called ALT on the reference" \
+  "${SEEN:-nothing}" "chrT 8 ACAG A;chrT 30 G A;chrT 30 G C;chrT 40 C A;chrT 41 G A;chrT 42 G T"
+SEEN_GT=$(gzip -dc "$WRAP_SEEN" | awk -F'\t' '!/^#/ && ($2 == 41 || $2 == 42) {split($10, gt, ":"); print gt[1]}' | paste -sd';' -)
+check_eq "the ALT of a partial call reaches VEP with its other copy unread" "$SEEN_GT" '1/.;.|1'
 SEEN_AD=$(gzip -dc "$WRAP_SEEN" 2>/dev/null | awk -F'\t' '!/^#/ && $2 == 30 {split($9, f, ":"); split($10, v, ":"); for (i in f) if (f[i] == "AD") a = v[i]; print $5 "=" a}' | paste -sd';' -)
 echo "chrT 30 AD after the split: ${SEEN_AD:-nothing}"
 check_eq "the split 1/2 keeps the other ALT's reads on REF" "${SEEN_AD:-nothing}" "A=13,15;C=15,13"

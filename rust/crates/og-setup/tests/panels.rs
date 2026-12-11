@@ -328,6 +328,23 @@ fn cat(f: &Path) -> String {
 /// where bash's was 0600) differs under any umask that clears a bit.
 #[test]
 fn cp_gives_the_mode_the_host_s_cp_gives() {
+    // Other tests in this binary set a process-wide umask through Run::new.
+    // Keep the two copies in a process where no other test can change it.
+    const CHILD: &str = "OG_PANEL_CP_MODE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cp_gives_the_mode_the_host_s_cp_gives",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "copy mode comparison: {status}");
+        return;
+    }
+
     let d = scratch("cp");
     let src = d.join("src.bed");
     write(&src, b"chr22\t0\t10\n");
@@ -802,7 +819,7 @@ shift
 while [ $# -gt 0 ]; do
   case "$1" in
     --rm) shift ;;
-    --network|--hostname|--user|-e|-v|--cpus|--memory|-w) shift 2 ;;
+    --network|--hostname|--user|--name|-e|-v|--cpus|--memory|-w) shift 2 ;;
     -*) shift ;;
     *) break ;;
   esac

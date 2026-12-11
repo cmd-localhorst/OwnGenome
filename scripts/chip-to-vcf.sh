@@ -358,13 +358,18 @@ echo "--- Stage 2: Liftover to GRCh38 (Picard LiftoverVcf, chrM kept in place) -
 )
 
 # The lifted records and chrM in one file, sorted in the GRCh38 contig order.
+# Picard can serialize unfiltered nuclear records as PASS. Restore FILTER '.'
+# for every probe so the mixed output does not hide chrM from PASS-only screens.
 run_in --cpus 2 --memory 2g "${BCFTOOLS_IMAGE}" \
   bcftools concat "/genome/${SAMPLE}/raw/${SAMPLE}_lifted.vcf.gz" \
     "/genome/${SAMPLE}/raw/${SAMPLE}_chrM.vcf.gz" \
     -Oz -o "/genome/${SAMPLE}/raw/${SAMPLE}_merged.vcf.gz"
+# shellcheck disable=SC2016 # The container shell expands the two paths.
 run_in --cpus 2 --memory 2g "${BCFTOOLS_IMAGE}" \
-  bcftools sort "/genome/${SAMPLE}/raw/${SAMPLE}_merged.vcf.gz" \
-    -Oz -o "/genome/${SAMPLE}/vcf/${SAMPLE}.vcf.gz"
+  bash -o pipefail -c '
+    bcftools annotate -x FILTER --header-line "##source=OwnGenome-chip-to-vcf" -Ou "$1" \
+      | bcftools sort -Oz -o "$2" -
+  ' _ "/genome/${SAMPLE}/raw/${SAMPLE}_merged.vcf.gz" "/genome/${SAMPLE}/vcf/${SAMPLE}.vcf.gz"
 MT_COUNT=$(run_in "${BCFTOOLS_IMAGE}" \
   bcftools view -H "/genome/${SAMPLE}/raw/${SAMPLE}_chrM.vcf.gz" | wc -l | tr -d ' ')
 

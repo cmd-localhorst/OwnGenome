@@ -222,12 +222,24 @@ impl Folder {
     /// is written.
     pub fn open(input: &Input) -> Result<Folder, String> {
         let dir = Path::new(&input.sample_dir);
-        let index = FolderIndex::walk(dir);
+        Self::read(dir, FolderIndex::walk(dir))
+    }
+
+    fn open_within(input: &Input) -> Result<Folder, String> {
+        let dir = Path::new(&input.sample_dir);
+        let index = FolderIndex::walk_within(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Self::read(dir, index)
+    }
+
+    fn read(dir: &Path, index: FolderIndex) -> Result<Folder, String> {
         let run =
-            read_optional(&dir.join("logs").join("run_status.tsv"))?.map(|t| RunStatus::parse(&t));
-        let manifest = read_optional(&dir.join("run_manifest.tsv"))?.map(|t| Manifest::parse(&t));
-        let secondary_findings = crate::secondary_findings::enabled(dir)
-            .map_err(|e| format!("cannot read the secondary-findings preference: {e}"))?;
+            read_optional(&index, &dir.join("logs/run_status.tsv"))?.map(|t| RunStatus::parse(&t));
+        let manifest =
+            read_optional(&index, &dir.join("run_manifest.tsv"))?.map(|t| Manifest::parse(&t));
+        let secondary_findings = og_runlog::files::secondary_findings_enabled_where(dir, |path| {
+            index.allows_metadata(path)
+        })
+        .map_err(|e| format!("cannot read the secondary-findings preference: {e}"))?;
         Ok(Folder {
             index,
             run,
@@ -235,6 +247,22 @@ impl Folder {
             secondary_findings,
         })
     }
+}
+
+/// The Live preference, using only paths within the sample folder.
+pub fn secondary_findings_enabled_within(dir: &Path) -> std::io::Result<bool> {
+    let root = match dir.canonicalize() {
+        Ok(root) => root,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // An unsequenced family member may have no sample folder.
+            scan::missing_or_refused(dir)?;
+            return Ok(true);
+        }
+        Err(e) => return Err(e),
+    };
+    og_runlog::files::secondary_findings_enabled_where(dir, |path| {
+        scan::metadata_within(&root, path)
+    })
 }
 
 /// Reads the folder into the summary of group a or group c.
@@ -259,7 +287,7 @@ pub fn collect(input: &Input) -> Result<Summary, String> {
         let mut sections = read_c(input, &folder);
         post_c(
             input,
-            &folder.index,
+            &folder,
             &mut sections,
             &group_c::Others::default(),
             declared_sex.as_deref(),
@@ -295,7 +323,7 @@ pub fn read_a(input: &Input, folder: &Folder) -> Vec<Section> {
                 Variants::read(p).map(Data::Variants)
             })
         });
-        let rest = read_rest(input, &find, &file, exome(folder));
+        let rest = read_rest(input, &folder.index, &find, &file, exome(folder));
         (
             v.join()
                 .unwrap_or_else(|_| Err("internal error: the variant reader stopped".into())),
@@ -376,7 +404,7 @@ pub fn declared(input: &Input, folder: &Folder, qc: Option<&str>) -> Option<Stri
 
 /// Reads the sections of group c, in [`group_c::GROUP_C`] order.
 pub fn read_c(input: &Input, folder: &Folder) -> Vec<Section> {
-    let c = ctx_c(input, &folder.index);
+    let c = ctx_c(input, folder);
     group_c::read_all(&c)
         .into_iter()
         .zip(group_c::GROUP_C.iter())
@@ -394,14 +422,14 @@ pub fn read_c(input: &Input, folder: &Folder) -> Vec<Section> {
 /// readings, Locityper's primary calls and CNVpytor's chrY filter. A part
 /// that fails makes its own section unreadable, with a note that names the
 /// file and the reading; the other sections and the summary stay.
-pub fn post_c(
+fn post_c(
     input: &Input,
-    index: &FolderIndex,
+    folder: &Folder,
     sections: &mut [Section],
     others: &group_c::Others,
     declared_sex: Option<&str>,
 ) {
-    let c = ctx_c(input, index);
+    let c = ctx_c(input, folder);
     let failed = {
         let mut view: Vec<(Spec, model::State, Option<&mut Data>)> = sections
             .iter_mut()
@@ -416,13 +444,14 @@ pub fn post_c(
     }
 }
 
-fn ctx_c<'a>(input: &'a Input, index: &'a FolderIndex) -> group_c::Ctx<'a> {
+fn ctx_c<'a>(input: &'a Input, folder: &'a Folder) -> group_c::Ctx<'a> {
     group_c::Ctx {
         sample: &input.sample,
         dir: &input.sample_dir,
         assets: &input.assets,
         tables: &input.tables,
-        index,
+        index: &folder.index,
+        secondary_findings: folder.secondary_findings,
     }
 }
 
@@ -432,6 +461,7 @@ type Read = Result<Option<(String, f64, Data)>, String>;
 /// Reads the six sections other than variants, in order.
 fn read_rest(
     input: &Input,
+    index: &FolderIndex,
     find: &dyn Fn(&[String]) -> Option<String>,
     file: &dyn Fn(String) -> (String, String),
     exome: bool,
@@ -453,7 +483,7 @@ fn read_rest(
         .map(file),
         |p| {
             let catalog = sections::read_catalog(&input.assets)?;
-            Callability::read(&catalog, p).map(Data::Callability)
+            Callability::read_with_index(&catalog, p, index).map(Data::Callability)
         },
     );
     let sex_check = read_at(
@@ -511,7 +541,10 @@ fn with_mtime(path: &str, rel: String, data: Data) -> Read {
 
 /// The text of a file that may not be there: `None` when it is no file,
 /// an error when it is one and cannot be read.
-fn read_optional(p: &Path) -> Result<Option<String>, String> {
+fn read_optional(index: &FolderIndex, p: &Path) -> Result<Option<String>, String> {
+    if !index.allows_metadata(p).map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
     let Some(p) = p.to_str() else {
         return Ok(None);
     };

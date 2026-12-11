@@ -43,6 +43,7 @@ copy() {
   if [ "${2:-}" != nogvcf ]; then
     ln "${GENOME_DIR}/${GVCF}" "${GENOME_DIR}/$1/vcf/$1.g.vcf.gz"
     ln "${GENOME_DIR}/${GVCF}.tbi" "${GENOME_DIR}/$1/vcf/$1.g.vcf.gz.tbi"
+    ln "${GENOME_DIR}/${GVCF}.pair.tsv" "${GENOME_DIR}/$1/vcf/$1.g.vcf.gz.pair.tsv"
   fi
 }
 

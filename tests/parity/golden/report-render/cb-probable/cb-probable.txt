@@ -47,7 +47,6 @@
   pypgx                      *1/*2
   Cyrius                     *1/*3 (not usable: Filter LowQ)
   pypgx and Cyrius agree: fewer than two usable calls
-  Probable (one caller: pypgx): *1/*2, Normal Metabolizer; not passed to PharmCAT, so no drug guidance rests on it
   CYP2D6 sits beside its look-alike CYP2D7, and short reads often cannot tell them apart, so pypgx, Cyrius and step 36 can disagree or give no call. A disagreement or a missing call means the gene was not read reliably here; a clinical CYP2D6 test settles it.
 
 ## Steps Not Run

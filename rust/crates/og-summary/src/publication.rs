@@ -93,7 +93,10 @@ pub fn start(dir: &Path, id: &str) -> io::Result<()> {
 
 enum Change {
     Progress(String),
-    Finish(String),
+    Finish {
+        at: String,
+        export_status: bool,
+    },
     Text(String),
     Report {
         fields: Fields,
@@ -111,7 +114,7 @@ fn change(dir: &Path, id: &str, change: Change) -> io::Result<bool> {
             saved.0.insert("progress".into(), Value::Str(text.clone()));
             vec![("logs/run_status.tsv".to_owned(), text)]
         }
-        Change::Finish(at) => {
+        Change::Finish { at, export_status } => {
             let progress = format!(
                 "{}meta\tfinished_utc\t{at}\n",
                 saved.text("progress").unwrap_or_default()
@@ -119,7 +122,11 @@ fn change(dir: &Path, id: &str, change: Change) -> io::Result<bool> {
             saved
                 .0
                 .insert("progress".into(), Value::Str(progress.clone()));
-            vec![("logs/run_status.tsv".to_owned(), progress)]
+            if export_status {
+                vec![("logs/run_status.tsv".to_owned(), progress)]
+            } else {
+                Vec::new()
+            }
         }
         Change::Text(text) => {
             let name = dir.file_name().and_then(|x| x.to_str()).ok_or_else(|| {
@@ -193,7 +200,7 @@ pub fn report(dir: &Path, id: &str, stage: &Path) -> io::Result<bool> {
     change(dir, id, Change::Report { fields, exports })
 }
 
-const USAGE: &str = "usage: og report publish start RUN_DIR RUN_ID | progress RUN_DIR RUN_ID TSV | report RUN_DIR RUN_ID STAGING_DIR | text RUN_DIR RUN_ID STAGING_DIR | finish RUN_DIR RUN_ID UTC | id RUN_DIR\n";
+const USAGE: &str = "usage: og report publish start RUN_DIR RUN_ID | progress RUN_DIR RUN_ID TSV | report RUN_DIR RUN_ID STAGING_DIR | text RUN_DIR RUN_ID STAGING_DIR | finish RUN_DIR RUN_ID UTC [--snapshot-only] | id RUN_DIR\n";
 
 pub fn cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
@@ -216,8 +223,17 @@ pub fn cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         };
     }
     let result = match args {
-        [op, dir, id, at] if op == "finish" => {
-            change(Path::new(dir), id, Change::Finish(at.clone()))
+        [op, dir, id, at, rest @ ..]
+            if op == "finish" && (rest.is_empty() || rest == ["--snapshot-only"]) =>
+        {
+            change(
+                Path::new(dir),
+                id,
+                Change::Finish {
+                    at: at.clone(),
+                    export_status: rest.is_empty(),
+                },
+            )
         }
         [op, dir, id, source] if op == "text" => {
             let path = Path::new(dir);

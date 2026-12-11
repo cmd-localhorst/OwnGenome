@@ -542,7 +542,35 @@ pub fn convert(eh: &Value, loci: &Value, release: &str) -> R<Vec<IndexMap<String
             .sub(Num::of(get(rec, "start_hg38")?, "start_hg38")?);
         let bmax = opt(rec, "benign_max");
         let pmin = opt(rec, "pathogenic_min");
-        if span.cmp(Num::I(SHORT_READ_LIMIT)) == Ordering::Greater {
+        let evidence = strings(rec.get("evidence"), "evidence")?;
+        let associations = strings(rec.get("association_type"), "association_type")?;
+        let contested = evidence
+            .iter()
+            .find(|e| matches!(e.as_str(), "Refuted" | "Disputed"));
+        let risk_only = associations.iter().any(|a| a == "Risk")
+            && !associations.iter().any(|a| a == "Mendelian");
+        let withheld = contested
+            .map(|e| format!("STRchive evidence is {e}"))
+            .or_else(|| {
+                risk_only.then(|| {
+                    "STRchive describes a risk association without a Mendelian classification"
+                        .into()
+                })
+            });
+        let external_insertion = sid == "XDP_TAF1";
+        if external_insertion {
+            entry.insert(
+                "NoThresholds".to_owned(),
+                Value::Str(
+                    "the reference repeat is outside the disease-associated TAF1 SVA insertion"
+                        .to_owned(),
+                ),
+            );
+        } else if let (Some(reason), Some(_)) = (withheld, pmin) {
+            entry.insert("NoThresholds".to_owned(), Value::Str(reason));
+            entry.insert("Evidence".to_owned(), strs(&evidence));
+            entry.insert("AssociationType".to_owned(), strs(&associations));
+        } else if span.cmp(Num::I(SHORT_READ_LIMIT)) == Ordering::Greater {
             entry.insert(
                 "NoThresholds".to_owned(),
                 Value::Str(format!(
@@ -588,14 +616,16 @@ pub fn convert(eh: &Value, loci: &Value, release: &str) -> R<Vec<IndexMap<String
         if regions.len() > 1 {
             entry.insert("PathologicRegion".to_owned(), pregion.clone());
         }
-        let disease = match rec.get("disease_id") {
-            d @ Some(v) if truthy(d) => v.clone(),
-            _ => Value::Str(sid.split('_').next().unwrap_or(sid).to_owned()),
-        };
-        entry.insert("Disease".to_owned(), disease);
-        if truthy(rec.get("inheritance")) {
-            let inh = strings(rec.get("inheritance"), "inheritance")?;
-            entry.insert("InheritanceMode".to_owned(), Value::Str(inh.join("/")));
+        if !external_insertion {
+            let disease = match rec.get("disease_id") {
+                d @ Some(v) if truthy(d) => v.clone(),
+                _ => Value::Str(sid.split('_').next().unwrap_or(sid).to_owned()),
+            };
+            entry.insert("Disease".to_owned(), disease);
+            if truthy(rec.get("inheritance")) {
+                let inh = strings(rec.get("inheritance"), "inheritance")?;
+                entry.insert("InheritanceMode".to_owned(), Value::Str(inh.join("/")));
+            }
         }
         entry.insert("Source".to_owned(), Value::Str("STRchive".to_owned()));
         entry.insert("SourceId".to_owned(), Value::Str(sid.to_owned()));

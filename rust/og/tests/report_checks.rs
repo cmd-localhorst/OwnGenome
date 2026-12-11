@@ -1193,13 +1193,25 @@ const VCF_HEAD: &str =
 fn the_clinvar_card_never_shows_green_and_carries_the_cdna_check() {
     let w = Scratch::new("clinvar");
     let d = w.p("clinvar_hom/S");
-    put(
-        &format!("{d}/clinvar/S_clinvar_hits.vcf"),
-        &format!(
-            "{VCF_HEAD}chr1\t20\t2\tT\tG\t50\tPASS\tGENEINFO=GENEB:22;CLNSIG=Pathogenic;\
-             CLNREVSTAT=reviewed_by_expert_panel\tGT\t1/1\n"
-        ),
+    let hits = format!("{d}/clinvar/S_clinvar_hits.vcf");
+    let row = format!(
+        "{VCF_HEAD}chr1\t20\t2\tT\tG\t50\tPASS\tGENEINFO=GENEB:22;CLNSIG=Pathogenic;\
+         CLNREVSTAT=reviewed_by_expert_panel"
     );
+    put(&hits, &format!("{row}\tGT\t1/1\n"));
+    let (_, held_text, held_html) = render(&d);
+    let held_badge = held_html
+        .lines()
+        .find(|line| line.contains("ClinVar matches"))
+        .unwrap_or("");
+    assert!(
+        held_text.contains("Calls needing confirmation, listed separately: 1")
+            && held_text.contains("chr1:20 T>G")
+            && held_badge.contains("badge badge-gray\">0</span>"),
+        "the GT-only hit stays visible for confirmation and carries no confident match"
+    );
+
+    put(&hits, &format!("{row}\tGT:GQ:DP\t1/1:50:30\n"));
     let (_, txt, html) = render(&d);
     let badge_line = html
         .lines()
@@ -1207,7 +1219,7 @@ fn the_clinvar_card_never_shows_green_and_carries_the_cdna_check() {
         .unwrap_or("");
     assert!(
         !badge_line.contains("badge-green") && badge_line.contains("badge-yellow\">1<"),
-        "a homozygous 3-star P/LP hit gets no green badge: {badge_line}"
+        "a supported homozygous 3-star P/LP hit gets a yellow badge: {badge_line}"
     );
     let freq = "a heterozygous hit in a dominant gene as well as a homozygous one: a hit above 1% in gnomAD";
     assert!(
@@ -1582,10 +1594,14 @@ fn the_blood_group_and_couple_cards() {
         .split('\t')
         .collect();
     let pos = (g[2].parse::<i64>().unwrap() + g[3].parse::<i64>().unwrap()) / 2;
-    let cv = |p: i64| {
+    // Each partner's VCF names that partner in its #CHROM header, and each
+    // call names the listed disease and has GQ and DP, so the screen gives
+    // the two-heterozygote chance.
+    let cv = |sample: &str, p: i64| {
         format!(
-            "{VCF_HEAD}chr22\t{p}\t1\tA\tG\t.\tPASS\tGENEINFO=NAGA:4668;CLNSIG=Pathogenic;\
-             CLNREVSTAT=reviewed_by_expert_panel\tGT\t0/1\n"
+            "{}chr22\t{p}\t1\tA\tG\t.\tPASS\tGENEINFO=NAGA:4668;CLNSIG=Pathogenic;\
+             CLNREVSTAT=reviewed_by_expert_panel;CLNDN=Schindler_disease\tGT:GQ:DP\t0/1:60:30\n",
+            VCF_HEAD.replace("\tFORMAT\tS\n", &format!("\tFORMAT\t{sample}\n"))
         )
     };
     let c = w.p("couple");
@@ -1593,8 +1609,8 @@ fn the_blood_group_and_couple_cards() {
         &format!("{c}/ped.tsv"),
         "sample\tsex\tfather\tmother\tpartner\nP1\tfemale\t.\t.\tP2\nP2\tmale\t.\t.\tP1\n",
     );
-    put(&format!("{c}/P1.vcf"), &cv(pos));
-    put(&format!("{c}/P2.vcf"), &cv(pos + 5));
+    put(&format!("{c}/P1.vcf"), &cv("P1", pos));
+    put(&format!("{c}/P2.vcf"), &cv("P2", pos + 5));
     let out = og(&[
         "couple",
         "screen",
@@ -1624,7 +1640,7 @@ fn the_blood_group_and_couple_cards() {
     let card_c = card(&html, "Couple Carrier Screen");
     let want = [
         "Partner: P1".to_owned(),
-        "Shared: NAGA (Schindler disease): 1 in 4 per pregnancy".to_owned(),
+        "Shared: NAGA (Schindler disease): 1 in 4 inherit both changes (conditional)".to_owned(),
         format!("This sample: chr22:{} A&gt;G het", pos + 5),
         format!("P1: chr22:{pos} A&gt;G het, Pathogenic, 3 stars"),
         "genetic counsellor".to_owned(),

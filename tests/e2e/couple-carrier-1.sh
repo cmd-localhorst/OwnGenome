@@ -7,7 +7,7 @@
 # SNVs, in NAGA (another position) and in UGT1A1. The partner's Delly calls
 # hold one heterozygous deletion over three VDR exons (GENCODE 50).
 #   - step 06 finds the planted hits of both; step 39 reports NAGA (SNV and
-#     SNV) and VDR (SNV and deletion) as shared, 1 in 4 per pregnancy, and
+#     SNV) and VDR (SNV and deletion) as shared, with conditional NAGA transmission, and
 #     UGT1A1 as the partner's only; HG002's planted SNAP25 hit (homozygous) is
 #     his only;
 #   - red controls: with the exon list gone the deletion does not count and
@@ -63,8 +63,10 @@ check "the partner's NAGA and UGT1A1 positions have a reference base (${P_REF:-?
 # --- ClinVar: the fixture's file plus the four planted records -------------------
 REV="criteria_provided,_multiple_submitters,_no_conflicts"
 plant() {  # CHROM POS ID REF ALT GENEINFO
-  printf '%s\t%s\t%s\t%s\t%s\t.\t.\tALLELEID=%s;CLNDN=Synthetic_e2e_couple_record;CLNREVSTAT=%s;CLNSIG=Pathogenic;CLNVC=single_nucleotide_variant;GENEINFO=%s;ORIGIN=1\n' \
-    "$1" "$2" "$3" "$4" "$5" "$3" "$REV" "$6"
+  local condition=Synthetic_e2e_couple_record
+  if [[ "$6" == NAGA:* ]]; then condition=Schindler_disease; fi
+  printf '%s\t%s\t%s\t%s\t%s\t.\t.\tALLELEID=%s;CLNDN=%s;CLNREVSTAT=%s;CLNSIG=Pathogenic;CLNVC=single_nucleotide_variant;GENEINFO=%s;ORIGIN=1\n' \
+    "$1" "$2" "$3" "$4" "$5" "$3" "$condition" "$REV" "$6"
 }
 {
   plant chr22 "$N_POS" 900000101 "$N_REF" "$N_ALT" NAGA:4668
@@ -102,11 +104,12 @@ in_genome "$BCFTOOLS_IMAGE" sh -c "set -e
     bcftools sort -Oz -o \"\${f}.gz\" \"\$f\"; bcftools index -f -t \"\${f}.gz\"; rm -f \"\$f\"
   done"
 check_eq "the partner's VCF holds her two SNVs" "$(vcf_count PARTNER/vcf/PARTNER.vcf.gz)" 2
+bind_fixture_pair PARTNER "This case generates the synthetic variant calls and matching gVCF together."
 # One heterozygous deletion over three VDR exons: chr12:47855001-47858000
 printf '##fileformat=VCFv4.2\n##source=Synthetic_e2e_couple\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tPARTNER\nchr12\t47855000\tDEL00000001\tN\t<DEL>\t60\tPASS\tPRECISE;SVTYPE=DEL;END=47858000\tGT:FT\t0/1:PASS\n' \
   | gzip -n > "${C}/PARTNER/delly/PARTNER_sv.vcf.gz"
 # The merged GENCODE 50 exons of VDR
-printf 'chr12\t%s\t%s\n' 47841536 47845005 47846334 47846451 47846656 47846808 47855629 47855801 47857128 47857249 \
+printf 'chr12\t%s\t%s\tVDR\n' 47841536 47845005 47846334 47846451 47846656 47846808 47855629 47855801 47857128 47857249 \
   47857503 47857688 47865046 47865177 47878967 47879115 47882693 47882774 47899836 47899958 47904563 47905003 \
   47942862 47943048 > "${C}/reference/vdr_exons.bed"
 
@@ -132,9 +135,9 @@ check_step_exit 39-couple.sh
 T="${C}/couple/couple_HG002_PARTNER.tsv"
 cat "$T" 2>/dev/null | cut -f1,5,6,7,8,10
 check_eq "shared genes: NAGA (SNV and SNV) and VDR (SNV and deletion)" "$(genes_of "$T" shared)" NAGA,VDR
-check_eq "NAGA: 1 in 4 per pregnancy" "$(col "$T" NAGA offspring_risk)" "1 in 4 per pregnancy"
+check_eq "NAGA: 1 in 4 inherit both changes (conditional)" "$(col "$T" NAGA offspring_risk)" "1 in 4 inherit both changes (conditional)"
 check "VDR: the partner's side is the deletion over three exons" \
-  has '^deletion chr12:47855001-47858000 \(3.0 kb\) het, 3 exons of the gene \(Delly\)$' "$(col "$T" VDR findings_b)"
+  has '^deletion chr12:47855001-47858000 \(3.0 kb\) het, 3 exons of the gene \(Delly candidate\)$' "$(col "$T" VDR findings_b)"
 check "UGT1A1 is the partner's only" test "$(col "$T" UGT1A1 result)" = one_partner -a "$(col "$T" UGT1A1 findings_a)" = .
 check "SNAP25 (the fixture's planted hit, homozygous) is HG002's only" \
   test "$(col "$T" SNAP25 result)" = one_partner -a "$(col "$T" SNAP25 findings_b)" = .
@@ -164,7 +167,7 @@ for s in HG002 PARTNER; do
   run_step 24-html-report.sh "$s"
   check_step_exit 24-html-report.sh
   check "${s}'s report has the couple card with NAGA shared" \
-    has 'Shared: NAGA \(Schindler disease\): 1 in 4 per pregnancy' "$(cat "${C}/${s}/${s}_report.html" 2>/dev/null)"
+    has 'Shared: NAGA \(Schindler disease\): 1 in 4 inherit both changes \(conditional\)' "$(cat "${C}/${s}/${s}_report.html" 2>/dev/null)"
 done
 
 # --- the pipeline -----------------------------------------------------------------
@@ -195,7 +198,8 @@ echo "+ nextflow run main.nf --pedigree (HG002 and PARTNER) --tools clinvar,html
 ( cd "$CASE_TMP" && nextflow run "${REPO}/main.nf" -profile docker -ansi-log false -work-dir "${E2E_WORK}/nf-work-couple" \
     --input "$SHEET" --reference "${C}/reference/${REF_NAME}.fasta" --tools clinvar,html_report \
     --clinvar "${C}/clinvar/clinvar_pathogenic_chr.vcf.gz" --clinvar_index "${C}/clinvar/clinvar_pathogenic_chr.vcf.gz.tbi" \
-    --pedigree "${C}/pedigree.tsv" --somalier_sites "$SITES" --outdir "$OUT" --max_cpus 4 --max_memory 14.GB ) \
+    --pedigree "${C}/pedigree.tsv" --somalier_sites "$SITES" --glnexus_preset DeepVariantWGS \
+    --outdir "$OUT" --max_cpus 4 --max_memory 14.GB ) \
   > "${CASE_TMP}/nf.log" 2>&1
 NF_RC=$?
 grep -vE 'Pulling|Waiting|Verifying|Download complete|Pull complete|Already exists' "${CASE_TMP}/nf.log" | tail -n 40
@@ -212,7 +216,7 @@ check "parity check sees a difference: a planted one is caught" \
 check "the pipeline published each partner's copy" \
   sh -c "cmp -s '$NT' '${OUT}/HG002/couple/HG002_couple_carrier.tsv' && cmp -s '$NT' '${OUT}/PARTNER/couple/PARTNER_couple_carrier.tsv'"
 check "the pipeline's report of PARTNER has the couple card" \
-  has 'Shared: NAGA \(Schindler disease\): 1 in 4 per pregnancy' "$(cat "${OUT}/PARTNER/PARTNER_report.html" 2>/dev/null)"
+  has 'Shared: NAGA \(Schindler disease\): 1 in 4 inherit both changes \(conditional\)' "$(cat "${OUT}/PARTNER/PARTNER_report.html" 2>/dev/null)"
 echo "couple: shared $(genes_of "$T" shared); pipeline shared $(genes_of "$NT" shared)" >> "$E2E_NOTES"
 
 # --- without clinvar in --tools -------------------------------------------------

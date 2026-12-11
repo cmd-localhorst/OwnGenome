@@ -425,23 +425,20 @@ fn svlen_fix_sets_the_net_length_change() {
     let get = |m: &HashMap<String, Option<String>>, k: &str| m.get(k).cloned().flatten();
     assert_eq!(
         (get(&c, "SVLEN").as_deref(), get(&c, "END").as_deref()),
-        (Some("-135"), Some("1005534")),
-        "REF 137 / ALT 2: SVLEN -135, END POS+134 (an interval of 135 bp for AnnotSV)"
+        (Some("-135"), Some("1005536")),
+        "REF 137 / ALT 2: SVLEN is the net change, END spans the REF allele"
     );
     assert_eq!(
         (
             get(&c, "ORIG_SVLEN").as_deref(),
             get(&c, "ORIG_END").as_deref()
         ),
-        (Some("-136"), Some("1005536")),
-        "REF 137 / ALT 2: the old values kept"
+        (Some("-136"), None),
+        "retain the old SVLEN and leave the already correct END untouched"
     );
-    let p = info(&by["pure"]);
-    assert!(
-        get(&p, "SVLEN").as_deref() == Some("-136")
-            && get(&p, "END").as_deref() == Some("1100135")
-            && !p.contains_key("ORIG_SVLEN"),
-        "pure deletion: SVLEN stays -136, END becomes POS+135: {p:?}"
+    assert_eq!(
+        by["pure"], input["pure"],
+        "correct pure deletion passes unchanged"
     );
     let i = info(&by["ins"]);
     assert_eq!(
@@ -457,12 +454,24 @@ fn svlen_fix_sets_the_net_length_change() {
         "the header declares ORIG_SVLEN and ORIG_END"
     );
     assert_eq!(
-        n, 3,
-        "the summary counts the 3 rewritten sequence-resolved records"
+        n, 2,
+        "only the complex deletion and insertion needed a rewrite"
     );
     let again = w.put("sv2.vcf", &out);
     let (out2, _) = svlen_fix(&again).expect("a second run");
     assert_eq!(out2, out, "a second run changes nothing");
+
+    let bad_end = w.put(
+        "wrong-end.vcf",
+        &vcf.replace("END=1100136;", "END=1100135;"),
+    );
+    let (out, _) = svlen_fix(&bad_end).expect("rewrite an incorrect END");
+    let repaired = by_id(&records(&out));
+    let repaired = info(&repaired["pure"]);
+    assert_eq!(get(&repaired, "END").as_deref(), Some("1100136"));
+    assert_eq!(get(&repaired, "ORIG_END").as_deref(), Some("1100135"));
+    assert_eq!(get(&repaired, "SVLEN").as_deref(), Some("-136"));
+    assert!(!repaired.contains_key("ORIG_SVLEN"));
 
     // One sample only: the reports read the GT and PS of the first sample
     // column, so a second person's column (here the carrier, after a 0/0)
@@ -558,6 +567,17 @@ fn add_callers_adds_what_manta_lacks() {
     let base = w.put("base.vcf", BASE);
     let delly = w.put_gz("delly.vcf.gz", DELLY);
     let cnvp = w.put_gz("cnv.vcf.gz", &cnvpytor());
+    w.put(
+        "cnv.txt",
+        concat!(
+            "deletion chr20:2001000-2049000 0 0 0 0 0 0 0 0.1
+",
+            "deletion chr20:3200000-3700000 0 0 0 0 0 0 0 0.1
+",
+            "duplication chr1:500000-600000 0 0 0 0 0 0 0 0.1
+",
+        ),
+    );
     assert!(
         !BASE.contains("CNVpytor_del1"),
         "control: Manta's file alone lacks the CNVpytor deletion"
@@ -836,5 +856,50 @@ fn add_callers_checks_delly_read_depth() {
     assert!(
         has(&ids, "DEL_x1"),
         "female: the chrX deletion with RDCN 1 is added: {ids:?}"
+    );
+}
+
+#[test]
+fn cnvpytor_requires_native_gap_evidence() {
+    let w = Scratch::new("cnvpytor-gaps");
+    let base = w.put("base.vcf", BASE);
+    let cnvp = w.put("cnv.vcf", &cnvpytor());
+    let options = Opts {
+        cnvpytor: Some(cnvp),
+        ..opts(&base)
+    };
+    let (missing, note) = add(&options);
+    assert_eq!(ids(&missing), ids(BASE));
+    assert!(
+        note.contains("3 without matching native gap evidence"),
+        "{note}"
+    );
+    w.put(
+        "cnv.txt",
+        concat!(
+            "deletion chr20:3200000-3700000 0 0 0 0 0 0 0 0.1
+",
+            "duplication chr1:500000-600000 0 0 0 0 0 0 0 0.6
+",
+        ),
+    );
+    let (checked, note) = add(&options);
+    let added = ids(&checked);
+    assert!(added.iter().any(|id| id == "CNVpytor_del1"), "{added:?}");
+    assert!(!added.iter().any(|id| id == "CNVpytor_dup5"), "{added:?}");
+    assert!(
+        note.contains("1 without matching native gap evidence and 1 on gaps"),
+        "{note}"
+    );
+    let bad = w.put("unsupported.vcf.bgz", &cnvpytor());
+    assert!(
+        add_callers::run(
+            &Opts {
+                cnvpytor: Some(bad),
+                ..opts(&base)
+            },
+            &mut Vec::new()
+        )
+        .is_err()
     );
 }

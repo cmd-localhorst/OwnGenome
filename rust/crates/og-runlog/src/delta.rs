@@ -693,11 +693,23 @@ pub fn changed_sections(changes: &[Obj]) -> Vec<String> {
 /// half-copied folder without one is passed over. The report step and the
 /// summary's "New since" both pick the previous run by this one rule.
 pub fn newest_history(sample_dir: &Path) -> Option<PathBuf> {
+    newest_history_where(sample_dir, |_| true)
+}
+
+/// Select the previous run whose directory and summary are in scope.
+pub fn newest_history_where(sample_dir: &Path, allows: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let h = sample_dir.join("history");
+    if !allows(&h) {
+        return None;
+    }
     let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(&h)
         .ok()?
         .filter_map(|e| e.ok().map(|e| e.file_name()))
-        .filter(|n| h.join(n).join("summary.json").is_file())
+        .filter(|n| {
+            let dir = h.join(n);
+            let summary = dir.join("summary.json");
+            allows(&dir) && allows(&summary) && summary.is_file()
+        })
         .collect();
     pycompat::mtime::sort(&mut names);
     names.pop().map(|n| h.join(n))
@@ -717,6 +729,14 @@ fn utc14(v: Option<&Value>) -> String {
 /// written after it, so its "newer than the run used" may be what this run
 /// used).
 pub fn read_recheck(path: &Path) -> Option<Obj> {
+    read_recheck_where(path, |_| true)
+}
+
+/// Read the recheck and its run manifest through the same path policy.
+pub fn read_recheck_where(path: &Path, allows: impl Fn(&Path) -> bool) -> Option<Obj> {
+    if !allows(path) {
+        return None;
+    }
     let st_ = pycompat::json::loads(&crate::util::read_text(path).ok()?).ok()?;
     let Value::Object(o) = &st_ else { return None };
     let Some(Value::Array(list)) = o.get("items") else {
@@ -727,7 +747,7 @@ pub fn read_recheck(path: &Path) -> Option<Obj> {
         .parent()
         .and_then(Path::parent)
         .map(|d| d.join("run_manifest.tsv"));
-    let man = read_manifest(man_path.as_deref()).unwrap_or_default();
+    let man = read_manifest(man_path.as_deref().filter(|path| allows(path))).unwrap_or_default();
     let written = man
         .get(&("run".to_owned(), "written_utc".to_owned()))
         .map(|v| s(v.as_str()));
@@ -868,6 +888,10 @@ pub fn render_text(d: &Obj) -> String {
     ));
     w.extend(rc);
     w.push(String::new());
+    if let Some(Value::Str(reason)) = d.get("comparison_skipped") {
+        w.push(reason.clone());
+        return w.join("\n") + "\n";
+    }
     let changes = match field(d, "changes") {
         Value::Array(a) => a.as_slice(),
         _ => &[],
@@ -934,7 +958,9 @@ pub fn render_html(d: &Obj) -> String {
             .collect();
         body.push(format!("<p>{}</p>", lines.join("<br>")));
     }
-    if has_prev {
+    if let Some(Value::Str(reason)) = d.get("comparison_skipped") {
+        body.push(format!("<p>{}</p>", e(reason)));
+    } else if has_prev {
         let changes = match field(d, "changes") {
             Value::Array(a) => a.as_slice(),
             _ => &[],
@@ -1012,7 +1038,6 @@ pub fn run(a: &DeltaArgs<'_>) -> Result<String, DeltaError> {
         Some(p) => Some(load_json(&p.join("summary.json")).map_err(bad)?),
         None => None,
     };
-    let prev = prev.filter(|p| crate::files::filtered(p) == filtered);
     let malformed = |e: Malformed| DeltaError::Summary(e.0);
     let mut d = Obj::new();
     d.insert("sample".into(), s(a.sample));
@@ -1022,15 +1047,26 @@ pub fn run(a: &DeltaArgs<'_>) -> Result<String, DeltaError> {
             .map_or(Value::Null, |p| s(basename(&normpath(p)))),
     );
     let gen_of = |v: &Value| get_v(v, "generated_utc").cloned();
+    let previous_generated = prev.as_ref().map_or(Ok(Value::Null), gen_of);
+    let prev = prev.filter(|p| crate::files::filtered(p) == filtered);
+    let skipped = a.previous.is_some() && prev.is_none();
     d.insert(
         "previous_generated".into(),
-        prev.as_ref()
-            .map_or(Ok(Value::Null), gen_of)
-            .map_err(malformed)?,
+        if skipped {
+            previous_generated.unwrap_or(Value::Null)
+        } else {
+            previous_generated.map_err(malformed)?
+        },
     );
     d.insert("current_generated".into(), gen_of(&cur).map_err(malformed)?);
     d.insert("prs_band".into(), Value::Float(PRS_BAND));
     d.insert("changes".into(), Value::Array(Vec::new()));
+    if skipped {
+        d.insert(
+            "comparison_skipped".into(),
+            s("Comparison skipped because the two summaries use different secondary findings settings."),
+        );
+    }
     if let (Some(prev), Some(pdir)) = (&prev, a.previous) {
         d.insert("previous_utc".into(), gen_of(prev).map_err(malformed)?);
         let pm =

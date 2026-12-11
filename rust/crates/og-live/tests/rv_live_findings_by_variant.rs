@@ -50,6 +50,44 @@ fn build_from(json: &str) -> Value {
     build("S", &loads(json).expect("valid summary"), None).expect("build results")
 }
 
+#[test]
+fn dmd_x_linked_finding_has_a_clinical_follow_up_instead_of_a_carrier_plan() {
+    let fixture = r#"{"sections":{
+        "carrier":{"state":"ok","data":{"carriers":[{
+            "gene":"DMD","variant":"chrX:32000001 A>C","genotype":"het","inheritance":"XL",
+            "significance":"Pathogenic","condition":"Duchenne and Becker muscular dystrophy",
+            "clinvar_condition":"Duchenne muscular dystrophy"
+        }],"hom_or_hemizygous":[],"set_aside":[]}},
+        "clinvar":{"state":"ok","data":{"count":1,"hits":[{
+            "chrom":"chrX","pos":32000001,"ref":"A","alt":"C","genotype":"het",
+            "gene":"DMD","significance":"Pathogenic","stars":2,"low_confidence":false
+        }]}}
+    }}"#;
+    let doc = build_from(fixture);
+    let findings = list(field(&doc, "findings"));
+    let [dmd] = findings else {
+        panic!("{findings:?}")
+    };
+    assert_eq!(text(field(dmd, "level")), "review");
+    let lede = text(field(dmd, "text"));
+    assert!(
+        lede.contains("can have signs") && lede.contains("cardiac assessment"),
+        "{dmd:?}"
+    );
+    let plan = format!("{:?}", field(dmd, "plan"));
+    assert!(
+        !plan.contains("not affected") && !plan.contains("partner"),
+        "{plan}"
+    );
+    let overview = og_live::results::overview(&loads(fixture).unwrap()).unwrap();
+    let lead = text(field(&overview, "lead"));
+    assert!(lead.contains("DMD"), "{overview:?}");
+    assert!(
+        !lead.contains("partner") && !lead.contains("not affected"),
+        "{lead}"
+    );
+}
+
 fn ids(doc: &Value) -> Vec<(String, String, String)> {
     list(field(doc, "findings"))
         .iter()
@@ -76,7 +114,7 @@ fn golden_all() -> Value {
 }
 
 #[test]
-fn brca1_variant_is_one_act_finding_with_all_four_sources() {
+fn brca1_variant_is_one_review_finding_with_all_four_sources() {
     let summary = golden_all();
     let doc = build("S", &summary, None).expect("build results");
     let findings = list(field(&doc, "findings"));
@@ -106,10 +144,12 @@ fn brca1_variant_is_one_act_finding_with_all_four_sources() {
     );
 
     let f = brca1[0];
-    assert_eq!(text(field(f, "level")), "act");
+    // The combined allele is unphased, and CPSR reports disagreement and
+    // flagged reads. The merged finding keeps those reasons for review.
+    assert_eq!(text(field(f, "level")), "review");
     assert!(
         !text(field(f, "text")).contains("not affected"),
-        "dominant/act finding must not say 'not affected': {}",
+        "the BRCA1 review must not say 'not affected': {}",
         text(field(f, "text"))
     );
 
@@ -153,7 +193,9 @@ fn brca1_variant_is_one_act_finding_with_all_four_sources() {
         })
         .collect();
     assert_eq!(gla.len(), 1, "GLA chrX:101398000 should be one finding");
-    assert_eq!(text(field(gla[0], "level")), "act");
+    // This saved row has unknown genotype and an unclear phase assessment.
+    assert_eq!(text(field(gla[0], "level")), "review");
+    assert!(text(field(gla[0], "text")).contains("Confirm with clinical testing"));
 
     // The act count equals the number of distinct act findings (no duplicate variants).
     let act_findings: Vec<&Value> = findings
@@ -164,9 +206,6 @@ fn brca1_variant_is_one_act_finding_with_all_four_sources() {
         int_val(field(field(&doc, "levels"), "act")) as usize,
         act_findings.len()
     );
-    // On all.json: 6 SF (MUTYH x2, BRCA1, GLA, MYBPC3, MSH2) + 1 CPSR-only (BRCA2)
-    // + 1 two-hits (SMN1) + any non-variant act findings (SV/STR/MUC1), with zero
-    // duplicates between SF, CPSR and carrier.
     let act_brca1 = act_findings
         .iter()
         .filter(|f| {
@@ -177,8 +216,8 @@ fn brca1_variant_is_one_act_finding_with_all_four_sources() {
         })
         .count();
     assert_eq!(
-        act_brca1, 1,
-        "duplicate CPSR BRCA1 act finding must not exist"
+        act_brca1, 0,
+        "the unresolved BRCA1 variant must have no separate Act finding"
     );
 }
 
@@ -424,17 +463,19 @@ fn a_carrier_row_keeps_its_level_over_the_same_clinvar_record() {
     };
     let doc = build_from(&format!(
         r#"{{"sections": {{
-          "clinvar": {{"state": "ok", "data": {{"count": 2, "hits": [{}, {}]}}}},
-          "carrier": {{"state": "ok", "data": {{"genes_on_list": 2, "carriers": [{}, {}],
+          "clinvar": {{"state": "ok", "data": {{"count": 3, "hits": [{}, {}, {}]}}}},
+          "carrier": {{"state": "ok", "data": {{"genes_on_list": 3, "carriers": [{}, {}, {}],
             "hom_or_hemizygous": [], "set_aside": []}}}}
         }}}}"#,
         hit("CFTR", 117559590, "ATCT", "A"),
         hit("DOMG", 100, "C", "T"),
+        hit("DEMOA, DEMOB", 200, "C", "T"),
         row("CFTR", "chr7:117559590 ATCT>A", ""),
         row("DOMG", "chr7:100 C>T", r#", "dominant": "AD""#),
+        row("DEMOA", "chr7:200 C>T", ""),
     ));
     let findings = list(field(&doc, "findings"));
-    assert_eq!(findings.len(), 2, "{:?}", ids(&doc));
+    assert_eq!(findings.len(), 3, "{:?}", ids(&doc));
     let cftr = findings
         .iter()
         .find(|f| text(field(f, "gene")) == "CFTR")
@@ -458,6 +499,43 @@ fn a_carrier_row_keeps_its_level_over_the_same_clinvar_record() {
             .any(|(k, v)| k == "Carrier list" && v.contains("dominant AD")),
         "{dom:?}"
     );
+    let multi_gene = findings
+        .iter()
+        .find(|f| text(field(f, "gene")) == "DEMOA, DEMOB")
+        .unwrap();
+    assert_eq!(text(field(multi_gene, "level")), "review");
+    assert_eq!(text(field(multi_gene, "card")), "clinvar");
+}
+
+#[test]
+fn a_saved_dominant_carrier_row_with_held_evidence_stays_in_review() {
+    let summary = r#"{"sections": {
+      "carrier": {"state": "ok", "data": {"genes_on_list": 1, "carriers": [{
+        "gene": "DEMOA", "variant": "chr7:150 C>T", "genotype": "het", "zygosity": "het",
+        "condition": "Synthetic condition", "inheritance": "AR", "dominant": "AD",
+        "significance": "Pathogenic", "stars": 3, "low_confidence": true,
+        "call_evidence": "Genotyping array call. Confirm with clinical testing"
+      }], "hom_or_hemizygous": [], "set_aside": []}}}
+    }"#;
+    let doc = build_from(summary);
+    assert_eq!(
+        ids(&doc),
+        [(
+            "variant-7-150-c-t".into(),
+            "review".into(),
+            "carrier-list".into()
+        )]
+    );
+    let finding = &list(field(&doc, "findings"))[0];
+    assert!(text(field(finding, "title")).starts_with("Unconfirmed variant"));
+    assert!(text(field(finding, "text")).contains("Confirm with clinical testing"));
+
+    let measured = summary.replace(
+        r#", "low_confidence": true,
+        "call_evidence": "Genotyping array call. Confirm with clinical testing""#,
+        r#", "low_confidence": false"#,
+    );
+    assert!(ids(&build_from(&measured)).is_empty());
 }
 
 #[test]
@@ -479,6 +557,7 @@ fn two_hit_gene_clinvar_row_folds_into_the_two_hits() {
     let findings = list(field(&doc, "findings"));
     assert_eq!(findings.len(), 1, "{:?}", ids(&doc));
     assert_eq!(text(field(&findings[0], "id")), "two-hits-smn1");
+    assert_eq!(text(field(&findings[0], "level")), "review");
     assert!(
         evidence_pairs(&findings[0])
             .iter()
@@ -1226,4 +1305,142 @@ fn two_long_alleles_that_share_a_32_bit_digest_stay_two_findings() {
     }
     // The ids do not depend on the order of the rows.
     assert_eq!(seen[0], seen[1]);
+}
+
+#[test]
+fn a_held_cpsr_match_keeps_the_supported_heterozygote_under_review() {
+    // Synthetic recessive gene: one sound het call and one held array call.
+    let doc = build_from(
+        r#"{"sections": {"cpsr": {"state": "ok", "data": {"plp": [
+          {"gene": "DEMO", "variant": "13:200 A>G", "final": "Pathogenic", "clinvar": "Pathogenic",
+           "genotype": "het", "inheritance": "AR", "low_confidence": false},
+          {"gene": "DEMO", "variant": "13:300 C>T", "final": "Pathogenic", "clinvar": "Pathogenic",
+           "genotype": "het", "inheritance": "AR", "low_confidence": false,
+           "call_evidence": "Genotyping array call"}]}}}}"#,
+    );
+    let findings = list(field(&doc, "findings"));
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    for (title, level) in [
+        ("CPSR recessive finding (DEMO)", "review"),
+        ("Unconfirmed CPSR match in DEMO", "review"),
+    ] {
+        let finding = findings
+            .iter()
+            .find(|f| text(field(f, "title")) == title)
+            .unwrap_or_else(|| panic!("{title}: {findings:?}"));
+        assert_eq!(text(field(finding, "level")), level, "{finding:?}");
+    }
+    let supported = findings
+        .iter()
+        .find(|f| text(field(f, "title")) == "CPSR recessive finding (DEMO)")
+        .unwrap();
+    assert!(
+        text(field(supported, "text")).contains("needs confirmation"),
+        "{supported:?}"
+    );
+
+    let single = build_from(
+        r#"{"sections": {"cpsr": {"state": "ok", "data": {"plp": [
+          {"gene": "DEMO", "variant": "13:200 A>G", "final": "Pathogenic", "clinvar": "Pathogenic",
+           "genotype": "het", "inheritance": "AR", "low_confidence": false}]}}}}"#,
+    );
+    let findings = list(field(&single, "findings"));
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(text(field(&findings[0], "level")), "carrier");
+    assert_eq!(
+        text(field(&findings[0], "title")),
+        "Possible carrier finding (DEMO)"
+    );
+
+    // Two sound calls still need phase review.
+    let doc = build_from(
+        r#"{"sections": {"cpsr": {"state": "ok", "data": {"plp": [
+          {"gene": "DEMO", "variant": "13:200 A>G", "final": "Pathogenic", "clinvar": "Pathogenic",
+           "genotype": "het", "inheritance": "AR", "low_confidence": false},
+          {"gene": "DEMO", "variant": "13:300 C>T", "final": "Pathogenic", "clinvar": "Pathogenic",
+           "genotype": "het", "inheritance": "AR", "low_confidence": false,
+           "call_evidence": null}]}}}}"#,
+    );
+    let findings = list(field(&doc, "findings"));
+    assert!(
+        findings
+            .iter()
+            .all(|f| !text(field(f, "title")).starts_with("Possible carrier")),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn a_held_call_stays_visible_beside_a_rule_or_mismatch_reason() {
+    // Held synthetic calls with a review condition, an exclusion with a
+    // condition mismatch, and an exclusion with no other evidence fields.
+    let doc = build_from(
+        r#"{"sections": {"clinical": {"state": "ok", "data": {"acmg_sf": {
+          "version": "ACMG SF v3.3", "genes_on_list": 84, "high_impact_checked": false,
+          "high_impact": [], "clinvar_hits": [], "not_reported": [
+            {"gene": "GENEA", "variant": "chr1:100 C>T", "genotype": "unknown",
+             "source": "ClinVar", "rule_condition": "Needs case evidence",
+             "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+             "reason": "Needs case evidence"},
+            {"gene": "GENEB", "variant": "chr2:200 G>A", "genotype": "unknown",
+             "source": "ClinVar", "condition_not_acmg": true,
+             "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+             "reason": "Outside the counted regions"},
+            {"gene": "GENEC", "variant": "chr3:300 A>G", "genotype": "unknown",
+             "source": "ClinVar",
+             "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
+             "reason": "Outside the counted transcript segment"}]}}}}}"#,
+    );
+    let findings = list(field(&doc, "findings"));
+    for (gene, lead) in [
+        ("GENEA", "Needs case evidence"),
+        ("GENEB", "Outside the counted regions"),
+        ("GENEC", "Outside the counted transcript segment"),
+    ] {
+        let f = findings
+            .iter()
+            .find(|f| text(field(f, "title")).starts_with(gene))
+            .unwrap_or_else(|| panic!("{gene}: {findings:?}"));
+        assert_eq!(text(field(f, "level")), "review", "{f:?}");
+        let body = text(field(f, "text"));
+        assert!(body.contains(lead), "{body}");
+        assert_eq!(
+            body.matches("Confirm with clinical testing").count(),
+            1,
+            "{body}"
+        );
+        assert!(
+            evidence_pairs(f)
+                .iter()
+                .any(|(k, v)| k == "Call" && v.contains("No genotype quality")),
+            "{f:?}"
+        );
+    }
+}
+
+#[test]
+fn a_saved_mismatch_row_whose_reason_is_the_hold_says_it_once() {
+    let hold = "No genotype quality or read depth. Confirm with clinical testing";
+    let doc = build_from(&format!(
+        r#"{{"sections": {{"clinical": {{"state": "ok", "data": {{"acmg_sf": {{
+          "version": "ACMG SF v3.3", "genes_on_list": 84, "high_impact_checked": false,
+          "high_impact": [], "clinvar_hits": [], "not_reported": [
+            {{"gene": "GENEA", "variant": "chr1:100 C>T", "genotype": "unknown",
+             "source": "ClinVar", "condition_not_acmg": true,
+             "call_evidence": "{hold}", "reason": "{hold}"}}]}}}}}}}}}}"#
+    ));
+    let findings = list(field(&doc, "findings"));
+    let f = findings
+        .iter()
+        .find(|f| text(field(f, "title")).contains("GENEA"))
+        .unwrap_or_else(|| panic!("{findings:?}"));
+    // The list shows the title and the text: the hold appears once in all.
+    assert_eq!(text(field(f, "title")), "Unconfirmed variant in GENEA");
+    let shown = format!("{} {}", text(field(f, "title")), text(field(f, "text")));
+    assert_eq!(
+        shown.matches("Confirm with clinical testing").count(),
+        1,
+        "{shown}"
+    );
+    assert!(evidence_pairs(f).iter().any(|(k, _)| k == "Call"), "{f:?}");
 }

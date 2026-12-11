@@ -109,6 +109,13 @@
   .sec, .card { min-width: 0; }
   .tscroll { overflow-x: auto; max-width: 100%; }
   .tscroll:focus-visible { outline: 2px solid var(--accent); }
+  @media screen and (max-width: 900px) {
+    /* Keep words and numbers whole when sizing columns; a token longer
+       than about 24rem still wraps. A wider screen keeps the desktop
+       tables, which fit their card. */
+    .tscroll th, .tscroll td { max-width: 24rem; overflow-wrap: break-word; }
+  }
+  @media screen and (max-width: 700px) { .layout { padding: 12px; } .card { padding: 16px; } }
   .toc-fold > summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 8px 0; }
   @media (max-width: 900px) { .toc-fold .toc-title { display: none; } }
   @media (min-width: 901px) { .toc-fold { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; } }
@@ -327,7 +334,7 @@
     <p class="sec-meta">Step 09 &middot; <span class="badge badge-state">Complete</span> &middot; file date 2021-03-04 05:06 UTC &middot; <a class="anchor" href="#expansions">link to this section</a></p>
     <p class="caveat">Repeat-expansion calls from short reads can be wrong at some loci, and a long expansion cannot be sized. Disease thresholds: docs/results/structural-and-repeats.md.</p>
     <div class="stat"><span class="label">Status</span><span class="value"><span class="badge badge-green">Complete</span></span></div>
-    <div class="stat"><span class="label">Outside the normal range (Stranger)</span><span class="value"><span class="badge badge-gray">not run</span></span></div>
+    <div class="stat"><span class="label">Stranger grades</span><span class="value"><span class="badge badge-gray">not run</span></span></div>
     <div class="stat"><span class="label">Not sized from short reads (not counted as normal)</span><span class="value"><span class="badge badge-yellow">1</span></span></div>
     <div class="stat"><span class="label">CFTR intron 9 (legacy IVS8) TG and poly-T tract</span><span class="value"><span class="badge badge-gray">not sized</span></span></div>
     <p class="note">ExpansionHunter did not size both tracts (TG 11/12, flanking_only; poly-T 7/9, sized): not read. (Deignan et al. 2020, PMID 32404922)</p>
@@ -335,7 +342,7 @@
     <p class="note">not in step 09&#x27;s output: STR_EXTRA_LOCI=yes ./scripts/setup.sh --strchive-data &lt;genome_dir&gt; adds the repeat to the catalog (docs/09-str-expansions.md). PharmCAT (step 7) still reads UGT1A1 *28. (Gammal et al. 2016, PMID 26417955)</p>
     <div class="stat"><span class="label">SLC6A4 5-HTTLPR promoter length polymorphism</span><span class="value"><span class="badge badge-gray">not tested</span></span></div>
     <p class="note">not tested by any step. CPIC&#x27;s 2023 SSRI guideline (Bousman et al. 2023, PMID 37032427) found that the data on SLC6A4 do not support its use in antidepressant prescribing, so a result would carry no recommendation. (Bousman et al. 2023, PMID 37032427)</p>
-    <div class="tscroll" role="region" aria-label="Repeat Expansions" tabindex="0"><table><tr><th>Locus</th><th>Repeat Count</th><th>Stranger</th><th>Notes</th></tr><tr><td>HTT</td><td>not in output</td><td></td><td></td></tr><tr><td>FMR1</td><td>not in output</td><td></td><td></td></tr><tr><td>C9ORF72</td><td>not in output</td><td></td><td></td></tr><tr><td>ATXN1</td><td>not in output</td><td></td><td></td></tr><tr><td>DMPK</td><td>not in output</td><td></td><td></td></tr><tr><td>CFTR_T</td><td>7/9</td><td></td><td></td></tr><tr><td>CFTR_TG</td><td>11/12</td><td></td><td>size not determined (flanking reads only), interval 11-11/12-12</td></tr></table></div>
+    <div class="tscroll" role="region" aria-label="Repeat Expansions" tabindex="0"><table><tr><th>Locus</th><th>Repeat Count</th><th>Interpretation</th><th>Notes</th></tr><tr><td>HTT</td><td>not in output</td><td></td><td></td></tr><tr><td>FMR1</td><td>not in output</td><td></td><td></td></tr><tr><td>C9ORF72</td><td>not in output</td><td></td><td></td></tr><tr><td>ATXN1</td><td>not in output</td><td></td><td></td></tr><tr><td>DMPK</td><td>not in output</td><td></td><td></td></tr><tr><td>CFTR_T</td><td>7/9</td><td></td><td></td></tr><tr><td>CFTR_TG</td><td>11/12</td><td></td><td>size not determined (flanking reads only), interval 11-11/12-12</td></tr></table></div>
   </div>
   </section>
   <section class="sec" id="vntyper">

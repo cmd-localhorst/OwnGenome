@@ -251,6 +251,161 @@ const NM: (&str, &str) = ("*1/*1", "Normal Metabolizer");
 const READ: &str = r#"{"position": 1, "dbSnpId": "rs12248560", "call": "C/C", "alleles": ["*17"]}"#;
 
 #[test]
+fn a_core_alt_missed_by_legacy_cyp2c19_definitions_holds_the_result_for_review() {
+    let r = |gt| {
+        format!(r#"{{"position":94781859,"dbSnpId":"rs4244285","call":"{gt}","alleles":["*2"]}}"#)
+    };
+    for (tag, gt) in [
+        ("unphased", "G/A"),
+        ("phased", "A|G"),
+        ("two-copy", "A/A"),
+        ("partial", "A/."),
+    ] {
+        assert_eq!(
+            status(&one_gene("MATCHER", &[NM], &[READ, &r(gt)]), tag),
+            (
+                "Indeterminate (CYP2C19 rs4244285-A needs diplotype review)".to_owned(),
+                "not called".to_owned(),
+            )
+        );
+    }
+    assert_eq!(
+        status(&one_gene("MATCHER", &[NM], &[READ, &r("G/G")]), "reference").1,
+        "normal"
+    );
+    let recognized = ("*1/*2", "Intermediate Metabolizer");
+    let (rc, text, table) = run(
+        "recognized",
+        &one_gene("MATCHER", &[recognized], &[READ, &r("G/A")]),
+    );
+    assert_eq!(rc, 0, "{text}");
+    assert_eq!(
+        &row(&table, "CYP2C19")[1..],
+        ["*1/*2", "Intermediate Metabolizer", "non-normal"]
+    );
+    assert!(!text.contains("rs4244285-A evidence unexplained"), "{text}");
+    assert!(
+        section(&text, "Affected Medications:")
+            .unwrap()
+            .contains("CYP2C19 -- Intermediate Metabolizer"),
+        "{text}"
+    );
+
+    let promoter = r#"{"position":94761900,"dbSnpId":"rs12248560","call":"C/T","alleles":["*17"]}"#;
+    let (rc, text, table) = run(
+        "unexplained-rapid",
+        &one_gene(
+            "MATCHER",
+            &[("*1/*17", "Rapid Metabolizer")],
+            &[promoter, &r("G/A")],
+        ),
+    );
+    assert_eq!(rc, 0, "{text}");
+    assert_eq!(row(&table, "CYP2C19")[3], "not called");
+    assert!(text.contains("WARNING:"), "{text}");
+    assert!(text.contains("rs4244285-A evidence unexplained"), "{text}");
+    assert!(
+        text.contains("Confirm CYP2C19 with a clinical test"),
+        "{text}"
+    );
+    assert!(
+        text.contains("clopidogrel or other CYP2C19 medicines"),
+        "{text}"
+    );
+    assert!(!text.contains("PharmCAT and pypgx:"), "{text}");
+    assert!(
+        !section(&text, "Affected Medications:")
+            .unwrap()
+            .contains("CYP2C19"),
+        "{text}"
+    );
+
+    assert_eq!(
+        status(
+            &one_gene("MATCHER", &[recognized], &[READ, &r("A/A")]),
+            "unexplained-copy"
+        )
+        .1,
+        "not called"
+    );
+    assert_eq!(
+        status(
+            &one_gene(
+                "MATCHER",
+                &[("*2/*2", "Poor Metabolizer")],
+                &[READ, &r("A/A")]
+            ),
+            "recognized-two-copy"
+        )
+        .1,
+        "non-normal"
+    );
+
+    let raw = r#"{"genes":{"CYP2C19":{"variants":[
+        {"position":94781859,"dbSnpId":"rs4244285","call":"G/A","alleles":["*2"]}
+    ]}}}"#;
+    let (rc, text, table) = run("no-diplotype", raw);
+    assert_eq!(rc, 0, "{text}");
+    assert_eq!(row(&table, "CYP2C19")[3], "not called");
+    assert!(text.contains("WARNING:") && text.contains("rs4244285-A evidence unexplained"));
+
+    let review = "Gene\tDiplotype\tPhenotype\nCYP2C19\tIndeterminate\tIndeterminate (CYP2C19 rs4244285-A needs diplotype review)\n";
+    let (rc, text, table) = run_with(
+        "independent",
+        &one_gene("MATCHER", &[NM], &[READ]),
+        Some(review),
+    );
+    assert_eq!(rc, 0, "{text}");
+    assert_eq!(row(&table, "CYP2C19")[3], "not called");
+    assert!(text.contains("rs4244285-A evidence unexplained"));
+    assert!(text.contains("Confirm CYP2C19 with a clinical test"));
+    assert!(text.contains("clopidogrel"));
+}
+
+#[test]
+fn the_pypgx_marker_requires_a_corroborated_pharmcat_dosage_before_drug_guidance() {
+    let pypgx = |evidence: &str| {
+        format!(
+            "Gene\tDiplotype\tPhenotype\tDefining_variants\nCYP2C19\tIndeterminate\tIndeterminate (CYP2C19 rs4244285-A needs diplotype review)\t{evidence}\n"
+        )
+    };
+    let one = pypgx("rs4244285-A observed (1 copy)");
+    let two = pypgx("rs4244285-A observed (2 copies)");
+    let uncertain = pypgx("rs4244285-A needs verification");
+    let core = r#"{"position":94781859,"dbSnpId":"rs4244285","call":"G/A","alleles":["*2"]}"#;
+    let supported = ("*1/*2", "Intermediate Metabolizer");
+    let evidence_absent = one_gene("MATCHER", &[("*1/*17", "Rapid Metabolizer")], &[READ]);
+    let evidence_present = one_gene("MATCHER", &[supported], &[READ, core]);
+    for (name, report, py, expected) in [
+        ("rapid-disagreement", &evidence_absent, &one, "not called"),
+        ("corroborated", &evidence_present, &one, "non-normal"),
+        ("discordant-dosage", &evidence_present, &two, "not called"),
+        (
+            "uncertain-dosage",
+            &evidence_present,
+            &uncertain,
+            "not called",
+        ),
+    ] {
+        let (rc, text, table) = run_with(name, report, Some(py));
+        assert_eq!(rc, 0, "{text}");
+        assert_eq!(row(&table, "CYP2C19")[3], expected, "{text}");
+        assert_eq!(
+            text.contains("Confirm CYP2C19 with a clinical test"),
+            expected == "not called",
+            "{text}"
+        );
+        assert_eq!(
+            section(&text, "Affected Medications:")
+                .unwrap()
+                .contains("CYP2C19"),
+            expected == "non-normal",
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn only_an_unread_position_that_defines_an_allele_counts() {
     let unread = |call: &str| {
         format!(r#"{{"position": 94781859, "dbSnpId": "rs4244285"{call}, "alleles": ["*2"]}}"#)
@@ -334,4 +489,39 @@ fn a_pypgx_call_of_an_incomplete_gene_is_shown_with_the_unread_positions() {
     let pypgx = "Gene\tDiplotype\tPhenotype\nCYP2C19\t*1/*2\tIntermediate Metabolizer\n";
     let (_, text, _) = run_with("pypgx", &fixture("exome-cyp2c19-unread.json"), Some(pypgx));
     assert!(text.contains("  WARNING: PharmCAT has a call that rests on positions it never read (rs4244285) for CYP2C19, but pypgx (step 32) called *1/*2 (Intermediate Metabolizer)."), "{text}");
+}
+
+#[test]
+fn a_called_pypgx_dosage_is_reconciled_with_the_pharmcat_marker() {
+    let intermediate = ("*1/*2", "Intermediate Metabolizer");
+    let pypgx = |(diplotype, phenotype), copies| {
+        format!(
+            "Gene\tDiplotype\tPhenotype\tCore_dosage\nCYP2C19\t{diplotype}\t{phenotype}\t{copies}\n"
+        )
+    };
+    for (name, marker, pharmcat, py, copies, expected) in [
+        ("called-conflict", "G/G", NM, intermediate, 1, "not called"),
+        ("called-zero", "G/G", NM, NM, 0, "normal"),
+        (
+            "called-one",
+            "G/A",
+            intermediate,
+            intermediate,
+            1,
+            "non-normal",
+        ),
+        ("called-unread", "./.", NM, NM, 0, "not called"),
+    ] {
+        let variant =
+            format!(r#"{{"dbSnpId": "rs4244285", "call": "{marker}", "alleles": ["*2"]}}"#);
+        let report = one_gene("MATCHER", &[pharmcat], &[READ, &variant]);
+        let (rc, text, table) = run_with(name, &report, Some(&pypgx(py, copies)));
+        assert_eq!(rc, 0, "{text}");
+        assert_eq!(row(&table, "CYP2C19")[3], expected, "{text}");
+        assert_eq!(
+            text.contains("Confirm CYP2C19 with a clinical test"),
+            expected == "not called",
+            "{text}"
+        );
+    }
 }

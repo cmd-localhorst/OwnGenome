@@ -99,7 +99,7 @@ fn the_rbm8a_allele_counts_only_against_a_deletion_in_the_partner() {
     );
     let exons: String = (145921000..145928000)
         .step_by(1200)
-        .map(|s| format!("chr1\t{s}\t{}\n", s + 100))
+        .map(|s| format!("chr1\t{s}\t{}\tRBM8A\n", s + 100))
         .collect();
     let exons = t.put("exons.bed", &exons);
     let genes = repo("assets/carrier_genes.tsv");
@@ -136,9 +136,9 @@ fn the_rbm8a_allele_counts_only_against_a_deletion_in_the_partner() {
     let x: Vec<_> = got.iter().filter(|r| r["gene"] == "RBM8A").collect();
     assert_eq!(x.len(), 1, "{log}");
     assert_eq!(x[0]["result"], "shared");
-    assert_eq!(x[0]["offspring_risk"], "1 in 4 per pregnancy");
+    assert_eq!(x[0]["offspring_risk"], "condition-specific review");
     assert!(x[0]["findings_a"].contains("rs139428292"));
-    assert!(x[0]["explanation"].contains("hypomorph"));
+    assert!(x[0]["explanation"].contains("low-function allele"));
 
     let (rc, log, got, _) = couple("both", &tar, &[]);
     assert_eq!(rc, 0, "{log}");

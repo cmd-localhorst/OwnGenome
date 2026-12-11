@@ -98,15 +98,22 @@ done < <(GENOME_DIR="$G" bash -c '. "$1"; for name in delly_exclude cytoband hla
 ln -s "${REPO_ROOT}/assets/reference" "${COPY}/assets/reference"
 
 export SETUP_FIXTURE_DIR="$G"
+use_output_hook
 export FAKE_DOCKER_RUN_HOOK="${CASE_WORK}/tool"
 cat > "$FAKE_DOCKER_RUN_HOOK" <<'TOOL'
 #!/usr/bin/env bash
 set -eu
 # A container's umask, not the one setup.sh runs under.
 umask 022
+image=$1
 shift
 host() { printf '%s%s' "$SETUP_FIXTURE_DIR" "${1#/genome}"; }
 case "$1" in
+  bcftools) exec "${CASE_WORK}/hook-outputs" "$image" "$@" ;;
+  bash)
+    case " $* " in
+      *conflicting-subset*) exec "${CASE_WORK}/hook-outputs" "$image" "$@" ;;
+    esac ;;
   bgzip)
     if [ -n "${FAKE_REVEL_BGZIP_READY:-}" ]; then
       : > "$FAKE_REVEL_BGZIP_READY"

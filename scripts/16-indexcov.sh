@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # indexcov (goleft) — Rapid coverage QC and sex chromosome check from BAM index
-# Input: sorted BAM with .bai index
+# Input: sorted BAM with .bai index in ALIGN_DIR (default: aligned)
 # Output: HTML report with per-chromosome coverage + sex check
 # Instant (~5 seconds, reads only the BAM index)
 #
@@ -18,7 +18,8 @@ GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 . "$(dirname "$0")/lib/common.sh"
 validate_sample "$SAMPLE"
 SAMPLE_DIR="${GENOME_DIR}/${SAMPLE}"
-BAM="${SAMPLE_DIR}/aligned/${SAMPLE}_sorted.bam"
+ALIGN_DIR=${ALIGN_DIR:-aligned}
+BAM="${SAMPLE_DIR}/${ALIGN_DIR}/${SAMPLE}_sorted.bam"
 OUTPUT_DIR="${SAMPLE_DIR}/indexcov"
 
 echo "=== indexcov: ${SAMPLE} ==="
@@ -48,7 +49,7 @@ run_in \
   "${GOLEFT_IMAGE}" \
   goleft indexcov \
     --directory "/genome/${SAMPLE}/indexcov" \
-    "/genome/${SAMPLE}/aligned/${SAMPLE}_sorted.bam"
+    "$(cpath "$BAM")"
 
 echo "=== indexcov complete ==="
 echo "Results: ${OUTPUT_DIR}/"

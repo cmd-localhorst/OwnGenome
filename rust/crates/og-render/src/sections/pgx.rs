@@ -151,12 +151,19 @@ pub fn pharmcat_html(s: &Summary) -> Result<HtmlPart, Malformed> {
     }
     let pg = s.section("pypgx");
     if pg.state.ran() && contains(pg.data, "comparison") {
-        let c = need(
-            pg.need("comparison")?,
-            "conflicts",
-            "sections.pypgx.data.comparison",
-        )?;
-        body.push(stat("PharmCAT vs pypgx conflicts", Inline::Text(py(c)?)));
+        let comparison = pg.need("comparison")?;
+        let path = "sections.pypgx.data.comparison";
+        let conflicts = need(comparison, "conflicts", path)?;
+        body.push(stat(
+            "PharmCAT vs pypgx conflicts",
+            Inline::Text(py(conflicts)?),
+        ));
+        if let Some(unresolved) = get(comparison, "unresolved", path)?.filter(|v| truthy(v)) {
+            body.push(stat(
+                "Unresolved PharmCAT vs pypgx comparisons",
+                Inline::Text(py(unresolved)?),
+            ));
+        }
     }
     let card = html::card(
         &sec,
@@ -532,7 +539,10 @@ pub fn cyp2d6_weak_evidence(pd: &Section<'_>) -> Result<Option<String>, Malforme
     let quality = or_text(get(evidence, "quality", path)?, "")?;
     let reasons: Vec<&str> = [
         (filter.as_str(), &["", "PASS", "none", "N/A"][..]),
-        (quality.as_str(), &["", "ok", "N/A"][..]),
+        (
+            quality.as_str(),
+            &["", "ok", "N/A", "ok (defining ALT genotypes verified)"][..],
+        ),
     ]
     .into_iter()
     .filter_map(|(value, accepted)| (!accepted.contains(&value)).then_some(value))
@@ -589,6 +599,12 @@ pub fn cyp2d6_text(s: &Summary) -> Result<Vec<String>, Malformed> {
                     "  PharmCAT vs pypgx conflicts: {}",
                     py(need(c, "conflicts", p)?)?
                 ));
+                if let Some(unresolved) = get(c, "unresolved", p)?.filter(|v| truthy(v)) {
+                    w.push(format!(
+                        "  Unresolved PharmCAT vs pypgx comparisons: {}",
+                        py(unresolved)?
+                    ));
+                }
                 let one = need(c, "one_tool_only", p)?;
                 if truthy(one) {
                     w.push(format!(
@@ -778,6 +794,45 @@ pub fn cyp2d6_html(s: &Summary) -> Result<HtmlPart, Malformed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_reports_show_unresolved_comparisons_separately() {
+        let summary = Summary::parse(
+            r#"{
+                "sections": {
+                    "pharmcat": {"state": "ok", "data": {}},
+                    "pypgx": {"state": "ok", "data": {
+                        "genes_called": 0, "genes_total": 1, "cyp2d6": "not called",
+                        "comparison": {"conflicts": 0, "one_tool_only": 0, "unresolved": 1}
+                    }}
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let lines = cyp2d6_text(&summary).unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "  PharmCAT vs pypgx conflicts: 0")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "  Unresolved PharmCAT vs pypgx comparisons: 1")
+        );
+
+        let part = pharmcat_html(&summary).unwrap();
+        let body = &part.cards[0].body;
+        assert!(body.contains(&stat(
+            "PharmCAT vs pypgx conflicts",
+            Inline::Text("0".into())
+        )));
+        assert!(body.contains(&stat(
+            "Unresolved PharmCAT vs pypgx comparisons",
+            Inline::Text("1".into())
+        )));
+    }
 
     #[test]
     fn paths_join_as_os_path_does() {

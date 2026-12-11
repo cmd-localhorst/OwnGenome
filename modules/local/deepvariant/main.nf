@@ -48,10 +48,12 @@ process DEEPVARIANT {
     path(reference_fai)  // staged beside the FASTA
     path(par_bed)
     path(capture_bed)    // --capture_bed with --model_type WES, or []
+    path validator
 
     output:
     tuple val(meta), path("${meta.id}.vcf.gz"), path("${meta.id}.vcf.gz.tbi"),     emit: vcf
     tuple val(meta), path("${meta.id}.g.vcf.gz"), path("${meta.id}.g.vcf.gz.tbi"), emit: gvcf
+    path "${meta.id}.g.vcf.gz.pair.tsv",                                         emit: provenance
     path "versions.yml",                                                          emit: versions
 
     when:
@@ -72,6 +74,10 @@ process DEEPVARIANT {
         --num_shards=${task.cpus} \\
         ${haploid} \\
         ${regions}
+    bash "${validator}" record-pair DeepVariant "\${PWD##*/}" \\
+        "Both outputs from this Nextflow DEEPVARIANT task (${params.model_type})" \\
+        ${meta.id}.vcf.gz ${meta.id}.vcf.gz.tbi ${meta.id}.g.vcf.gz ${meta.id}.g.vcf.gz.tbi \\
+        > ${meta.id}.g.vcf.gz.pair.tsv
     rm -rf deepvariant_tmp
 
     cat <<-END_VERSIONS > versions.yml
@@ -86,7 +92,7 @@ process DEEPVARIANT {
     echo "run_deepvariant options: ${deepvariant_model()} ${deepvariant_regions(capture_bed)}"
     echo | gzip > ${meta.id}.vcf.gz
     echo | gzip > ${meta.id}.g.vcf.gz
-    touch ${meta.id}.vcf.gz.tbi ${meta.id}.g.vcf.gz.tbi
+    touch ${meta.id}.vcf.gz.tbi ${meta.id}.g.vcf.gz.tbi ${meta.id}.g.vcf.gz.pair.tsv
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

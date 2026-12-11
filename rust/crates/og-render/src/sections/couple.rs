@@ -23,14 +23,30 @@ pub fn lines(d: &D<'_>) -> Result<Vec<String>, Malformed> {
     for (label, key) in [("Shared", "shared"), ("X-linked", "x_linked")] {
         let Some(list) = d.get(key)? else { continue };
         for x in list.items()? {
-            out.push(format!(
+            let current = !x.s_or("genotype_model", "")?.is_empty();
+            let risk = if current {
+                x.s("risk")?
+            } else {
+                "assessment needs update".to_owned()
+            };
+            let mut line = format!(
                 "{label}: {} ({}): {}. This sample: {}. {partner}: {}",
                 x.s("gene")?,
                 x.s("condition")?,
-                x.s("risk")?,
+                risk,
                 x.s("own")?,
                 x.s("partner_findings")?
-            ));
+            );
+            let explanation = if current {
+                x.s_or("explanation", "")?
+            } else {
+                "Rerun step 39 for a condition-specific assessment.".to_owned()
+            };
+            if !explanation.is_empty() {
+                line.push_str(". ");
+                line.push_str(&explanation);
+            }
+            out.push(line);
         }
     }
     out.push(COUPLE_NOTE.to_owned());

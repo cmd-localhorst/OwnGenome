@@ -38,7 +38,7 @@ Affected Medications:
     Diplotype: *1/*3
     Drugs with guidance in this PharmCAT report:
       - amitriptyline [CPIC, Moderate]: Consider a 25% reduction of recommended starting dose. Utilize therapeutic drug monitoring to guide dose adjustments.
-      - atomoxetine [CPIC, Moderate]: Initiate with a dose of 40 mg/day and increase to 80 mg/day after 3 days. If no clinical response and in the absence of adverse events after 2 weeks, consider increasing dose to 100 mg/day. If no clinical response observed after 2 weeks, consider obtaining a peak plasma concentration (1 to 2 hours after dose administered). If <200 ng/mL, consider a proportional increase in dose to approach 400 ng/mL. Dosages greater than 100 mg/day may be needed to achieve target concentrations.
+      - atomoxetine [CPIC]: Matching rows differ and this report does not identify every population or indication. See the PharmCAT HTML report and the current CPIC guideline (https://www.clinpgx.org/cpic/guidelines).
       - clomipramine [CPIC, Optional]: Consider a 25% reduction of recommended starting dose. Utilize therapeutic drug monitoring to guide dose adjustments.
       - codeine [CPIC, Moderate]: Use codeine label recommended age- or weight-specific dosing. If no response and opioid use is warranted, consider a non-tramadol opioid.
       - desipramine [CPIC, Optional]: Consider a 25% reduction of recommended starting dose. Titrate dose to observed clinical response with symptom improvement and minimal (if any) side effects. Utilize therapeutic drug monitoring to guide dose adjustments.
@@ -65,10 +65,10 @@ Affected Medications:
     Drugs with guidance in this PharmCAT report:
       - abacavir [CPIC, Strong]: Abacavir is not recommended
       - allopurinol [CPIC, Strong]: Use allopurinol per standard dosing guidelines
-      - carbamazepine [CPIC, Strong]: If patient is carbamazepine-naïve, do not use carbamazepine.
-      - fosphenytoin [CPIC, Strong]: If patient is phenytoin-naive, do not use phenytoin/fosphenytoin. Avoid carbamazepine and oxcarbazepine.
-      - oxcarbazepine [CPIC, Strong]: If patient is oxcarbazepine-naïve, do not use oxcarbazepine.
-      - phenytoin [CPIC, Strong]: If patient is phenytoin-naive, do not use phenytoin/fosphenytoin. Avoid carbamazepine and oxcarbazepine.
+      - carbamazepine [CPIC]: Matching rows differ and this report does not identify every population or indication. See the PharmCAT HTML report and the current CPIC guideline (https://www.clinpgx.org/cpic/guidelines).
+      - fosphenytoin [CPIC]: Matching rows differ and this report does not identify every population or indication. See the PharmCAT HTML report and the current CPIC guideline (https://www.clinpgx.org/cpic/guidelines).
+      - oxcarbazepine [CPIC]: Matching rows differ and this report does not identify every population or indication. See the PharmCAT HTML report and the current CPIC guideline (https://www.clinpgx.org/cpic/guidelines).
+      - phenytoin [CPIC]: Matching rows differ and this report does not identify every population or indication. See the PharmCAT HTML report and the current CPIC guideline (https://www.clinpgx.org/cpic/guidelines).
       Recommendation text from CPIC (https://cpicpgx.org/, CC0 1.0) via PharmCAT. PharmCAT also carries PharmGKB (ClinPGx) content under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
       also named by DPWG, FDA label, FDA association: flucloxacillin, lamotrigine, pazopanib
     Action: Consult CPIC guidelines at https://cpicpgx.org/guidelines/

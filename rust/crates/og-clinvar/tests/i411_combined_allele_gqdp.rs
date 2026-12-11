@@ -233,11 +233,12 @@ fn a_phased_pair_keeps_its_phase_set_beside_gq_and_dp() {
 
 #[test]
 fn a_vcf_that_measures_neither_writes_neither() {
-    // A VCF with GT only (a converted chip file, say): no single call of it
-    // is ever marked, and the combined record stays as it was.
+    // A VCF with GT only (a converted chip file, say): no metric is written
+    // and the combined record stays as it was, but a call with neither
+    // metric is low confidence.
     let rec = combined("gt-only", &vcf(GT_ONLY, ("GT", "0/1"), ("GT", "1/0")));
     assert_eq!((rec[8].as_str(), rec[9].as_str()), ("GT", "0/1"));
-    assert_eq!(judged(&rec, ""), s([".", ".", "no"]));
+    assert_eq!(judged(&rec, ""), s([".", ".", "yes"]));
 }
 
 #[test]

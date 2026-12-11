@@ -183,7 +183,8 @@
       var counts = String(l.repeat_count || '').split('/');
       var sizing = String(l.allele_sizing || '').split('/');
       var cis = String(l.ci || '').split('/');
-      var nmax = num(l.normal_max), pmin = num(l.pathologic_min);
+      var component = l.locus === 'ATXN8OS' || l.locus === 'ATXN8OS_CTA';
+      var nmax = component ? null : num(l.normal_max), pmin = component ? null : num(l.pathologic_min);
       var top = 0;
       counts.forEach(function (c, i) {
         var ci = (cis[i] || '').split('-');
@@ -192,7 +193,7 @@
       var max = nice(Math.max(top * 1.15, (pmin || 0) * 1.3, (nmax || 0) * 1.6, 10));
       var parts = [];
       if (nmax !== null) { parts.push(band('w-normal', 0, nmax, max, 'Stranger’s "normal": up to ' + nmax)); }
-      if (pmin !== null) { parts.push(band('w-patho', pmin, max, max, 'pathologic from ' + pmin)); }
+      if (pmin !== null) { parts.push(band('w-patho', pmin, max, max, 'Stranger’s upper cutoff: ' + pmin)); }
       counts.forEach(function (c, i) {
         var v = num(c);
         if (v === null) { return; }
@@ -203,19 +204,23 @@
         parts.push(mark(unsized ? 'w-low' : '', v, max, l.locus + ' allele ' + (i + 1) + ': ' + c + ' repeats' +
           (lo !== null && hi !== null ? ', 95% interval ' + lo + ' to ' + hi : '') + (unsized ? ', not sized from short reads' : '')));
       });
-      var st = l.status ? 'Stranger: "' + l.status + '"' : 'no Stranger status';
+      var st = l.status || 'no Stranger status';
       // The range of reduced penetrance comes from its own table, not from Stranger, so it is
       // named whether or not the locus has Stranger thresholds.
       var thresholds = nmax !== null || pmin !== null;
-      var legend = [nmax !== null ? '"normal" up to ' + nmax : '', pmin !== null ? 'pathologic from ' + pmin : '',
+      var legend = [nmax !== null ? 'catalog "normal" up to ' + nmax : '', pmin !== null ? 'catalog upper cutoff ' + pmin : '',
         l.penetrance ? 'reduced penetrance ' + l.penetrance : '',
+        component ? 'Component lengths. SCA8 ranges use combined CTA + CTG lengths.' :
         thresholds ? 'scale 0 to ' + max : 'No Stranger thresholds for this locus. Scale 0 to ' + max + '.']
         .filter(Boolean).join(' · ');
-      var flagged = l.status && l.status.split(',').some(function (x) { return x && x !== 'normal'; });
+      var quiet = ['', 'normal', 'no call', 'not sized', 'not clinically graded',
+        'within the usual size range', 'within the usual combined size range'];
+      var reading = (l.status || '').split(' (Stranger:')[0];
+      var flagged = reading.split(',').some(function (token) { return quiet.indexOf(token.trim()) < 0; });
       add(box, wrow(whead(l.locus, (l.repeat_count || '.') + ' repeats', st), trackOf(max, parts), legend, flagged ? 'w-attn' : ''));
     });
     add(box, el('p', { 'class': 'w-key dim' }, 'Tick: an allele’s repeat count; line: its 95% interval; hollow: not sized ' +
-      'from short reads. Shaded: Stranger’s "normal" band; hatched: its pathologic range.'));
+      'from short reads. Shaded: Stranger’s "normal" band; hatched: at or above Stranger’s upper cutoff.'));
     return box;
   }
 
@@ -508,7 +513,7 @@
     if (!closedPage()) { return 'open'; }
     var f = findingById(id);
     if (!f) { return 'closed'; }
-    return f.level === 'act' ? 'opened' : 'open';
+    return f.level === 'act' || f.close_with_act === true ? 'opened' : 'open';
   }
   // One switch for a result, from the map's chip or the APOE fold: opening it in one place opens it in both.
   // Closing a child's result to act on hands the page back to the gate (core.js closeAct), which closes it again.

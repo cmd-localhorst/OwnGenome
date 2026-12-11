@@ -19,7 +19,7 @@ PPM1D	exons:6-6	none	Truncating changes in the last exon (6), where the mosaic a
 SF3B1	none	K700	K700, the hotspot of SF3B1.	21995386;23335386
 SRSF2	none	P95	P95, the hotspot of SRSF2.	21909114;23335386
 U2AF1	none	S34,Q157	S34 and Q157, the two hotspots of U2AF1.	22158538;23335386
-CBL	none	exons:8-9	Missense changes in exons 8 and 9, the linker and RING finger.	19620960;19276253
+CBL	none	366-420	Missense candidates in the studied linker and RING-finger region (MANE residues 366 to 420, bounded by UniProt P22681).	19620960;19276253
 GNB1	none	K57	K57, the myeloid hotspot of GNB1.	25485910
 IDH1	none	R132	R132, the hotspot of IDH1.	19657110;26016821
 IDH2	none	R140,R172	R140 and R172, the two hotspots of IDH2.	20171147;26016821

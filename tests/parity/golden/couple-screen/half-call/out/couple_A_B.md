@@ -4,22 +4,22 @@ A (female) and B (male), partners in the pedigree. The screen covers 3292 genes 
 
 This is a screen, not a diagnosis, and not medical advice. Before acting on a result, or on its absence, see a genetic counsellor: a clinical carrier test confirms a finding, and the counsellor can say what a negative screen leaves out for your ancestry.
 
-## Shared risk: both partners carry a change in the same gene
+## Shared findings in non-X-linked genes
 
-- **CFTR** (Cystic fibrosis; ACMG,ACOG): 1 in 4 per pregnancy
+- **CFTR** (Condition-specific review; ACMG,ACOG): condition-specific review
   - A: chr7:117501545 A>G one copy, other copy not called ref (./1), Pathogenic, 2 stars, ClinVar 90000; chr7:117501548 A>G one copy, other copy not called ref (1|.), Pathogenic, 2 stars, ClinVar 90003
   - B: chr7:117501545 A>G one copy, other copy not called ref (./1), Pathogenic, 2 stars, ClinVar 90000; chr7:117501548 A>G one copy, other copy not called ref (1|.), Pathogenic, 2 stars, ClinVar 90003
-  - Both partners carry a change in CFTR, linked to Cystic fibrosis (autosomal recessive). A child who inherits the change of each parent can have the condition: 1 in 4 per pregnancy. A and B have two changes in the gene; when they sit on different copies, every child gets one, and the chance is higher.
-- **PAH** (Phenylketonuria; ACMG): 1 in 4 per pregnancy
+  - Review the CFTR findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk. Multiple findings in one partner may require phasing.
+- **PAH** (Condition-specific review; ACMG): condition-specific review
   - A: chr12:102897649 A>G het, Pathogenic, 2 stars, ClinVar 90000
   - B: chr12:102897649 A>G het, Pathogenic, 2 stars, ClinVar 90000
-  - Both partners carry a change in PAH, linked to Phenylketonuria (autosomal recessive). A child who inherits the change of each parent can have the condition: 1 in 4 per pregnancy.
+  - Review the PAH findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
 ## X-linked findings
 
 No change in an X-linked gene of the list.
 
-## Genes where only one partner carries a change
+## Genes with findings in one partner
 
 None.
 
@@ -52,4 +52,4 @@ Deletions shorter than 50 bp are left to the small-variant caller. Common deleti
 - With AnnotSV's benign set, a deletion that matches a common one there (1% or more, 50% reciprocal overlap) is not counted: a rare pathogenic deletion at the same place as a common one is missed.
 - Low-level mosaicism, and whether two changes of one person in one gene sit on the same copy.
 
-A screen that finds no shared gene lowers the chance of a child with one of these conditions; it does not remove it.
+A result without shared findings leaves residual risk for the screened conditions.

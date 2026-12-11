@@ -109,6 +109,13 @@
   .sec, .card { min-width: 0; }
   .tscroll { overflow-x: auto; max-width: 100%; }
   .tscroll:focus-visible { outline: 2px solid var(--accent); }
+  @media screen and (max-width: 900px) {
+    /* Keep words and numbers whole when sizing columns; a token longer
+       than about 24rem still wraps. A wider screen keeps the desktop
+       tables, which fit their card. */
+    .tscroll th, .tscroll td { max-width: 24rem; overflow-wrap: break-word; }
+  }
+  @media screen and (max-width: 700px) { .layout { padding: 12px; } .card { padding: 16px; } }
   .toc-fold > summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 8px 0; }
   @media (max-width: 900px) { .toc-fold .toc-title { display: none; } }
   @media (min-width: 901px) { .toc-fold { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; } }
@@ -325,7 +332,7 @@
   <div class="card full-width">
     <h2>Mobile Element Insertions</h2>
     <p class="sec-meta">Step 50 &middot; <span class="badge badge-state">Complete</span> &middot; file date 2021-03-04 05:06 UTC &middot; <a class="anchor" href="#mei">link to this section</a></p>
-    <p class="caveat">Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. Most are common and harmless; the catalog rows are insertions known to cause disease. Not assessed: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA&#x27;s edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/&lt;sample&gt;_mei.tsv.</p>
+    <p class="caveat">Alu, L1 and SVA copies the genome carries and the reference does not, found and genotyped by MEGAnE (Kojima et al. 2023) from short read pairs. The catalog names known disease alleles. A nearby call records an insertion in that window. Identifying the catalog allele requires matching the breakpoint and inserted sequence. Not assessed: too few reads in that window to tell. Not seen is not proof of absence: short reads find an SVA&#x27;s edges, not its body. Call filtered out: MEGAnE called an insertion there but flagged it (LC is low confidence), so it is not a finding, and not proof of absence either. Every call: mei/&lt;sample&gt;_mei.tsv.</p>
     <div class="stat"><span class="label">Insertions called</span><span class="value">3 (ALU 2, L1 1)</span></div>
     <div class="tscroll" role="region" aria-label="Mobile Element Insertions" tabindex="0"><table><tr><th>Gene</th><th>Element</th><th>Condition</th><th>Inheritance</th><th>Status</th><th>Depth</th><th>Call</th></tr><tr><td>FKTN</td><td>SVA</td><td>Fukuyama</td><td>AR</td><td>callable</td><td>30</td><td>not seen</td></tr><tr><td>TAF1</td><td>SVA</td><td>XDP</td><td>XL</td><td>not assessed</td><td>2</td><td>.</td></tr></table></div>
   </div>
@@ -338,7 +345,7 @@
     <p class="caveat">RFC1: Stranger&#x27;s catalog sizes the degenerate AARRG unit and flags a low count, so the motif decides. The motif count reads the reads at the locus; it cannot size a long expansion.</p>
     <p class="caveat">Repeat-expansion calls from short reads can be wrong at some loci, and a long expansion cannot be sized. Disease thresholds: docs/results/structural-and-repeats.md.</p>
     <div class="stat"><span class="label">Status</span><span class="value"><span class="badge badge-green">Complete</span></span></div>
-    <div class="stat"><span class="label">Outside the normal range (Stranger)</span><span class="value"><span class="badge badge-yellow">2</span></span></div>
+    <div class="stat"><span class="label">Repeat results to review</span><span class="value"><span class="badge badge-yellow">3</span></span></div>
     <div class="stat"><span class="label">Not sized from short reads (not counted as normal)</span><span class="value"><span class="badge badge-yellow">5</span></span></div>
     <div class="stat"><span class="label">Not graded (no thresholds in the catalog)</span><span class="value"><span class="badge badge-gray">EXTRA1</span></span></div>
     <div class="stat"><span class="label">CFTR intron 9 (legacy IVS8) TG and poly-T tract</span><span class="value"><span class="badge badge-yellow">TG11/TG12 5T/7T</span></span></div>
@@ -349,7 +356,7 @@
     <p class="note">not tested by any step. CPIC&#x27;s 2023 SSRI guideline (Bousman et al. 2023, PMID 37032427) found that the data on SLC6A4 do not support its use in antidepressant prescribing, so a result would carry no recommendation. (Bousman et al. 2023, PMID 37032427)</p>
     <p class="note">FMR1 motif count: interrupted: AGG</p>
     <p class="note">RFC1 motif count: pathogenic: AAGGG dominant</p>
-    <div class="tscroll" role="region" aria-label="Repeat Expansions" tabindex="0"><table><tr><th>Locus</th><th>Repeat Count</th><th>Stranger</th><th>Notes</th></tr><tr><td>DMPK</td><td>not in output</td><td></td><td></td></tr><tr><td>HTT</td><td>17/20</td><td>normal,normal</td><td>normal max 26</td></tr><tr><td>FMR1</td><td>58</td><td>premutation</td><td>low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 55-60; normal max 44; FMR1 motif count: interrupted: AGG</td></tr><tr><td>C9ORF72</td><td>.</td><td></td><td>no call</td></tr><tr><td>ATXN1</td><td>30/37</td><td>not sized</td><td>size not determined (flanking reads only), interval 30-30/35-40; normal max 35</td></tr><tr><td>CFTR_T</td><td>5/7</td><td></td><td></td></tr><tr><td>CFTR_TG</td><td>11/12</td><td></td><td></td></tr><tr><td>EXTRA1</td><td>8/9</td><td>not graded</td><td>low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 8-8/9-9; no thresholds in the catalog (no published range)</td></tr><tr><td>RFC1</td><td>&gt;=400/&gt;=500</td><td>full_mutation</td><td>longer than a read (in-repeat reads only): shown as at least the interval&#x27;s lower end, interval 400-700/500-800</td></tr><tr><td>UGT1A1</td><td>7/8</td><td>normal</td><td></td></tr></table></div>
+    <div class="tscroll" role="region" aria-label="Repeat Expansions" tabindex="0"><table><tr><th>Locus</th><th>Repeat Count</th><th>Stranger</th><th>Notes</th></tr><tr><td>DMPK</td><td>not in output</td><td></td><td></td></tr><tr><td>HTT</td><td>17/20</td><td>normal,normal</td><td>normal max 26</td></tr><tr><td>FMR1</td><td>58</td><td>clinical significance uncertain (Stranger: premutation)</td><td>low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 55-60; Stranger normal max 44; The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://doi.org/10.1038/s41436-021-01115-y); FMR1 motif count: interrupted: AGG</td></tr><tr><td>C9ORF72</td><td>.</td><td>no call</td><td>no call</td></tr><tr><td>ATXN1</td><td>30/37</td><td>clinical significance uncertain (Stranger: normal)</td><td>size not determined (flanking reads only), interval 30-30/35-40; Stranger normal max 35; The repeat count or its interval does not resolve a clinical size range. Confirm with a clinical test. (https://www.ncbi.nlm.nih.gov/books/NBK1184/)</td></tr><tr><td>CFTR_T</td><td>5/7</td><td></td><td></td></tr><tr><td>CFTR_TG</td><td>11/12</td><td></td><td></td></tr><tr><td>EXTRA1</td><td>8/9</td><td>not graded</td><td>low confidence (fewer than 2 spanning reads, or the interval reaches the disease range), interval 8-8/9-9; no thresholds in the catalog (no published range)</td></tr><tr><td>RFC1</td><td>&gt;=400/&gt;=500</td><td>full_mutation</td><td>longer than a read (in-repeat reads only): shown as at least the interval&#x27;s lower end, interval 400-700/500-800</td></tr><tr><td>UGT1A1</td><td>7/8</td><td>normal</td><td></td></tr></table></div>
   </div>
   </section>
   <section class="sec" id="vntyper">
@@ -382,9 +389,9 @@
     <div class="tscroll" role="region" aria-label="Mitochondrial Analysis" tabindex="0"><table><tr><th>Variant</th><th>AF</th><th>ClinVar</th><th>Review</th><th>Condition</th><th>gnomAD AF hom</th><th>gnomAD AF het</th><th>Poly-C tract</th><th>Flags</th><th>Viewer</th></tr><tr><td>chrM:3243 A&gt;G</td><td>0.40</td><td>Pathogenic</td><td>criteria</td><td>MELAS</td><td>0</td><td>0</td><td></td><td></td><td><a class="locus" href="http://127.0.0.1:8765/#chrM:3243" target="_blank" rel="noopener noreferrer">chrM:3243</a></td></tr><tr><td>chrM:302 A&gt;AC</td><td>0.3</td><td>.</td><td>.</td><td>.</td><td>.</td><td>.</td><td>yes</td><td>origin edge</td><td><a class="locus" href="http://127.0.0.1:8765/#chrM:302" target="_blank" rel="noopener noreferrer">chrM:302</a></td></tr><tr><td>chrM:500 C&gt;T</td><td>0.99</td><td>Uncertain_significance</td><td>.</td><td>.</td><td>.</td><td>.</td><td></td><td>origin edge</td><td><a class="locus" href="http://127.0.0.1:8765/#chrM:500" target="_blank" rel="noopener noreferrer">chrM:500</a></td></tr></table></div>
     <p class="viewer">The Viewer column opens the reads at each row in the genome viewer on this computer (start it first: scripts/owngenome-view.sh &lt;sample&gt;, docs/viewer.md).</p>
     <p class="note">ClinVar 2026-10-01; gnomAD not annotated: no file</p>
-    <div class="stat"><span class="label">Confirmed disease variants</span><span class="value"><span class="badge badge-yellow">3</span></span></div>
+    <div class="stat"><span class="label">Confirmed disease variants</span><span class="value"><span class="badge badge-yellow">2</span></span></div>
     <p class="note">m.3243A&gt;G (MT-TL1)  AF 0.40  filter PASS  MELAS (mitochondrial encephalomyopathy, lactic acidosis and stroke-like episodes); maternally inherited diabetes and deafness; ClinVar 9589; PMID 2102678. Usually heteroplasmic; the level differs between tissues and is often lower in blood than in muscle or urine.</p>
-    <p class="note">m.8344A&gt;G (MT-TK)  AF 0.30  filter weak_evidence  MERRF (myoclonic epilepsy with ragged-red fibres); ClinVar 9579; PMID 2112427. Usually heteroplasmic; the level differs between tissues.</p>
+    <p class="note">m.8344A&gt;G (MT-TK)  AF 0.30  filter weak_evidence  MERRF (myoclonic epilepsy with ragged-red fibres); ClinVar 9579; PMID 2112427. Usually heteroplasmic; the level differs between tissues. Call failed the allele filter.</p>
     <p class="note">m.11778G&gt;A (MT-ND4)  AF 0.99  filter PASS  Leber hereditary optic neuropathy (LHON); ClinVar 9708; PMID 3201231. Usually homoplasmic; not everyone who carries it loses vision.</p>
     <div class="stat"><span class="label">Large deletions (eKLIPse)</span><span class="value">3</span></div>
     <div class="stat"><span class="label">Named in the confirmed list</span><span class="value"><span class="badge badge-yellow">1</span></span></div>
@@ -399,15 +406,15 @@
     <h2>Lp(a): LPA KIV-2 Repeat Count</h2>
     <p class="sec-meta">Step 46 &middot; <span class="badge badge-state">Complete</span> &middot; file date 2021-03-04 05:06 UTC &middot; <a class="anchor" href="#lpa">link to this section</a></p>
     <p class="caveat">The KIV-2 repeat count from read depth is a research estimate, not an Lp(a) level: the level is a blood test, and the count explains only part of the difference between people.</p>
-    <div class="stat"><span class="label">Genetic sign of high Lp(a)</span><span class="value"><span class="badge badge-yellow">Yes</span></span></div>
+    <div class="stat"><span class="label">Genetic findings associated with higher Lp(a)</span><span class="value"><span class="badge badge-yellow">Yes</span></span></div>
     <p>KIV-2 repeats (both chromosomes): 35 (95% interval 30 to 40), low</p>
     <p>  ok</p>
     <p>KIV-2 4925G&gt;A null allele (rs1484919544): present, 4 of 200 reads carry it</p>
     <p>  .</p>
     <p>  A null allele lowers the Lp(a) made from the copies it sits on; the Lp(a) blood test is the measure.</p>
     <p>rs10455872: A/G (1 risk allele)</p>
-    <p>rs3798220: T|C (1 risk allele)</p>
-    <p>Genetic signs of a high Lp(a): 2 risk alleles at rs10455872 and rs3798220 and a low KIV-2 repeat count. Measure Lp(a) in blood.</p>
+    <p>rs3798220: T|C. The association of rs3798220 C with Lp(a) differs across study populations (PMID 27831500).</p>
+    <p>Associated with higher Lp(a) in studies: 1 G copy at rs10455872 and a low total KIV-2 repeat count. A blood test measures your Lp(a) level.</p>
     <p>.</p>
   </div>
   </section>
@@ -455,8 +462,8 @@
     <p class="sec-meta">Step 39 &middot; <span class="badge badge-state">Complete</span> &middot; file date 2021-03-04 05:06 UTC &middot; <a class="anchor" href="#couple">link to this section</a></p>
     <p class="caveat">A screen, not a diagnosis: the couple report (couple_&lt;a&gt;_&lt;b&gt;.md in the family folder) lists the genes, variant types and repeats it does not see. These counts are of its gene table: a carrier deletion allele from read depth (step 35), and a possible shared risk it adds, is in that report only. See a genetic counsellor before acting on a result, or on its absence (docs/39-couple.md).</p>
     <p>Partner: P2. Genes where both carry a change: 1; X-linked findings: 1; genes where only one partner carries a change: 2</p>
-    <p>Shared: CFTR (Cystic fibrosis): 1 in 4. This sample: c.1521_1523del (P). P2: c.350G&gt;A (LP)</p>
-    <p>X-linked: DMD (Duchenne): 1 in 4 sons. This sample: c.10G&gt;T (P). P2: .</p>
+    <p>Shared: CFTR (Cystic fibrosis): assessment needs update. This sample: c.1521_1523del (P). P2: c.350G&gt;A (LP). Rerun step 39 for a condition-specific assessment.</p>
+    <p>X-linked: DMD (Duchenne): assessment needs update. This sample: c.10G&gt;T (P). P2: .. Rerun step 39 for a condition-specific assessment.</p>
   </div>
   </section>
   <section class="sec full-width" id="paralogs">
@@ -554,8 +561,8 @@
     <div class="stat"><span class="label">HFE</span><span class="value">HFE*001 (quality 20) [T1K sequence allele, not the HFE C282Y/H63D genotype: that genotype comes from the variant calls (ClinVar section)]</span></div>
     <p class="note">Coeliac DQ: DQ2.5 present, likely cis (DRB1*03 present); DQ2.2 present; DQ8 absent</p>
     <p class="note">DQB1*02 copies: 2</p>
+    <p class="note">C*06:02 uncertain: psoriasis (Nair 2006, Am J Hum Genet)</p>
     <p class="note">A*31:01 absent: carbamazepine hypersensitivity reactions in Europeans (McCormack 2011, N Engl J Med)</p>
-    <p class="note">C*06:02 absent: psoriasis (Nair 2006, Am J Hum Genet)</p>
     <p class="note">DQB1*06:02 absent: narcolepsy with cataplexy (Mignot 2001, Am J Hum Genet)</p>
     <p class="note">DRB1*15:01 absent: multiple sclerosis (Barcellos 2003, Am J Hum Genet)</p>
     <p class="note">DRB1*01:01 absent: rheumatoid arthritis, shared epitope allele (Gregersen 1987, Arthritis Rheum)</p>
@@ -850,7 +857,7 @@
       <li><strong>APOE</strong>: <a href="#traits-panel">Traits panel</a></li>
       <li><strong>APOL1</strong>: <a href="#traits-panel">Traits panel</a></li>
       <li><strong>ASXL1</strong>: <a href="#chip">Clonal haematopoiesis (CHIP)</a></li>
-      <li><strong>ATXN1</strong>: <a href="#expansions">Repeat expansions (ExpansionHunter)</a> (2)</li>
+      <li><strong>ATXN1</strong>: <a href="#expansions">Repeat expansions (ExpansionHunter)</a> (3)</li>
       <li><strong>AZFC</strong>: <a href="#paralogs">SMN1/SMN2 copy number (Parascopy, short reads)</a></li>
       <li><strong>C9ORF72</strong>: <a href="#expansions">Repeat expansions (ExpansionHunter)</a> (2)</li>
       <li><strong>CCL3L1</strong>: <a href="#paralogs">SMN1/SMN2 copy number (Parascopy, short reads)</a></li>

@@ -518,6 +518,35 @@ fn an_unreadable_run_status_stops_the_collector() {
 }
 
 #[test]
+fn contained_collection_refuses_metadata_links_and_accepts_absent_metadata() {
+    let d = Dir::new("contained-metadata");
+    let input = Input {
+        sample: "S".into(),
+        sample_dir: d.path("S"),
+        declared_sex: None,
+        assets: d.path("assets"),
+        group: Group::All,
+        tables: String::new(),
+    };
+    std::fs::create_dir_all(d.path("S/logs")).unwrap();
+    assert!(Folder::open_within(&input).unwrap().secondary_findings);
+
+    for rel in [
+        "logs/run_status.tsv",
+        "run_manifest.tsv",
+        crate::secondary_findings::PREFERENCE,
+    ] {
+        let path = d.path(&format!("S/{rel}"));
+        std::os::unix::fs::symlink("missing", &path).unwrap();
+        let why = Folder::open_within(&input).err().expect("refused metadata");
+        assert!(why.contains(rel), "{why}");
+        assert!(why.contains("refused sample metadata path"), "{why}");
+        assert!(Folder::open(&input).is_ok());
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn states_have_their_words() {
     let w: Vec<&str> = [
         State::Ok,

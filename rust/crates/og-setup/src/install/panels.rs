@@ -21,7 +21,7 @@ use crate::engine::{Place, RunIn};
 use crate::fetch::{self, Sources};
 use crate::images::{self, Engine};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -492,6 +492,7 @@ enum To<'a> {
 /// could not start) and what it printed when captured.
 fn spawn(
     mut c: Command,
+    container: Option<String>,
     to: To,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -523,16 +524,15 @@ fn spawn(
         }
     }
     c.stdin(Stdio::null());
-    let Ok((mut child, ticket)) = crate::child::spawn(&mut c) else {
+    let started = match container {
+        Some(name) => crate::child::spawn_container(&mut c, name),
+        None => crate::child::spawn(&mut c),
+    };
+    let Ok((child, ticket)) = started else {
         return Ok((false, Vec::new()));
     };
-    let mut got = Vec::new();
-    if let Some(mut so) = child.stdout.take() {
-        let _ = so.read_to_end(&mut got);
-    }
-    let ok = child.wait().is_ok_and(|s| s.success());
-    ticket.done();
-    Ok((ok, got))
+    Ok(crate::child::wait_with_output(child, ticket)
+        .map_or_else(|_| (false, Vec::new()), |o| (o.status.success(), o.stdout)))
 }
 
 /// `run_in [--net] [--rw DIR]... REST...` of common.sh with the output
@@ -552,13 +552,15 @@ fn run_in(
         root: false,
         rw: rw.iter().map(|d| show(d)).collect(),
     };
-    let argv = spec.argv(&Place::from_vars(&r.vars), rest).map_err(|m| {
-        let _ = writeln!(err, "{m}");
-        2u8
-    })?;
+    let (argv, name) = spec
+        .managed_argv(&Place::from_vars(&r.vars), rest)
+        .map_err(|m| {
+            let _ = writeln!(err, "{m}");
+            2u8
+        })?;
     let mut c = Command::new(Engine::from_vars(&r.vars).cmd);
     c.args(argv);
-    spawn(c, to, out, err)
+    spawn(c, Some(name), to, out, err)
 }
 
 /// Runs one of og's own panel tools inside OG_IMAGE with Bash's container
@@ -604,7 +606,7 @@ fn og_tool(
             c.env(k, v);
         }
     }
-    spawn(c, to, out, err)
+    spawn(c, None, to, out, err)
 }
 
 fn s(x: &str) -> String {
@@ -619,7 +621,7 @@ fn args(v: &[&str]) -> Vec<String> {
 fn tail(n: &str, files: &[PathBuf], out: &mut dyn Write) {
     let mut c = Command::new("tail");
     c.args(["-n", n]).args(files).stderr(Stdio::null());
-    let _ = spawn(c, To::Terminal, out, &mut std::io::sink());
+    let _ = spawn(c, None, To::Terminal, out, &mut std::io::sink());
 }
 
 /// The fields of an awk record split by the default FS (spaces and tabs).
@@ -890,57 +892,59 @@ fn awk_number(x: &str) -> Option<f64> {
 /// The panel's common biallelic SNVs from plink2's .pvar files: chrN,
 /// position, REF and ALT of each ACGT SNV, sorted (LC_ALL=C sort -u -k1,1
 /// -k2,2n -k3,3 -k4,4), as setup.sh's awk and sort write them.
-pub fn ancestry_sites(pvars: &[String]) -> Vec<u8> {
-    let mut rows: Vec<(String, f64, String, String, String)> = Vec::new();
-    let mut col: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for text in pvars {
-        for line in awk_records(text) {
+fn ancestry_sites(pvars: &[PathBuf], stage: &Path, output: &Path) -> io::Result<()> {
+    let unsorted = stage.join("sites.unsorted");
+    let mut written = BufWriter::new(fs::File::create(&unsorted)?);
+    let mut col = std::collections::HashMap::new();
+    let mut bytes = Vec::new();
+    for path in pvars {
+        let mut r = BufReader::new(fs::File::open(path)?);
+        loop {
+            bytes.clear();
+            if r.read_until(b'\n', &mut bytes)? == 0 {
+                break;
+            }
+            let line = String::from_utf8_lossy(bytes.strip_suffix(b"\n").unwrap_or(&bytes));
             if line.starts_with("##") {
                 continue;
             }
             let f: Vec<&str> = line.split('\t').collect();
             if line.starts_with('#') {
                 for (i, name) in f.iter().enumerate() {
-                    col.insert((*name).to_owned(), i + 1);
+                    col.insert((*name).to_owned(), i);
                 }
                 continue;
             }
             let get = |name: &str| -> &str {
-                match col.get(name).copied().unwrap_or(0) {
-                    0 => line,
-                    i => f.get(i - 1).copied().unwrap_or(""),
-                }
+                col.get(name).and_then(|&i| f.get(i).copied()).unwrap_or("")
             };
             let chr = get("#CHROM");
             let chr = chr.strip_prefix("chr").unwrap_or(chr);
-            let (r, a) = (get("REF"), get("ALT"));
+            let (pos, r, a) = (get("POS"), get("REF"), get("ALT"));
             let base = |x: &str| matches!(x, "A" | "C" | "G" | "T");
             if base(r) && base(a) {
-                let pos = get("POS");
-                rows.push((
-                    format!("chr{chr}"),
-                    sort_number(pos),
-                    format!("\t{r}"),
-                    format!("\t{a}"),
-                    format!("chr{chr}\t{pos}\t{r}\t{a}"),
-                ));
+                writeln!(written, "chr{chr}\t{pos}\t{r}\t{a}")?;
             }
         }
     }
-    rows.sort_by(|x, y| {
-        x.0.as_bytes()
-            .cmp(y.0.as_bytes())
-            .then(x.1.total_cmp(&y.1))
-            .then(x.2.as_bytes().cmp(y.2.as_bytes()))
-            .then(x.3.as_bytes().cmp(y.3.as_bytes()))
-    });
-    rows.dedup_by(|x, y| x.0 == y.0 && x.1 == y.1 && x.2 == y.2 && x.3 == y.3);
-    let mut o = Vec::new();
-    for row in rows {
-        o.extend_from_slice(row.4.as_bytes());
-        o.push(b'\n');
+    written.flush()?;
+    drop(written);
+    let status = crate::child::status(
+        Command::new("sort")
+            .env("LC_ALL", "C")
+            .arg("-T")
+            .arg(stage)
+            .args([
+                "-S", "128M", "-u", "-k1,1", "-k2,2n", "-k3,3", "-k4,4", "-o",
+            ])
+            .arg(output)
+            .arg(&unsorted),
+    )?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("sort exited with {status}")))
     }
-    o
 }
 
 /// `sort -n`'s value of a key: its leading number, 0 when it has none.
@@ -1156,8 +1160,7 @@ fn gzip_to(f: &Path, bytes: &[u8], err: &mut dyn Write) -> Step {
         .stdin
         .take()
         .is_some_and(|mut i| i.write_all(bytes).is_ok());
-    let ok = child.wait().is_ok_and(|s| s.success());
-    ticket.done();
+    let ok = ticket.wait(&mut child).is_ok_and(|s| s.success());
     if fed && ok { Ok(()) } else { Err(1) }
 }
 
@@ -1325,18 +1328,15 @@ pub fn ancestry_panel(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> Step
     }
     let part = p(&format!("{}.part", show(&sites)));
     let pvars = glob(&tmp, "common_", ".pvar");
-    let mut listed = ok && !pvars.is_empty();
-    if listed {
-        let mut texts = Vec::new();
-        for f in &pvars {
-            match fs::read(f) {
-                Ok(b) => texts.push(String::from_utf8_lossy(&b).into_owned()),
-                Err(_) => listed = false,
+    let listed = ok
+        && !pvars.is_empty()
+        && match ancestry_sites(&pvars, &tmp, &part) {
+            Ok(()) => nonempty(&part),
+            Err(error) => {
+                let _ = writeln!(err, "Cannot write ancestry sites {}: {error}", show(&part));
+                false
             }
-        }
-        let rows = ancestry_sites(&texts);
-        listed = listed && write_file(&part, &rows, err).is_ok() && !rows.is_empty();
-    }
+        };
     if !listed {
         rm_rf(&tmp, err);
         rm_rf(&part, err);
@@ -2573,7 +2573,38 @@ pub fn archaic(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> Step {
         }
         if !sites_ready {
             let sites_c = cpath(r, &sites, err)?;
-            let valid = nonempty(&sites_tbi)
+            let md5k = val(r, "ARCHAIC_1KG_SITES_MD5");
+            let cached = has_md5(&sites, &md5k);
+            if !cached {
+                // Discard the old index before fetching. A later run must
+                // rebuild it if this one stops before publishing a new index.
+                match fs::remove_file(&sites_tbi) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(warn(
+                            out,
+                            &format!(
+                                "[WARN] Could not remove old index {}: {e}",
+                                sites_tbi.display()
+                            ),
+                        ));
+                    }
+                }
+                if !r
+                    .source_of("archaic_1kg_sites", "url", err)
+                    .is_some_and(|url| r.fetch(&url, &sites, "md5", &md5k, err))
+                {
+                    return Err(warn(
+                        out,
+                        &format!("[WARN] Could not download the 1000 Genomes sites file; {retry}"),
+                    ));
+                }
+            }
+            // A matching index probe cannot authenticate the VCF. A fetched
+            // VCF also needs a new index, even when the old one is readable.
+            let valid = cached
+                && nonempty(&sites_tbi)
                 && run_in(
                     r,
                     false,
@@ -2591,17 +2622,6 @@ pub fn archaic(r: &Run, out: &mut dyn Write, err: &mut dyn Write) -> Step {
                 )?
                 .0;
             if !valid {
-                let md5k = val(r, "ARCHAIC_1KG_SITES_MD5");
-                if !has_md5(&sites, &md5k)
-                    && !r
-                        .source_of("archaic_1kg_sites", "url", err)
-                        .is_some_and(|url| r.fetch(&url, &sites, "md5", &md5k, err))
-                {
-                    return Err(warn(
-                        out,
-                        &format!("[WARN] Could not download the 1000 Genomes sites file; {retry}"),
-                    ));
-                }
                 let a = [
                     bcftools.clone(),
                     s("bash"),
@@ -3106,6 +3126,26 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn ancestry_sites_sorts_and_deduplicates_streamed_pvars() {
+        let d = Fixture::new("ancestry-sort");
+        let a = d.0.join("a.pvar");
+        let b = d.0.join("b.pvar");
+        let out = d.0.join("sites.tsv");
+        let columns = "#CHROM\tPOS\tID\tREF\tALT\n";
+        fs::write(&a, format!("{columns}chr2\t20\t.\tA\tG\n1\t8\t.\tT\tC\n")).unwrap();
+        fs::write(
+            &b,
+            format!("{columns}2\t20\t.\tA\tG\n2\t3\t.\tG\tT\n2\t5\t.\tG\tTT\n"),
+        )
+        .unwrap();
+        super::ancestry_sites(&[a, b], &d.0, &out).unwrap();
+        assert_eq!(
+            fs::read_to_string(out).unwrap(),
+            "chr1\t8\tT\tC\nchr2\t3\tG\tT\nchr2\t20\tA\tG\n"
+        );
     }
 
     #[test]

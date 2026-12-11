@@ -1,2 +1,2 @@
-gene	inheritance	lists	condition	result	offspring_risk	partner_a	findings_a	partner_b	findings_b	explanation
-SMN1	AR	ACMG,ACOG	Spinal muscular atrophy	one_partner	none shared	A	.	B	SMN1 0 copies (Parascopy: 0 (quality 45, filter PASS))	Only B carries a change in SMN1 (Spinal muscular atrophy, autosomal recessive). A child can be a carrier like B, not affected, unless A carries a change this screen does not see.
+gene	inheritance	lists	condition	result	offspring_risk	partner_a	findings_a	partner_b	findings_b	explanation	genotype_model
+SMN1	.	ACMG,ACOG	Condition-specific review	one_partner	condition-specific review	A	.	B	SMN1 0 copies (Parascopy: 0 (quality 45, filter PASS))	Review the SMN1 findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.	.

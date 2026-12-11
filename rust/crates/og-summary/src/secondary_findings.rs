@@ -1,15 +1,46 @@
 //! The sample's secondary-findings preference and its reporting scope.
 //! CPSR runs panel 0. A gene already on that panel is a primary target.
 
+use indexmap::IndexMap;
 pub use og_runlog::files::{FIELD, PREFERENCE, filtered, secondary_findings_enabled as enabled};
+use og_steps::sv::chrom_key;
 use pycompat::json::Value;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 pub const REPORT_MARKER: &str = r#"<meta name="owngenome-secondary-findings" content="false">"#;
 pub const REPORT_PENDING: &str = "The saved report is hidden until a filtered report is ready.";
+pub const ANNOTSV_SPANS_MARKER: &str =
+    r#"<meta name="owngenome-annotsv-spans-filtered" content="true">"#;
+const ANNOTSV_SPANS_FIELD: &str = "annotsv_spans_filtered";
+
+/// A renderer may attest to the span filter only for a filtered source
+/// summary whose AnnotSV rows already pass it.
+pub fn can_mark_annotsv_spans_filtered(summary: &Value) -> bool {
+    filtered(summary) && !crate::collect::group_c::saved_annotsv_has_withheld_spans(summary)
+}
+
+/// Write the preference and, when applicable, the span-filter provenance
+/// into a generated JSON sidecar.
+pub fn mark_filtered_sidecar(fields: &mut IndexMap<String, Value>, summary: &Value) {
+    if filtered(summary) {
+        fields.insert(FIELD.into(), Value::Bool(false));
+        if can_mark_annotsv_spans_filtered(summary) {
+            fields.insert(ANNOTSV_SPANS_FIELD.into(), Value::Bool(true));
+        }
+    }
+}
+
+/// A legacy sidecar carries both opt-out attestations on its own bytes.
+pub fn annotsv_spans_filtered(sidecar: &Value) -> bool {
+    filtered(sidecar)
+        && matches!(sidecar, Value::Object(fields)
+            if fields.get(ANNOTSV_SPANS_FIELD) == Some(&Value::Bool(true)))
+}
 
 const ACMG: &str = include_str!("../../../../assets/acmg_sf.tsv");
 const PRIMARY: &str = include_str!("../../../../assets/cpsr_acmg_primary.txt");
+const GENE_SEPARATORS: [char; 5] = ['|', ',', ';', '&', ' '];
 
 static SECONDARY_ONLY: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     let primary: Vec<_> = PRIMARY.lines().filter(|l| !l.starts_with('#')).collect();
@@ -24,12 +55,65 @@ static SECONDARY_ONLY: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 /// mixed annotations as a unit so its condition and variant do not reappear
 /// under a second name. CPSR has its own row for a primary cancer finding.
 pub fn hides(genes: &str) -> bool {
-    genes.split(['|', ',', ';', '&', ' ']).any(|gene| {
+    genes.split(GENE_SEPARATORS).any(|gene| {
         let symbol = gene.split(':').next().unwrap_or_default();
         SECONDARY_ONLY
             .iter()
             .any(|gene| gene.eq_ignore_ascii_case(symbol))
     })
+}
+
+// Prefer the pipeline's GENCODE spans where available. The OwnHealth
+// catalog supplies the remaining spans it knows, without promoter padding.
+const SENSITIVE_SPANS: &str = include_str!("../../../../assets/ownhealth/sensitive_genes.tsv");
+const CARRIER_SPANS: &str = include_str!("../../../../assets/carrier_genes.tsv");
+const OTHER_SF_SPANS: &str = include_str!("../../../../assets/acmg_sf_extra_spans.tsv");
+
+struct GeneSpan {
+    chrom: &'static str,
+    start: u64,
+    end: u64,
+}
+
+static SECONDARY_SPANS: LazyLock<HashMap<&'static str, GeneSpan>> = LazyLock::new(|| {
+    [SENSITIVE_SPANS, CARRIER_SPANS, OTHER_SF_SPANS]
+        .into_iter()
+        .flat_map(str::lines)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut cells = line.split('\t');
+            let gene = cells.next()?;
+            if !SECONDARY_ONLY.contains(&gene) {
+                return None;
+            }
+            let chrom = chrom_key(cells.next()?);
+            let start = cells.next()?.parse().ok()?;
+            let end = cells.next()?.parse().ok()?;
+            Some((gene, GeneSpan { chrom, start, end }))
+        })
+        .collect()
+});
+
+pub(crate) fn no_assigned_genes(genes: &str) -> bool {
+    genes
+        .split(GENE_SEPARATORS)
+        .all(|gene| matches!(gene.trim(), "" | "."))
+}
+
+/// AnnotSV records normally start at the anchor before the affected span.
+/// Projected deletions start at the first deleted base. Ends are inclusive.
+pub(crate) fn hides_annotsv_span(chrom: &str, start: &str, end: &str, projected: bool) -> bool {
+    let (Ok(start), Ok(end)) = (start.trim().parse::<u64>(), end.trim().parse::<u64>()) else {
+        return false;
+    };
+    let Some(start) = start.checked_sub(u64::from(projected)) else {
+        return false;
+    };
+    let chrom = chrom_key(chrom.trim());
+    start < end
+        && SECONDARY_SPANS.values().any(|gene| {
+            chrom.eq_ignore_ascii_case(gene.chrom) && start < gene.end && gene.start <= end
+        })
 }
 
 /// Raw readouts that can carry unfiltered variants. Managed results still
@@ -125,6 +209,22 @@ impl VcfGenes {
 mod tests {
     use super::*;
     use pycompat::json::loads;
+
+    #[test]
+    fn annotsv_span_catalog_covers_every_secondary_only_gene() {
+        for gene in SECONDARY_ONLY.iter() {
+            let span = &SECONDARY_SPANS[gene];
+            assert!(
+                span.start > 0 && span.start <= span.end,
+                "invalid span for {gene}"
+            );
+        }
+        assert!(!hides_annotsv_span("chr17", "43044800", "43045000", false));
+        assert!(hides_annotsv_span("Chr12", "51906907", "51906908", false));
+        assert!(!hides_annotsv_span("12", "51923361", "51923362", false));
+        assert!(hides_annotsv_span("12", "51900000", "52000000", false));
+        assert!(!hides_annotsv_span("Y", "51900000", "52000000", false));
+    }
 
     #[test]
     fn pruning_hides_secondary_gene_names_regardless_of_case() {

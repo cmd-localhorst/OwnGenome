@@ -6,6 +6,7 @@
 . "$(dirname "$0")/lib.sh"
 
 command -v nextflow >/dev/null || { fail "nextflow is not on PATH"; finish; }
+unset OWNGENOME_DEFER_SECONDARY_FINDINGS
 
 ST="$REPO/assets/stub"
 DIR="$CASE_TMP/resume"
@@ -85,6 +86,25 @@ printf 'meta\tcommand\tcd /run && ./scripts/run-all.sh sf1 male --cpsr_secondary
 stub_run legacy -resume
 check_eq "legacy: the run exits 0" "$RC" 0
 check "legacy: CPSR honors the recorded command" cpsr_without_sf
+check "legacy: an unchanged opt-out is saved" grep -qx false "$PREFERENCE"
+
+# Another standalone writer can save a choice after the legacy status was
+# read but before migration acquires the preference lock.
+rm -f "$PREFERENCE"
+mkdir -p "$DIR/bin"
+cat > "$DIR/bin/mkdir" <<'MOCK'
+#!/usr/bin/env bash
+if [ "${*: -1}" = "$MIGRATING_PREFERENCE.lock" ] && [ ! -e "$MIGRATING_PREFERENCE" ]; then
+  printf 'true\n' > "$MIGRATING_PREFERENCE"
+  : > "$MIGRATING_PREFERENCE.race"
+fi
+exec /bin/mkdir "$@"
+MOCK
+chmod +x "$DIR/bin/mkdir"
+PATH="$DIR/bin:$PATH" MIGRATING_PREFERENCE="$PREFERENCE" stub_run legacy-raced -resume
+check_eq "legacy-raced: the run exits 0" "$RC" 0
+check "legacy-raced: a new choice appeared before migration took the lock" test -f "$PREFERENCE.race"
+check "legacy-raced: migration keeps the new explicit opt-in" grep -qx true "$PREFERENCE"
 
 rm -f "$PREFERENCE"
 printf 'meta\tcpsr_secondary_findings\tfalse\n' > "$STATUS"
@@ -100,6 +120,14 @@ for task in CPSR HTML_REPORT; do
   after=$(task_hash "$TRACE" "$task")
   check "on: $task reuses the original task key" test -n "$before" -a "$before" = "$after"
 done
+
+# run-all.sh owns persistence. CPSR still honors its requested task
+# argument while the saved choice stays in force for publication.
+printf 'false\n' > "$PREFERENCE"
+OWNGENOME_DEFER_SECONDARY_FINDINGS=true stub_run managed -resume --cpsr_secondary_findings true
+check_eq "managed: the run exits 0" "$RC" 0
+check "managed: CPSR gets the requested --secondary_findings" cpsr_has_sf
+check "managed: Nextflow leaves the saved opt-out in place" grep -qx false "$PREFERENCE"
 
 stub_run bad -resume --cpsr_secondary_findings no
 check "bad: the run stops (exit $RC)" test "$RC" -ne 0

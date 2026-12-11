@@ -27,14 +27,8 @@ pub fn lines(t: Option<&D<'_>>) -> Result<Vec<String>, Malformed> {
     let mut out = Vec::new();
     let genes = t.at("genes")?;
     for x in genes.items()? {
-        let (meaning, _) = og_summary::collect::phase::interpretation(x.v)
-            .unwrap_or((og_summary::collect::phase::UNPHASED, Vec::new()));
-        // A structural variant is outside the 1.0 allowlist, including in caches.
-        let meaning = if meaning == og_summary::collect::phase::UNCLEAR {
-            meaning
-        } else {
-            og_summary::collect::phase::UNPHASED
-        };
+        // This legacy combination has no qualifying pair of sequence calls.
+        let meaning = og_summary::collect::phase::UNCLEAR;
         out.push(format!(
             "{} ({}); {meaning}",
             x.s("gene")?,

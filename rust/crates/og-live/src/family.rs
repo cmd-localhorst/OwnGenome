@@ -131,7 +131,7 @@ const IBD_KEYS: [&str; 9] = [
     "relatedness",
     "degree",
 ];
-const COUPLE_KEYS: [&str; 10] = [
+const COUPLE_KEYS: [&str; 11] = [
     "gene",
     "inheritance",
     "condition",
@@ -142,6 +142,7 @@ const COUPLE_KEYS: [&str; 10] = [
     "partner_b",
     "findings_b",
     "explanation",
+    "genotype_model",
 ];
 /// GRCh38's chr1 to chr22 and chrX, which the painting of each child's
 /// stretches scales by (UCSC hg38 chrom.sizes).
@@ -421,7 +422,7 @@ fn opted_out_members(d: &Path, people: &People) -> HashSet<String> {
         .filter(|name| valid_name(name))
         .filter_map(|name| {
             let member = root.join(name);
-            (inside(&member, root) && !crate::state::secondary_findings_enabled(&member))
+            (!inside(&member, root) || !crate::state::secondary_findings_enabled(&member))
                 .then(|| name.clone())
         })
         .collect()

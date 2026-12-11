@@ -35,7 +35,7 @@
 #
 # Read-only: it prints the answer and writes nothing.
 #
-# Input:  vcf/<sample>.g.vcf.gz (step 3; the VCF if there is no gVCF),
+# Input:  vcf/<sample>.vcf.gz and, when verified, its companion gVCF,
 #         vep/<sample>_annotated.vcf.gz or vep/<sample>_vep.vcf.gz (optional),
 #         summary.json (optional)
 set -euo pipefail
@@ -44,31 +44,37 @@ SAMPLE=${1:?Usage: $0 <sample_name> <rsID|chr:pos|GENE> [more queries...]}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory (the Nextflow --outdir for Nextflow output)}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/companion-input.sh
+. "$(dirname "$0")/lib/companion-input.sh"
+trap cleanup_input_validation EXIT
 validate_sample "$SAMPLE"
 shift
 if [ $# -eq 0 ]; then
   echo "Usage: $0 <sample_name> <rsID|chr:pos|GENE> [more queries...]" >&2
   exit 2
 fi
-require_image OG_IMAGE
+require_image OG_IMAGE BCFTOOLS_IMAGE
 
 S="${GENOME_DIR}/${SAMPLE}"
+reference_override=${REF_DIR:-}
 REF_DIR=${REF_DIR:-${GENOME_DIR}/reference}
 REF_DIR=${REF_DIR%/}
 # docker -v needs an absolute host path; a relative REF_DIR would be read as
 # a volume name.
 if [ -d "$REF_DIR" ]; then REF_DIR=$(cd "$REF_DIR" && pwd); fi
 
-GVCF="${S}/vcf/${SAMPLE}.g.vcf.gz"
-if [ ! -s "$GVCF" ]; then
-  if [ -s "${S}/vcf/${SAMPLE}.vcf.gz" ]; then
-    GVCF="${S}/vcf/${SAMPLE}.vcf.gz"
-    echo "NOTE: no gVCF for ${SAMPLE}; reading ${GVCF}. A VCF has no reference blocks, so a site where you match"
-    echo "  the reference reads as a no call here. Step 3 writes the gVCF."
-  else
-    echo "ERROR: no gVCF or VCF for ${SAMPLE} under ${S}/vcf/: run scripts/03-deepvariant.sh ${SAMPLE} first." >&2
-    exit 1
-  fi
+VCF="${S}/vcf/${SAMPLE}.vcf.gz"
+[ -s "$VCF" ] || { echo "ERROR: missing $VCF (step 03 writes the call pair)." >&2; exit 1; }
+reference_index="${REF_FASTA}.fai"
+external_index="${REF_DIR}/${REF_FASTA##*/}.fai"
+if [ -n "$reference_override" ] && { [ -f "$external_index" ] || [ ! -f "$reference_index" ]; }; then
+  reference_index=$external_index
+fi
+prepare_variant_inputs "$VCF" "${S}/vcf/${SAMPLE}.g.vcf.gz" lookup "${TMPDIR:-/tmp}" "$reference_index"
+GVCF=$CHECKED_GVCF
+if [ -z "$GVCF" ]; then
+  GVCF=$CHECKED_VCF
+  echo "NOTE: no validated gVCF for ${SAMPLE}; reading ${GVCF}. Reference sites without variant calls read as no calls."
 fi
 ANN=""
 for f in "${S}/vep/${SAMPLE}_annotated.vcf.gz" "${S}/vep/${SAMPLE}_vep.vcf.gz"; do
@@ -102,7 +108,14 @@ case "$REF_DIR/" in
   *) [ -d "$REF_DIR" ] && MOUNTS+=(-v "${REF_DIR}:/pgp-ref:ro") ;;
 esac
 
-ARGS=(--gvcf "$(cpath "$GVCF")" --table /pgp-assets/traits.tsv --table /pgp-assets/bloodtype_markers.tsv)
+if [[ -n $CHECKED_INPUT_DIR && $GVCF == "$CHECKED_INPUT_DIR/"* ]]; then
+  check_abs=$(cd "$CHECKED_INPUT_DIR" && pwd)
+  MOUNTS+=(-v "${check_abs}:${CHECKED_INPUT_CONTAINER}:ro")
+  gvcf_c="${CHECKED_INPUT_CONTAINER}/${GVCF#"$CHECKED_INPUT_DIR"/}"
+else
+  gvcf_c=$(cpath "$GVCF")
+fi
+ARGS=(--gvcf "$gvcf_c" --table /pgp-assets/traits.tsv --table /pgp-assets/bloodtype_markers.tsv)
 [ -z "$ANN" ] || ARGS+=(--annotated "$(cpath "$ANN")")
 [ -z "$SUMMARY" ] || ARGS+=(--summary "$(cpath "$SUMMARY")")
 [ -z "$SITES" ] || ARGS+=(--sites "$(ref_c "$SITES")")

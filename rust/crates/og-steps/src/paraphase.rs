@@ -423,17 +423,33 @@ impl GeneRow {
 
 fn hba_rows(r: &Region) -> Result<Vec<GeneRow>, Error> {
     let names = r.hap_names()?;
-    let count = |tag: &str| names.iter().filter(|h| h.contains(tag)).count();
-    let (hba1, hba2) = (count("hba1hap"), count("hba2hap"));
+    let count = |tag: &str| {
+        names
+            .iter()
+            .filter(|h| {
+                h.rsplit('_')
+                    .next()
+                    .is_some_and(|name| name.starts_with(tag))
+            })
+            .count()
+    };
+    let hba1 = count("hba1hap");
+    // The 4.2 kb duplication adds HBA2. A 3.7 kb deletion or
+    // duplication produces an HBA1/HBA2 fusion, counted only at the locus.
+    let anti_4p2 = count("4p2duphap");
+    let hba2 = count("hba2hap") + anti_4p2;
+    let hybrids = count("3p7delhap") + count("3p7duphap");
     let genotype = match r.rsi_get("genotype")?.filter(|v| truthy(v)) {
         None => None,
         Some(Value::Str(s)) => Some(s.as_str()),
         Some(_) => return Err(r.not_a("genotype", "a string")),
     };
     let mut named = Vec::new();
+    let mut has_hybrid = hybrids > 0;
     for (hap, val) in r.rsi_items("sv_called")? {
         let kind = text_of(val, r.name, "sv_called")?;
         let kind = kind.split(',').next().unwrap_or_default();
+        has_hybrid |= matches!(kind, "3p7del" | "3p7dup");
         named.push(format!("{} ({hap})", hba_sv(kind)));
     }
     let mut detail = Vec::new();
@@ -449,8 +465,23 @@ fn hba_rows(r: &Region) -> Result<Vec<GeneRow>, Error> {
     }
     let none_named = named.is_empty();
     detail.extend(named);
-    if none_named && genotype.is_some() {
+    if none_named && !has_hybrid && anti_4p2 == 0 && genotype.is_some() {
         detail.push("no 3.7 kb or 4.2 kb deletion or duplication found".to_owned());
+    }
+    if has_hybrid {
+        let total = r.cn("total_cn")?;
+        if total.some {
+            detail.push(format!(
+                "Paraphase reports {} total alpha-globin copies",
+                total.text
+            ));
+        }
+        if hybrids > 0 {
+            detail.push(format!(
+                "assigned copy counts are HBA1 {hba1}, HBA2 {hba2}, and 3.7 kb HBA1/HBA2 hybrid {hybrids}"
+            ));
+        }
+        detail.push("gene-specific dosage unresolved because of the 3.7 kb hybrid".to_owned());
     }
     let status = if genotype.is_some() {
         "called"
@@ -460,7 +491,7 @@ fn hba_rows(r: &Region) -> Result<Vec<GeneRow>, Error> {
     let detail = detail.join("; ");
     let row = |gene: &str, n: usize| GeneRow {
         gene: gene.to_owned(),
-        cn: if names.is_empty() {
+        cn: if names.is_empty() || has_hybrid {
             Cn::none()
         } else {
             Cn::count(n)
@@ -1074,17 +1105,68 @@ mod tests {
     }
 
     #[test]
-    fn hba_counts_haplotypes_and_names_svs() {
-        let data = obj(r#"{"hba": {"total_cn": 3,
-                        "final_haplotypes": ["hba_hba2hap1", "hba_hba1hap1", "hba_hba1hap2"],
-                        "region_specific_info": {"genotype": "-a/aa", "sv_called": {"h1": "3p7del,x"}}}}"#);
+    fn hba_reports_3p7_hybrids_alongside_the_locus_total() {
+        for (genotype, total, names, twice, sv, expected) in [
+            (
+                "-a/aa",
+                3,
+                r#"{"100": "hba_hba1hap1", "010": "hba_hba2hap1", "001": "hba_3p7delhap1"}"#,
+                r#"[]"#,
+                "3p7del",
+                "HBA1 1, HBA2 1, and 3.7 kb HBA1/HBA2 hybrid 1",
+            ),
+            (
+                "-a/-a",
+                2,
+                r#"{"001": "hba_3p7delhap1"}"#,
+                r#"["hba_3p7delhap1"]"#,
+                "3p7del",
+                "HBA1 0, HBA2 0, and 3.7 kb HBA1/HBA2 hybrid 2",
+            ),
+            (
+                "aa/aaa",
+                5,
+                r#"{"100": "hba_hba1hap1", "010": "hba_hba2hap1", "011": "hba_hba2hap2",
+                    "001": "hba_3p7duphap1"}"#,
+                r#"["hba_hba1hap1"]"#,
+                "3p7dup",
+                "HBA1 2, HBA2 2, and 3.7 kb HBA1/HBA2 hybrid 1",
+            ),
+        ] {
+            let data = obj(&format!(
+                r#"{{"hba": {{"total_cn": {total}, "final_haplotypes": {names},
+                    "two_copy_haplotypes": {twice},
+                    "region_specific_info": {{"genotype": "{genotype}",
+                        "sv_called": {{"hba_{sv}hap1": "{sv},chr16:170000-174200"}}}}}}}}"#
+            ));
+            let rows = cn_table(&data, &genes()).unwrap();
+            assert_eq!(rows[0][1..4], ["HBA1", ".", "called"]);
+            assert_eq!(rows[1][1..4], ["HBA2", ".", "called"]);
+            for row in rows {
+                assert_eq!(row[5], total.to_string());
+                assert!(
+                    row[4].contains(&format!("genotype {genotype} ({total} alpha-globin genes)"))
+                );
+                assert!(row[4].contains(hba_sv(sv)));
+                assert!(row[4].contains(expected), "{}", row[4]);
+            }
+        }
+    }
+
+    #[test]
+    fn hba_counts_anti_4p2_as_an_extra_hba2_copy() {
+        let data = obj(r#"{"hba": {"total_cn": 5,
+                  "final_haplotypes": {"100": "hba_hba1hap1", "010": "hba_hba2hap1",
+                      "011": "hba_hba2hap2", "001": "hba_4p2duphap1", "111": "hba_homologyhap1"},
+                  "two_copy_haplotypes": ["hba_hba1hap1"],
+                  "region_specific_info": {"genotype": "aaa/aa",
+                      "sv_called": {"hba_4p2duphap1": "4p2dup,chr16:170000-174200"}}}}"#);
         let rows = cn_table(&data, &genes()).unwrap();
         assert_eq!(rows[0][1..4], ["HBA1", "2", "called"]);
-        assert_eq!(
-            rows[0][4],
-            "genotype -a/aa (3 alpha-globin genes); 3.7 kb deletion (-a3.7): HBA2 and HBA1 fused into one gene, one alpha-globin gene lost (h1)"
-        );
-        assert_eq!(rows[1][1..3], ["HBA2", "1"]);
+        assert_eq!(rows[1][1..4], ["HBA2", "3", "called"]);
+        assert_eq!(rows[1][5], "5");
+        assert!(rows[1][4].contains("aaa/aa (5 alpha-globin genes)"));
+        assert!(rows[1][4].contains("one extra HBA2"));
     }
 
     #[test]

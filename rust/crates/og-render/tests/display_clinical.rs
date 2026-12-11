@@ -148,7 +148,7 @@ fn an_sf_hit_without_the_new_keys_prints_as_before() {
     );
     assert!(
         t.contains(
-            "  Secondary-findings genes (ACMG SF v3.3, 84 genes): 1 ClinVar P/LP, 0 rare HIGH impact\n"
+            "  Secondary-findings genes (ACMG SF v3.3, 84 genes): 1 ClinVar P/LP, 0 rare HIGH-impact predictions for review\n"
         ),
         "{t}"
     );
@@ -227,7 +227,7 @@ fn a_recessive_pair_shows_its_word_phase_and_note() {
         "[]",
     );
     let (t, h) = reports(&s);
-    let shown = og_summary::collect::phase::UNPHASED;
+    let shown = og_summary::collect::phase::UNCLEAR;
     assert_eq!(t.matches(shown).count(), 2, "{t}");
     assert_eq!(h.matches(shown).count(), 2, "{h}");
 }
@@ -357,7 +357,7 @@ fn a_carrier_row_shows_its_low_confidence_mark_and_its_pair() {
             "{page}"
         );
         assert_eq!(
-            page.matches(og_summary::collect::phase::UNPHASED).count(),
+            page.matches(og_summary::collect::phase::UNCLEAR).count(),
             2,
             "{page}"
         );
@@ -415,7 +415,7 @@ fn a_legacy_deletion_pair_is_provisional_in_both_reports() {
         );
         for report in [text, html] {
             assert!(
-                report.contains(og_summary::collect::phase::UNPHASED),
+                report.contains(og_summary::collect::phase::UNCLEAR),
                 "{report}"
             );
             assert!(!report.contains("both copies are hit"));

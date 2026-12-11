@@ -163,9 +163,12 @@ fn h(chrom: &str, pos: i64, r: &str, a: &str, gene: &str, gt: &str) -> String {
 const ANNOTSV_COLS: &str = "SV_chrom\tSV_start\tSV_end\tSV_length\tSV_type\tGene_name\tACMG_class\tCaller\t\
                             Exon_edge\tExon_edge_detail\tPopulation_AF\tPopulation_source\tCommon";
 
-/// AnnotSV's class 4-5 table as the SF test wrote it: no genotype columns.
-fn tab13(rows: &str) -> String {
-    format!("{ANNOTSV_COLS}\n{rows}")
+/// AnnotSV's class 4–5 checked table with source, mechanism and population evidence.
+fn sf_sv_table(rows: &str) -> String {
+    let rows = rows.replace("\tGT\t", "\tno\tno\tGT\t");
+    format!(
+        "{ANNOTSV_COLS}\tSource_filter\tDisrupted_genes\tClinical_common\tClinical_common_exact\tFORMAT\tS\n{rows}"
+    )
 }
 
 /// The same table with the genotype of each SV, as the two-hit test wrote it.
@@ -483,7 +486,7 @@ fn x_linked_genes_follow_their_table_1_rule() {
         ),
     );
     assert!(reported(&sfv, "ABCD1").is_empty());
-    assert!(s(at(apart(&sfv, "ABCD1")[0], &["reason"])).contains("phase not determined"));
+    assert!(s(at(apart(&sfv, "ABCD1")[0], &["reason"])).contains("result unclear"));
     let sfv = sf(
         &t,
         &sample(
@@ -496,29 +499,160 @@ fn x_linked_genes_follow_their_table_1_rule() {
             None,
         ),
     );
-    assert_eq!(
-        reported(&sfv, "ABCD1").len(),
-        2,
-        "two het ABCD1 variants are"
+    // These heterozygotes have no verified X copy state for a two-allele assessment.
+    assert!(reported(&sfv, "ABCD1").is_empty(), "{sfv:?}");
+    let held = apart(&sfv, "ABCD1");
+    assert_eq!(held.len(), 2, "{sfv:?}");
+    assert!(
+        held.iter()
+            .all(|row| s(at(row, &["reason"])).contains("result unclear")),
+        "{held:?}"
     );
 }
 
-/// AnnotSV's rows as the SF test wrote them: no genotype columns.
-fn sv13(chrom: &str, a: i64, b: i64, genes: &str) -> String {
+/// One record of the synthetic AnnotSV table consumed by the SF report.
+fn sf_sv(
+    (chrom, a, b): (&str, i64, i64),
+    genes: &str,
+    kind: &str,
+    filter: &str,
+    disruption: &str,
+    gt: &str,
+) -> String {
     format!(
-        "{chrom}\t{a}\t{b}\t-{}\tDEL\t{genes}\t5\tmanta\tno\t.\t\t\tno\n",
+        "{chrom}\t{a}\t{b}\t{}\t{kind}\t{genes}\t5\tmanta\tno\t.\t\t\tno\t{filter}\t{disruption}\tGT\t{gt}\n",
         b - a
     )
+}
+
+#[test]
+fn legacy_checked_sv_table_needs_a_refresh_before_assessment() {
+    let t = Dir::new("sv-without-disruption-evidence");
+    let table = format!(
+        "{ANNOTSV_COLS}\n17\t43070000\t43080000\t-10000\tDEL\tBRCA1\t5\tmanta\tno\t.\t\t\tno\n"
+    );
+    let sfv = sf(&t, &sample(&t, "sv", &[], Some(&table)));
+    assert!(!og_render::model::truthy(at(&sfv, &["structural_checked"])));
+    assert!(s(at(&sfv, &["structural_note"])).contains("Rerun step 5"));
+    assert!(list(at(&sfv, &["structural"])).is_empty());
+}
+
+#[test]
+fn a_clinvar_single_allele_rule_holds_a_partial_genotype_for_review() {
+    let t = Dir::new("sf-partial-gt");
+    let hits = [
+        h("chr17", 43070000, "C", "T", "BRCA1", "1/."),
+        h("chr5", 112800000, "A", "G", "APC", "0/1"),
+    ];
+    let sfv = sf(&t, &sample(&t, "calls", &hits, None));
+    let clinvar = list(at(&sfv, &["clinvar_hits"]));
+    let disp = og_render::sections::clinvar::D::new(&sfv, "acmg_sf");
+    let counted = og_render::sections::acmg_sf::counted(&disp).unwrap();
+    assert_eq!(clinvar.len(), 2);
+    for (row, counted) in clinvar.iter().zip(counted) {
+        if s(at(row, &["gene"])) == "BRCA1" {
+            assert_eq!(s(at(row, &["genotype"])), "unknown");
+            assert!(!counted);
+        } else {
+            assert_eq!(s(at(row, &["gene"])), "APC");
+            assert_eq!(s(at(row, &["genotype"])), "het");
+            assert!(counted);
+        }
+    }
+}
+
+#[test]
+fn structural_common_evidence_limits_reportability() {
+    let t = Dir::new("sf-sv-population");
+    let row = sf_sv(
+        ("17", 43070000, 43080000),
+        "BRCA1",
+        "DEL",
+        "PASS",
+        "BRCA1",
+        "0/1",
+    );
+    let old_row = row.replace("\tno\tPASS\t", "\tyes\tPASS\t");
+    let legacy = format!("{ANNOTSV_COLS}\tSource_filter\tDisrupted_genes\tFORMAT\tS\n{old_row}");
+    let checked = sf_sv_table(&row);
+    for (name, table, reported, reason) in [
+        ("absent", legacy, false, Some("Population evidence")),
+        (
+            "unknown",
+            checked.replace("\tno\tno\tGT\t", "\tunknown\tunknown\tGT\t"),
+            false,
+            Some("Population evidence"),
+        ),
+        (
+            "overlap",
+            checked.replace("\tno\tno\tGT\t", "\tyes\tno\tGT\t"),
+            false,
+            Some("similar common"),
+        ),
+        (
+            "exact",
+            checked.replace("\tno\tno\tGT\t", "\tyes\tyes\tGT\t"),
+            false,
+            None,
+        ),
+        ("checked", checked, true, None),
+    ] {
+        let card = sf(&t, &sample(&t, name, &[], Some(&table)));
+        assert_eq!(
+            !list(at(&card, &["structural"])).is_empty(),
+            reported,
+            "{name}"
+        );
+        let held = list(at(&card, &["not_reported"]));
+        assert_eq!(held.len(), usize::from(reason.is_some()), "{name}");
+        if let Some(reason) = reason {
+            assert!(s(at(&held[0], &["reason"])).contains(reason), "{name}");
+        }
+    }
 }
 
 /// test_acmg_sf_rules.py checks 5 and 6.
 #[test]
 fn sf_deletions_and_btd_severity() {
     let t = Dir::new("sf-sv");
-    let rows = sv13("17", 43070000, 43080000, "BRCA1")
-        + &sv13("2", 47380000, 47390000, "EPCAM")
-        + &sv13("1", 45330000, 45336000, "MUTYH");
-    let sfv = sf(&t, &sample(&t, "sv", &[], Some(&tab13(&rows))));
+    let brca1 = ("17", 43070000, 43080000);
+    let rows = sf_sv(brca1, "BRCA1", "DEL", "PASS", "BRCA1", "0/1")
+        + &sf_sv(brca1, "BRCA1", "DEL", "PASS", "BRCA1", "0/0")
+        + &sf_sv(brca1, "BRCA1", "DEL", "MinGQ", "BRCA1", "0/1")
+        + &sf_sv(
+            ("17", 43080100, 43090000),
+            "BRCA1",
+            "DEL",
+            ".",
+            "BRCA1",
+            "1",
+        )
+        + &sf_sv(brca1, "BRCA1", "DEL", "PASS", "", "0/1")
+        + &sf_sv(
+            ("17", 43000000, 43100000),
+            "BRCA1",
+            "DUP",
+            "PASS",
+            "",
+            "0/1",
+        )
+        + &sf_sv(
+            ("2", 47380000, 47390000),
+            "EPCAM",
+            "DEL",
+            "PASS",
+            "EPCAM",
+            "1",
+        )
+        + &sf_sv(
+            ("1", 45330000, 45336000),
+            "MUTYH",
+            "DEL",
+            "PASS",
+            "MUTYH",
+            "0/0/1",
+        );
+    let sfv = sf(&t, &sample(&t, "sv", &[], Some(&sf_sv_table(&rows))));
     let st: Vec<(String, String)> = list(at(&sfv, &["structural"]))
         .iter()
         .map(|x| {
@@ -528,7 +662,12 @@ fn sf_deletions_and_btd_severity() {
             )
         })
         .collect();
-    assert!(st.contains(&("BRCA1".into(), String::new())), "{st:?}");
+    assert_eq!(st.len(), 3, "{st:?}");
+    assert_eq!(
+        st.iter().filter(|(gene, _)| gene == "BRCA1").count(),
+        2,
+        "both the PASS and unset-filter deletions should report: {st:?}"
+    );
     assert!(
         st.iter().any(|(g, v)| g == "MSH2" && v.contains("EPCAM")),
         "an EPCAM 3' deletion counts for MSH2: {st:?}"
@@ -609,7 +748,14 @@ fn both_reports_print_the_sf_verdicts_and_the_carrier_list() {
             h("chr3", 15645186, "G", "C", "BTD", "1/1"),
             h("chr7", 117559590, "ATCT", "A", "CFTR", "0/1"),
         ],
-        Some(&tab13(&sv13("17", 43070000, 43080000, "BRCA1"))),
+        Some(&sf_sv_table(&sf_sv(
+            ("17", 43070000, 43080000),
+            "BRCA1",
+            "DEL",
+            "PASS",
+            "BRCA1",
+            "0/1",
+        ))),
     );
     t.put_gz("r/S/clinical/S_clinical.vcf.gz", VCF_HEAD);
     let mut summ = collect(&d);
@@ -618,7 +764,7 @@ fn both_reports_print_the_sf_verdicts_and_the_carrier_list() {
     for needle in [
         "MUTYH chr1:45332803 C>T het (ClinVar): not reported",
         "HFE chr6:26092913 G>A het (ClinVar): not reported",
-        "two variants found, phase not determined",
+        "result unclear; confirm with clinical testing",
         "DEL chr17:43070000-43080000",
         "Carrier list (",
     ] {
@@ -1091,4 +1237,86 @@ fn step_16b_reads_the_genes_not_read_and_both_reports_list_them() {
             "{g}"
         );
     }
+}
+
+#[test]
+fn a_held_hom_row_keeps_its_held_reason_in_the_apart_lines() {
+    // Synthetic: a homozygous call held for confirmation is listed with the
+    // collector's reason, not the generic "result unclear" phase text.
+    let sfv = pycompat::json::loads(
+        r#"{"not_reported": [{"gene": "DEMO", "variant": "chr1:100 C>T", "genotype": "hom",
+            "source": "high_impact", "call_evidence": "No GQ or DP for this call",
+            "reason": "No GQ or DP for this call"}]}"#,
+    )
+    .unwrap();
+    let disp = og_render::sections::clinvar::D::new(&sfv, "acmg_sf");
+    let lines = og_render::sections::acmg_sf::apart_lines(&disp).unwrap();
+    assert_eq!(
+        lines,
+        ["DEMO chr1:100 C>T hom (high_impact): not reported, No GQ or DP for this call"]
+    );
+}
+
+#[test]
+fn a_held_call_stays_visible_beside_a_rule_or_mismatch_reason_in_the_apart_lines() {
+    let sfv = pycompat::json::loads(
+        r#"{"not_reported": [
+            {"gene": "GENEA", "variant": "chr1:100 C>T", "genotype": "unknown",
+             "source": "ClinVar", "rule_condition": "Needs case evidence",
+             "call_evidence": "Held call", "reason": "Needs case evidence"},
+            {"gene": "GENEB", "variant": "chr2:200 G>A", "genotype": "unknown",
+             "source": "ClinVar", "condition_not_acmg": true,
+             "call_evidence": "Held call", "reason": "Outside the counted regions"}]}"#,
+    )
+    .unwrap();
+    let disp = og_render::sections::clinvar::D::new(&sfv, "acmg_sf");
+    let lines = og_render::sections::acmg_sf::apart_lines(&disp).unwrap();
+    assert_eq!(
+        lines,
+        [
+            "GENEA chr1:100 C>T unknown (ClinVar): not reported, Needs case evidence; Held call",
+            "GENEB chr2:200 G>A unknown (ClinVar): not reported, Outside the counted regions; Held call",
+        ]
+    );
+}
+
+#[test]
+fn a_held_severity_row_gives_both_reasons_in_the_apart_lines() {
+    let sfv = pycompat::json::loads(
+        r#"{"not_reported": [{"gene": "GENEC", "variant": "chr3:300 G>C", "genotype": "unknown",
+            "source": "ClinVar", "severity": "hypomorph", "call_evidence": "Held call",
+            "reason": "hypomorph allele"}]}"#,
+    )
+    .unwrap();
+    let disp = og_render::sections::clinvar::D::new(&sfv, "acmg_sf");
+    let lines = og_render::sections::acmg_sf::apart_lines(&disp).unwrap();
+    assert_eq!(
+        lines,
+        ["GENEC chr3:300 G>C unknown (ClinVar): not reported, hypomorph allele; Held call"]
+    );
+}
+
+#[test]
+fn a_rule_condition_keeps_a_saved_severity_reason_visible_in_the_apart_lines() {
+    // Synthetic: one gene rule carries both a limit and a severity entry.
+    let sfv = pycompat::json::loads(
+        r#"{"not_reported": [
+            {"gene": "GENED", "variant": "chr4:400 C>T", "genotype": "unknown",
+             "source": "ClinVar", "rule_condition": "Needs case evidence",
+             "severity": "hypomorph", "call_evidence": "Held call",
+             "reason": "D1: hypomorph allele"},
+            {"gene": "GENEE", "variant": "chr5:500 C>T", "genotype": "het",
+             "source": "ClinVar", "rule_condition": "Needs case evidence",
+             "severity": "hypomorph", "reason": "E1: hypomorph allele"}]}"#,
+    )
+    .unwrap();
+    let disp = og_render::sections::clinvar::D::new(&sfv, "acmg_sf");
+    let lines = og_render::sections::acmg_sf::apart_lines(&disp).unwrap();
+    assert_eq!(
+        lines,
+        [
+            "GENED chr4:400 C>T unknown (ClinVar): not reported, Needs case evidence; D1: hypomorph allele; Held call",
+            "GENEE chr5:500 C>T het (ClinVar): not reported, Needs case evidence; E1: hypomorph allele",
+        ]
+    );
 }

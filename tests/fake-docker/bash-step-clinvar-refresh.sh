@@ -87,9 +87,21 @@ rm -f "$blocked"
 mkdir -p "${blocked}/clinvar_pathogenic_chr.vcf.gz"
 echo 2025-01-01 > "${C}/RELEASE"
 FAKE_DOWNLOAD_DIR="$SERVED" run_expect 1 refresh-move-fails "${SCRIPTS}/setup.sh" --refresh clinvar "$GENOME_DIR"
-output_has refresh-move-fails 'could not move the new ClinVar files'
+output_has refresh-move-fails 'cannot publish .*/[.]refresh/clinvar_pathogenic_chr[.]vcf[.]gz to .*/clinvar/clinvar_pathogenic_chr[.]vcf[.]gz:'
 [ ! -e "${C}/RELEASE" ] || fail "a refresh that failed part way left RELEASE: $(cat "${C}/RELEASE")"
+[ -f "${C}/.refresh-incomplete" ] || fail 'partial publication left no recovery marker'
 rm -rf "$blocked"
+run_expect 1 mixed-clinvar "${SCRIPTS}/setup.sh" "$GENOME_DIR"
+output_has mixed-clinvar 'ClinVar refresh is incomplete.*--refresh clinvar'
+[ ! -e "${C}/RELEASE" ] || fail 'setup labelled a partial refresh'
+run_expect 1 mixed-screen "${SCRIPTS}/06-clinvar-screen.sh" sample1
+output_has mixed-screen 'ClinVar refresh is incomplete.*--refresh clinvar'
+run_expect 1 mixed-vep "${SCRIPTS}/13-vep-annotation.sh" sample1
+output_has mixed-vep 'ClinVar refresh is incomplete.*--refresh clinvar'
+run_expect 1 mixed-mtoolbox "${SCRIPTS}/20-mtoolbox.sh" sample1
+output_has mixed-mtoolbox 'ClinVar refresh is incomplete.*--refresh clinvar'
+run_rc mixed-validate "${SCRIPTS}/validate-setup.sh" sample1
+output_has mixed-validate 'ClinVar refresh is incomplete.*--refresh clinvar'
 
 # A refresh whose conflicting subset cannot be built (og fails in the container)
 # still refreshes the other files, and removes the old subset, so it never sits
@@ -111,6 +123,7 @@ for f in clinvar_conflicting_plp_chr.vcf.gz clinvar_conflicting_plp_chr.vcf.gz.t
 done
 [ "$(cat "${C}/RELEASE")" = 2026-09-28 ] || fail "a refresh without the conflicting subset did not record the release"
 [ ! -e "${C}/.refresh" ] || fail "a refresh without the conflicting subset left clinvar/.refresh behind"
+[ ! -e "${C}/.refresh-incomplete" ] || fail 'a successful retry left the recovery marker'
 
 # validate-setup.sh: the release and its age.
 echo 2025-01-01 > "${C}/RELEASE"

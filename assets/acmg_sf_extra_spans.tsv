@@ -1,0 +1,8 @@
+# ACMG secondary-finding genes absent from carrier_genes.tsv and
+# ownhealth/sensitive_genes.tsv. Coordinates are GRCh38, 1-based and closed.
+# Source: gene rows of GENCODE v50 basic annotation, using the GTF and checksum
+# pinned in scripts/ci/build-sv-rule-regions.sh.
+gene	chrom	start	end
+ACVRL1	chr12	51906908	51923361
+CACNA1S	chr1	201039512	201112464
+TTR	chr18	31557008	31606585

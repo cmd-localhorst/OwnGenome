@@ -4,22 +4,22 @@ A (female) and B (male), partners in the pedigree. The screen covers 3292 genes 
 
 This is a screen, not a diagnosis, and not medical advice. Before acting on a result, or on its absence, see a genetic counsellor: a clinical carrier test confirms a finding, and the counsellor can say what a negative screen leaves out for your ancestry.
 
-## Shared risk: both partners carry a change in the same gene
+## Shared findings in non-X-linked genes
 
-- **RBM8A** (Thrombocytopenia-absent radius syndrome; Orphanet): 1 in 4 per pregnancy
+- **RBM8A** (Condition-specific review; Orphanet): condition-specific review
   - A: chr1:145927447 C>T het, c.-21G>A (rs139428292), a low-expression allele: TAR syndrome with a null allele such as the 1q21.1 deletion on the other copy, a hypomorph allele
   - B: chr1:145924501 A>G het, Pathogenic, 2 stars, ClinVar 90000
-  - Both partners carry a change in RBM8A, linked to Thrombocytopenia-absent radius syndrome (autosomal recessive). A child who inherits the change of each parent can have the condition: 1 in 4 per pregnancy. The change of A is a low-function (hypomorph) allele, not a full loss of function: with the other parent's loss-of-function change a child can have the condition, for some genes in a milder form; two such alleles alone are set aside.
+  - Review the RBM8A findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk. A low-function allele needs condition- and haplotype-specific interpretation.
 
 ## X-linked findings
 
 No change in an X-linked gene of the list.
 
-## Genes where only one partner carries a change
+## Genes with findings in one partner
 
-- **HEXA** (Tay-Sachs disease; ACMG,ACOG): none shared
+- **HEXA** (Condition-specific review; ACMG,ACOG): condition-specific review
   - A: chr15:72358680 A>G het, Pathogenic, 2 stars, ClinVar 900011
-  - Only A carries a change in HEXA (Tay-Sachs disease, autosomal recessive). A child can be a carrier like A, not affected, unless B carries a change this screen does not see.
+  - Review the HEXA findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
 ## What was assessed
 
@@ -52,4 +52,4 @@ Deletions shorter than 50 bp are left to the small-variant caller. Common deleti
 - With AnnotSV's benign set, a deletion that matches a common one there (1% or more, 50% reciprocal overlap) is not counted: a rare pathogenic deletion at the same place as a common one is missed.
 - Low-level mosaicism, and whether two changes of one person in one gene sit on the same copy.
 
-A screen that finds no shared gene lowers the chance of a child with one of these conditions; it does not remove it.
+A result without shared findings leaves residual risk for the screened conditions.

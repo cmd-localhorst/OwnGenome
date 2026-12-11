@@ -36,6 +36,95 @@ pub fn each_record(path: &str, mut f: impl FnMut(&[&str]) -> Result<(), Die>) ->
     })
 }
 
+/// Reads a VCF to EOF and selects the named sample, even in a multisample file.
+/// A valid empty body has a complete header. Record counts in newer step 06
+/// headers also detect a file cut at a complete line boundary.
+pub fn sample_vcf(
+    path: &str,
+    sample: &str,
+    use_single_column: bool,
+    mut metadata: impl FnMut(&str),
+    mut record: impl FnMut(&[&str], usize) -> Result<(), Die>,
+) -> Result<(), Die> {
+    const COLUMNS: [&str; 9] = [
+        "#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT",
+    ];
+    let bad = |reason: &str| Die::one(format!("{path}: VCF for {sample} not assessed: {reason}"));
+    let input = og_io::open(path).map_err(|e| bad(&e.to_string()))?;
+    let mut lines = Lines::new(input, Utf8::Strict);
+    let mut line = String::new();
+    let mut header = None;
+    let mut expected = None;
+    let mut count = 0usize;
+    let mut line_no = 0;
+    while lines
+        .read_line(&mut line)
+        .map_err(|e| bad(&e.to_string()))?
+    {
+        line_no += 1;
+        let line = line
+            .strip_suffix('\n')
+            .ok_or_else(|| bad("unterminated VCF line"))?;
+        if line_no == 1 {
+            let version = line.strip_prefix("##fileformat=VCFv4.");
+            if !version.is_some_and(is_digits) {
+                return Err(bad("missing or invalid ##fileformat"));
+            }
+        }
+        if header.is_none() && line.starts_with("##") {
+            if let Some(n) = line.strip_prefix("##PGP_CLINVAR_HIT_COUNT=") {
+                if expected.is_some() {
+                    return Err(bad("duplicate ClinVar record count"));
+                }
+                expected = Some(
+                    n.parse::<usize>()
+                        .map_err(|_| bad("invalid ClinVar record count"))?,
+                );
+            }
+            metadata(line);
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if header.is_none() {
+            if !fields.starts_with(&COLUMNS) {
+                return Err(bad("missing or invalid #CHROM header"));
+            }
+            let mut seen = std::collections::HashSet::new();
+            if fields[9..].iter().any(|s| s.is_empty() || !seen.insert(*s)) {
+                return Err(bad("empty or duplicate sample ID in #CHROM header"));
+            }
+            let index = fields[9..]
+                .iter()
+                .position(|&s| s == sample)
+                // ExpansionHunter uses the BAM filename stem for its sample column.
+                // The caller binds a single-sample output to the pedigree ID.
+                .or_else(|| (use_single_column && fields.len() == COLUMNS.len() + 1).then_some(0))
+                .ok_or_else(|| {
+                    bad("sample ID absent from #CHROM header. Supply the correct VCF or use bcftools reheader after verifying the sample's identity")
+                })?;
+            header = Some((fields.len(), 9 + index));
+            continue;
+        }
+        let (width, index) = header.expect("VCF header checked above");
+        if fields.len() != width
+            || line.starts_with('#')
+            || fields.iter().any(|s| s.is_empty())
+            || !fields[1].parse::<u64>().is_ok_and(|pos| pos > 0)
+        {
+            return Err(bad(&format!("malformed VCF record at line {line_no}")));
+        }
+        count += 1;
+        record(&fields, index)?;
+    }
+    if header.is_none() {
+        return Err(bad("missing #CHROM header"));
+    }
+    if expected.is_some_and(|n| n != count) {
+        return Err(bad("record count disagrees with completed ClinVar screen"));
+    }
+    Ok(())
+}
+
 /// A whole number as Python's `int()` reads a string of ASCII digits (the
 /// callers check `isdigit()` first); a value past `i64` is refused.
 pub fn int(s: &str, what: &str) -> Result<i64, Die> {

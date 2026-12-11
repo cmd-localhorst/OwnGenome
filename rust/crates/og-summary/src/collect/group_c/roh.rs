@@ -5,49 +5,15 @@
 //!
 //! [`MASKED_BANDS`] is the one copy of the bands: the summary section,
 //! CNVpytor's count and `og roh summary` (step 11 and the ROH module) all
-//! read it here.
+//! use the same intervals.
 
 use super::util::{Obj, count, lines, s};
 use super::{Ctx, Out};
 use pycompat::json::Value;
 use std::io::Write;
 
-/// GRCh38's centromeres and heterochromatin: the acen, gvar and stalk rows
-/// of UCSC's cytoBand.hg38.txt (the file setup.sh installs as
-/// reference/cytoBand.hg38.txt), neighbouring rows merged, as (chrom,
-/// 0-based start, exclusive end). Reads there map badly, so a run of
-/// homozygosity or a copy number call over them is mostly an artefact.
-/// Regenerate with
-///   gzip -cd cytoBand.txt.gz | awk '$1 ~ /^chr([0-9]+|X|Y)$/ && $5 ~ /^(acen|gvar|stalk)$/' \
-///     | sort -k1,1V -k2,2n | awk '{ if ($1 == c && $2 == e) e = $3; else { if (c != "") printf "%s:%d-%d ", c, s, e;
-///       c = $1; s = $2; e = $3 } } END { print c ":" s "-" e }'
-pub const MASKED_BANDS: [(&str, i128, i128); 25] = [
-    ("chr1", 121_700_000, 143_200_000),
-    ("chr2", 91_800_000, 96_000_000),
-    ("chr3", 87_800_000, 98_600_000),
-    ("chr4", 48_200_000, 51_800_000),
-    ("chr5", 46_100_000, 51_400_000),
-    ("chr6", 58_500_000, 62_600_000),
-    ("chr7", 58_100_000, 62_100_000),
-    ("chr8", 43_200_000, 47_200_000),
-    ("chr9", 42_200_000, 61_500_000),
-    ("chr10", 38_000_000, 41_600_000),
-    ("chr11", 51_000_000, 55_800_000),
-    ("chr12", 33_200_000, 37_800_000),
-    ("chr13", 0, 18_900_000),
-    ("chr14", 0, 18_200_000),
-    ("chr15", 0, 20_500_000),
-    ("chr16", 35_300_000, 47_000_000),
-    ("chr17", 22_700_000, 27_400_000),
-    ("chr18", 15_400_000, 21_500_000),
-    ("chr19", 19_900_000, 31_900_000),
-    ("chr20", 25_700_000, 30_400_000),
-    ("chr21", 0, 13_000_000),
-    ("chr22", 0, 17_400_000),
-    ("chrX", 58_100_000, 63_800_000),
-    ("chrY", 10_300_000, 10_600_000),
-    ("chrY", 26_600_000, 57_227_415),
-];
+pub use og_steps::sv::MASKED_BANDS;
+use og_steps::sv::masked_overlap;
 
 /// GRCh38's chr1 to chr22 (UCSC hg38.chrom.sizes).
 pub const AUTOSOME_BP: i128 = 2_875_001_522;
@@ -106,20 +72,6 @@ pub const ROH_MIN_BP: f64 = 5e6;
 pub const UPD_MIN_BP: f64 = 20e6;
 /// ... and more than this share of all such autosomal runs.
 pub const UPD_SHARE: f64 = 0.5;
-
-/// Bases of the 1-based, inclusive span `start..=end` inside the masked
-/// bands of `chrom`.
-pub fn masked_overlap(chrom: &str, start: i128, end: i128) -> i128 {
-    MASKED_BANDS
-        .iter()
-        .filter(|(c, ..)| *c == chrom)
-        .map(|(_, a, b)| overlap(*a, *b, start, end))
-        .sum()
-}
-
-fn overlap(a: i128, b: i128, start: i128, end: i128) -> i128 {
-    (end.min(b) - (start - 1).max(a)).max(0)
-}
 
 /// Whether a chromosome name is one of chr1 to chr22.
 pub fn is_autosome(chrom: &str) -> bool {

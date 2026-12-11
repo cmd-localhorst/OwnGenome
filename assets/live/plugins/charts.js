@@ -12,7 +12,7 @@
 (function () {
   'use strict';
   if (!window.PGP) { return; }
-  var list = null, side = null, shownKey = null, figs = [];
+  var list = null, side = null, shownKey = null, request = null, figs = [];
 
   function el(tag, attrs, text) {
     var e = document.createElement(tag);
@@ -107,6 +107,7 @@
 
   function clear() {
     shownKey = null;
+    request = null;
     figs.forEach(function (f) { if (f.parentNode) { f.parentNode.removeChild(f); } });
     figs = [];
     list.textContent = '';
@@ -127,8 +128,9 @@
 
   var reportPending, filtered = false;
   function onState(state) {
+    if (!list) { return; }
     var nextFiltered = window.PGPUI.filteredResults(state);
-    if (nextFiltered && !filtered && shownKey !== null) { clear(); }
+    if (nextFiltered !== filtered) { clear(); }
     filtered = nextFiltered;
     if (reportPending !== state.report_pending && side) {
       reportPending = state.report_pending;
@@ -136,26 +138,35 @@
       side.textContent = '';
     }
     var c = state && state.plugins && state.plugins.charts;
-    if (!list || !c) { return; }
-    if ('data' in c) { draw(c.data); return; }
-    if (!c.file) {
+    if (c && 'data' in c) {
+      if (!c.data) {
+        if (request || document.documentElement.hasAttribute('data-pgp-charts')) { clear(); }
+        return;
+      }
+      shownKey = null;
+      request = null;
+      draw(c.data);
+      return;
+    }
+    if (!c || !c.file) {
       // The file went away (step 24 deletes it before it writes the report again).
-      if (shownKey !== null) { clear(); }
+      if (request || document.documentElement.hasAttribute('data-pgp-charts')) { clear(); }
       return;
     }
     var key = c.file;
     if (key === shownKey) { return; }
     shownKey = key;
+    var mine = request = {};
     fetch(encodeURIComponent(c.file), { credentials: 'same-origin', cache: 'no-store' })
       // A refused or missing file (an expired session, a file mid-rewrite) clears the key, so the next state retries.
-      // A reply to an older request does nothing: a newer key has taken its place.
+      // The same filename can come back after a change to the reporting scope.
       .then(function (r) {
-        if (key !== shownKey) { return null; }
+        if (mine !== request) { return null; }
         if (!r.ok) { shownKey = null; return null; }
         return r.json();
       })
-      .then(function (data) { if (key === shownKey) { draw(data); } })
-      .catch(function () { if (key === shownKey) { shownKey = null; } });
+      .then(function (data) { if (mine === request) { draw(data); } })
+      .catch(function () { if (mine === request) { shownKey = null; } });
   }
 
   window.PGP.register({ name: 'charts', panel: panel, onState: onState });

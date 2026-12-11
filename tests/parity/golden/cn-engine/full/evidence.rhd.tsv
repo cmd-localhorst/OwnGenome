@@ -1,6 +1,6 @@
 system	name	variant	rsid	chrom	pos	ref	alt	status	alt_copies	depth	note
-RhD	RHD_PSI_DUP	RHD c.487-19_504dup		chr1	25300925	T	TCTTACTGGGTTTTATTGCAGACAGACTACCACATGAA	covered	0	43.0	
-RhD	RHD_PSI_609	RHD c.609G>A	rs114032679	chr1	25301068	G	A	covered	0	42.0	
+RhD	RHD_PSI_DUP	RHD c.487-19_504dup		chr1	25300925	T	TCTTACTGGGTTTTATTGCAGACAGACTACCACATGAA	covered	.	43.0	no VCF genotype; BAM depth alone gives no allele call
+RhD	RHD_PSI_609	RHD c.609G>A	rs114032679	chr1	25301068	G	A	covered	.	42.0	no VCF genotype; BAM depth alone gives no allele call
 RhD	RHD_FLANK_UP	flank 12 kb upstream of RHD, outside the RHD deletion		chr1	25200000-25260000			depth	.	40.9	
 RhD	RHD_FLANK_DOWN	flank downstream of RHD (TMEM50A), outside the RHD deletion		chr1	25335000-25360000			depth	.	38.4	
 RhD	RHD_GENE	RHD, first to last base (ENST00000328664)		chr1	25272393-25330445			depth	1.92	38.5	copies = 2 x depth / flank depth

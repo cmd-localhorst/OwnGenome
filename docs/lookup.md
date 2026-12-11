@@ -5,7 +5,7 @@
 Answers "what is my genotype at rs4988235?", "what do I have at chr2:135851076?" or "what do I carry in CFTR?" from the files the pipeline already wrote. You do not open a VCF by hand.
 
 - **A site** (an rsID or a GRCh38 position): your genotype from the gVCF of [step 3](03-variant-calling.md), its read depth and genotype quality, and, when you carry a variant there, its gene, consequence, ClinVar significance and gnomAD frequency from the annotated VCF of [step 13](13-vep-annotation.md).
-- **A gene**: every variant called in it with the same details, and how many of the gene's bases have a call at all.
+- **A gene**: variants from the annotated VCF when available, with the same details. Otherwise, lookup lists variants from the selected gVCF or variant VCF and omits consequence, ClinVar and gnomAD annotations. Lookup counts usable genotypes across the gene from the selected gVCF or variant VCF.
 - Both end with what the reports already say about the gene or the rsID: PharmCAT and CPIC, the ClinVar screen, the couple carrier screen, the traits panel and every other section of `summary.json` that names it. A ClinVar hit names its rsIDs when step 13 ran (VEP's `Existing_variation`), so an rsID query finds the hit too.
 - To find which sections name a gene or rsID without reading the genome, use the list the HTML report closes with, or the search box on the live site. Both come from `<sample>_search_index.json` ([HTML report](24-html-report.md)), built with the same rule as the "in the reports" part here, so the two find the same sections. The index also holds the genes of steps 23 and 31 from their tables, which `summary.json` only counts.
 
@@ -25,13 +25,14 @@ Most questions about a genome are about one variant or one gene, often one a doc
 
 | File | Needed | What it gives |
 |---|---|---|
-| `${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz` (step 3) | yes (else the VCF) | the genotype at any position |
+| `${SAMPLE}/vcf/${SAMPLE}.vcf.gz` (step 3) | yes | a variant call at a site |
+| `${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz` (step 3) | optional, with a recorded pair, both input indexes, and the reference FASTA index (`.fai`) even for site queries | a variant or a reference genotype at a covered site |
 | `${SAMPLE}/vep/${SAMPLE}_annotated.vcf.gz` (step 30) or `_vep.vcf.gz` (step 13) | no | gene, consequence, HGVS, ClinVar, gnomAD of your variants |
 | `${SAMPLE}/summary.json` (`generate-report.sh`) | no | what the reports say |
 | `reference/consumer/23andme_v5_sites_dbsnp<build>.tsv.gz` (`setup.sh --consumer-sites`) | no | the position of 613,971 rsIDs, also where you match the reference |
 | `reference/gencode.v<release>.basic.genes.gtf` (`setup.sh`) | for gene queries | the gene's GRCh38 span |
 
-Without a gVCF the command reads the VCF and says so: a site where you match the reference then reads as a no call.
+Lookup requires a `.tbi` or `.csi` index for both files before it can validate the recorded pair. If a file lacks an index or the gVCF lacks a pair record, lookup reads the variant VCF alone and tells you. A reference site absent from the variant VCF then reads as a no call. Restore the matching variant VCF index to validate the companion. If you rebuild either index, verify and record the pair again because the record includes both index checksums. Lookup stops if a recorded pair fails validation. See [Nextflow samplesheet inputs](nextflow.md) for how to record a verified pair.
 
 How an rsID is found, in this order: the consumer site table, then `assets/traits.tsv` and `assets/bloodtype_markers.tsv`, then the ID column and VEP's `Existing_variation` of the annotated VCF. The annotated VCF only holds variants you carry, so an rsID where you match the reference is found only through the site table. If none of them has it, look the rsID up on [dbSNP](https://www.ncbi.nlm.nih.gov/snp/) and ask for its GRCh38 position instead.
 
@@ -76,18 +77,20 @@ How to read the genotype line:
 |---|---|
 | `A/A (homozygous reference, inside the reference block ...)` | you match the reference here; the base is shown when the site table or a pipeline table knows it, else `ref/ref` |
 | `C/T (heterozygous ...)`, `T/T (homozygous ...)` | a variant call, the alleles in the order of the gVCF's GT field |
-| `no call (no gVCF record covers this position ...)` | no reads here, or the caller made no call: unknown, not the reference |
-| `no call (reference block ... has no genotype)` | the caller saw the position but could not call it |
+| `no call (no gVCF record covers this position)` | the file gives no genotype evidence here |
+| `no call (reference block ... has no genotype)` | the block supplies no called allele |
+| `no usable call (...; VCF GT ...)` | zero read depth, genotype quality below 20, or a failed caller filter. The original GT and available depth and quality are shown |
+| `A/. (half call ...)` | the file supplies one allele and leaves the other unknown |
 | `this position lies inside the variant called at ...` | the position is part of a longer variant (a deletion) that starts before it |
 | `filter: RefCall` (or another filter) | the caller did not pass the call; read it as uncertain |
 
-For a gene, the line `N of M bases have a genotype call` tells you how much of the gene was readable. Each base counts once, also where two gVCF records cover it (a deletion and the reference block after it). A variant can only be missing from the list where there is no call.
+For a gene, `N of M bases have a usable genotype call` counts bases with a complete GT that passes the checks above. Reference blocks use their minimum depth when available. The checks use the quality and depth fields the file supplies. Each base counts once, even where records overlap. A partial alternate call masks an overlapping reference block. A separate variant with a usable genotype still counts those bases if it covers them.
 
 Two ClinVar lines can appear. `ClinVar (pipeline's ClinVar file)` comes from the ClinVar release step 13 annotated with, the one [step 6](06-clinvar-screen.md) screens against. `clinical significance (VEP cache)` is Ensembl's copy inside the VEP cache, fixed with the cache release, so it can be older than the first.
 
 ## Runtime
 
-One container starts for the whole command, whatever the number of queries. With indexed files a site or a gene takes well under a second inside it: only the region is read. An rsID that is in neither the site table nor the pipeline tables makes the command read the whole annotated VCF once, for all such rsIDs of the command line together, on two cores. A file without a `.tbi` or `.csi` index is streamed whole for each region, with a note: the answer is the same and only the records in the region are kept in memory, but on a whole genome it takes minutes. `bcftools index -t` makes it fast. An index older than its file, as when the file was replaced after the index was built, may lack a chromosome the new file has. So when such an index does not list the queried chromosome, the file is streamed whole, with a note; `bcftools index -f -t` rebuilds the index. An older index that lists the chromosome is still used: a Nextflow output directory often holds an index dated a little before its file, because the small index finishes copying first.
+For a recorded pair, the launcher runs validation containers before the query container. Validation hashes the complete VCF, gVCF, and both indexes, even for a single-site query. The query container answers all queries. With indexed files, it reads the region for a site or gene query, which takes well under a second inside that container. An rsID that is in neither the site table nor the pipeline tables makes the command read the whole annotated VCF once, for all such rsIDs of the command line together, on two cores. Lookup streams a standalone variant VCF or an annotated VCF without an index for each region and prints a note. Streaming keeps only records in the queried region in memory and can take minutes on a whole genome. `bcftools index -t` speeds up these queries. An index older than its file, as when the file was replaced after the index was built, may lack a chromosome the new file has. So when such an index does not list the queried chromosome, the file is streamed whole, with a note; `bcftools index -f -t` rebuilds the index. An older index that lists the chromosome is still used: a Nextflow output directory often holds an index dated a little before its file, because the small index finishes copying first.
 
 ## Notes
 

@@ -132,3 +132,17 @@ fn a_tied_hla_call_with_good_quality_can_still_be_ambiguous_for_pharmcat() {
     assert!(line.contains("ambiguous for PharmCAT"), "{line}");
     assert!(line.contains("not passed to PharmCAT"), "{line}");
 }
+
+#[test]
+fn conflicting_t1k_rows_have_their_own_withhold_reason() {
+    let locus = loads(
+        r#"{"gene": "HLA-B", "alleles": [],
+        "conflicting_t1k_rows": true, "low_confidence": false,
+        "withheld_from_pharmcat": true}"#,
+    )
+    .expect("locus");
+    let line = hla::hla_text(&locus).expect("HLA report line");
+    assert!(line.contains("T1K reported conflicting rows"), "{line}");
+    assert!(line.contains("not passed to PharmCAT"), "{line}");
+    assert!(!line.contains("tied candidates"), "{line}");
+}

@@ -68,9 +68,12 @@ fn deletion(sv: &str, gt: &str, ps: &str, gene: &str) -> SvRow {
         ps: (ps != ".").then(|| ps.into()),
         acmg_class: Some("5".into()),
         genes: vec![gene.into()],
+        filter_passed: Some(true),
+        disrupted_genes: vec![gene.into()],
         caller: Some("manta".into()),
         support: None,
         common: false,
+        clinical_common: None,
     }
 }
 
@@ -612,7 +615,9 @@ fn words(values: &Value, gene: &str, keys: &[&str]) -> Vec<String> {
                         continue;
                     }
                     fields.push(format!(
-                        "{key}:{}:{}:{}:{}",
+                        "{key}:{}:{}:{}:{}:{}:{}",
+                        text("call_evidence"),
+                        text("reason"),
                         text("genotype"),
                         text("pair"),
                         text("verdict"),
@@ -717,10 +722,29 @@ fn both_cards_follow_the_same_conservative_rule() {
                     assert!(observed.is_empty());
                     continue;
                 }
-                if (!expected.is_empty()
-                    && !observed.iter().any(|s| {
-                        s.ends_with(expected) || (expected == PHASE && s.ends_with(UNCLEAR))
-                    }))
+                let matches_expected = match (p.name, view) {
+                    ("phased_gt_without_call_metrics", _) => observed.iter().any(|s| {
+                        s.starts_with(if view == "SF" {
+                            "not_reported:"
+                        } else {
+                            "uncertain:"
+                        }) && s.contains(og_clinvar::MISSING_READ_QUALITY)
+                    }),
+                    (
+                        "btd_hypomorph_hom_with_unphased_copy_loss"
+                        | "proved_hypomorph_plus_severe_allele",
+                        "SF",
+                    ) => observed
+                        .iter()
+                        .any(|s| s.starts_with("not_reported:") && s.contains("hypomorph allele")),
+                    _ => {
+                        expected.is_empty()
+                            || observed.iter().any(|s| {
+                                s.ends_with(expected) || (expected == PHASE && s.ends_with(UNCLEAR))
+                            })
+                    }
+                };
+                if !matches_expected
                     || (expected != TWO
                         && observed
                             .iter()

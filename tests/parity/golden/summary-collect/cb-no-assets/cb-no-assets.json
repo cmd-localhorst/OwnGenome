@@ -85,13 +85,13 @@
    "file_date": "2021-03-04 05:06 UTC",
    "note": null,
    "data": {
-    "count": 8,
+    "count": 5,
     "by_stars": {
      "4": 0,
      "3": 2,
      "2": 3,
-     "1": 1,
-     "0": 2
+     "1": 0,
+     "0": 0
     },
     "hits": [
      {
@@ -314,7 +314,8 @@
       "combined_allele": ".",
       "dp": null,
       "gq": null,
-      "low_confidence": false,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
       "gnomad_exome_af": null,
       "gnomad_genome_af": null,
       "rsids": [],
@@ -342,7 +343,8 @@
       "combined_allele": ".",
       "dp": null,
       "gq": null,
-      "low_confidence": false,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
       "gnomad_exome_af": null,
       "gnomad_genome_af": null,
       "rsids": [],
@@ -370,7 +372,8 @@
       "combined_allele": "possibly one allele with chrX:101398004 G>A: check ClinVar for a combined record",
       "dp": null,
       "gq": null,
-      "low_confidence": false,
+      "low_confidence": true,
+      "call_evidence": "No genotype quality or read depth. Confirm with clinical testing",
       "gnomad_exome_af": null,
       "gnomad_genome_af": null,
       "rsids": [],
@@ -386,7 +389,7 @@
       }
      }
     ],
-    "low_confidence": 2,
+    "low_confidence": 5,
     "call_floor": {
      "GQ": 20,
      "DP": 8

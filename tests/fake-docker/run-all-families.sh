@@ -21,6 +21,8 @@
 # host build), through a hook on the fake docker.
 # shellcheck source=../../scripts/ci/fake-docker/lib.sh
 . "${REPO_ROOT:?}/scripts/ci/fake-docker/lib.sh"
+# shellcheck source=variant-pair-fixture.bash
+. "${REPO_ROOT}/tests/fake-docker/variant-pair-fixture.bash"
 
 export GENOME_DIR="${CASE_WORK}/genome" SKIP_VALIDATION=true
 G=$GENOME_DIR
@@ -47,6 +49,10 @@ set -euo pipefail
 . "${CASE_WORK:?}/host-path.sh"
 case "${*:2}" in
   "/pgp-bin/og family"*)
+    if [ "${FAIL_STEP39_PLAN:-}" = 1 ]; then
+      echo 'fake docker: cannot start the pedigree container' >&2
+      exit 125
+    fi
     # The real og family, on the host paths of every /... argument.
     shift
     mapped=()
@@ -60,11 +66,10 @@ HOOK
 chmod +x "${CASE_WORK}/tools-hook"
 export FAKE_DOCKER_RUN_HOOK="${CASE_WORK}/tools-hook"
 
-# member S: what the pipeline leaves for S: the BAM and VCF, the gVCF with its index, step 06's hits
+# member S: the BAM and VCF, the indexed companion with pair provenance, and step 06 hits
 member() {
   seed_sample "$G" "$1"
-  printf '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t%s\n' "$1" | gzip -c > "${G}/$1/vcf/$1.g.vcf.gz"
-  : > "${G}/$1/vcf/$1.g.vcf.gz.tbi"
+  seed_fixture_pair "$G" "$1"
   mkdir -p "${G}/$1/clinvar"
   printf '##fileformat=VCFv4.2\n' > "${G}/$1/clinvar/$1_clinvar_hits.vcf"
 }
@@ -131,6 +136,9 @@ run_expect 0 couple "${REPO_ROOT}/scripts/39-couple.sh" family_b "$FAMS"
 [ "$(cut -f1 "${G}/family_b/pedigree.tsv" 2>/dev/null | tr '\n' ' ')" = "sample partner_x partner_y " ] \
   || fail "family_b/pedigree.tsv is not family_b's rows: $(cat "${G}/family_b/pedigree.tsv" 2>/dev/null)"
 cmp -s "$FAMS" "${G}/family_b/families.tsv" || fail "the families file was not kept beside it as families.tsv"
+stage_path='/genome/\.og-couple\.[[:alnum:]]+'
+docker_log_has " -v [^ ]+${stage_path}:${stage_path} .*--families ${stage_path}/input\.tsv --family family_b --write-pedigree ${stage_path}/selected " \
+  "step 39 did not stage the selected pedigree in a writable work folder under GENOME_DIR"
 docker_log_has '/pgp-bin/og couple screen --pedigree /genome/family_b/pedigree\.tsv ' \
   "og couple screen was not given family_b's own pedigree"
 docker_log_has '--clinvar partner_y=/genome/partner_y/clinvar/partner_y_clinvar_hits\.vcf' \
@@ -138,4 +146,33 @@ docker_log_has '--clinvar partner_y=/genome/partner_y/clinvar/partner_y_clinvar_
 if grep 'og couple screen' "$FAKE_DOCKER_LOG" | grep -q child_a; then fail "step 39 handed family_a's child_a over"; fi
 run_expect 2 nofam "${REPO_ROOT}/scripts/39-couple.sh" family_c "$FAMS"
 output_has nofam "has no family 'family_c'; its families are: family_a, family_b"
+
+# A shared recipient cannot belong to both A–B and B–C. Both input formats
+# must keep the existing family files and each sample's positive report copy.
+AMBIGUOUS="${CASE_WORK}/ambiguous.tsv"
+AMBIGUOUS_FAMILIES="${CASE_WORK}/ambiguous-families.tsv"
+printf 'sample\tpartner\nA\tB\nB\t.\nC\tB\n' > "$AMBIGUOUS"
+awk 'NR == 1 {print "family\t" $0; next} {print "family_b\t" $0}' "$AMBIGUOUS" > "$AMBIGUOUS_FAMILIES"
+
+OLD_FILES=("${G}/family_b/pedigree.tsv" "${G}/family_b/families.tsv"
+           "${G}/family_b/couple_A_B.tsv" "${G}/family_b/couple_A_B.md"
+           "${G}/A/couple/A_couple_carrier.tsv" "${G}/B/couple/B_couple_carrier.tsv")
+mkdir -p "${G}/A/couple" "${G}/B/couple"
+for old in "${OLD_FILES[@]:2}"; do printf 'previous shared carrier finding\n' > "$old"; done
+prior=$(cksum "${OLD_FILES[@]}")
+for input in "$AMBIGUOUS" "$AMBIGUOUS_FAMILIES"; do
+  : > "$FAKE_DOCKER_LOG"
+  run_expect 2 ambiguous "${REPO_ROOT}/scripts/39-couple.sh" family_b "$input"
+  output_has ambiguous "'B' is named as partner by both 'A' and 'C'"
+  [ "$(cksum "${OLD_FILES[@]}")" = "$prior" ] || fail "step 39 changed existing outputs for ${input##*/}"
+  if grep -q '/pgp-bin/og couple screen' "$FAKE_DOCKER_LOG"; then
+    fail "step 39 started the couple screen for ${input##*/}"
+  fi
+done
+
+FAIL_STEP39_PLAN=1 run_expect 2 plan-engine-error "${REPO_ROOT}/scripts/39-couple.sh" family_b "$FAMS"
+output_has plan-engine-error 'cannot start the pedigree container'
+output_has plan-engine-error 'Step 39 could not validate .*\(exit 125\)'
+[ "$(cksum "${OLD_FILES[@]}")" = "$prior" ] || fail "step 39 changed existing outputs after a container error"
+if compgen -G "${G}/.og-couple.*" >/dev/null; then fail 'step 39 did not remove its private staging folders'; fi
 echo "FAMILIES: the family steps waited for the second member, then ran on family_b's own rows."

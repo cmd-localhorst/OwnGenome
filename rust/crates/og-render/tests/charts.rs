@@ -333,6 +333,58 @@ fn clinvar_bars_count_the_stars_in_yellow_and_grey() {
 }
 
 #[test]
+fn clinvar_separates_confirmation_holds_from_numeric_floor_failures() {
+    let mut s = fixture();
+    set(&mut s, &["sections", "clinvar", "data", "count"], "0");
+    set(
+        &mut s,
+        &["sections", "clinvar", "data", "by_stars"],
+        r#"{"4":0,"3":0,"2":0,"1":0,"0":0}"#,
+    );
+    set(
+        &mut s,
+        &["sections", "clinvar", "data", "low_confidence"],
+        "5",
+    );
+    set(
+        &mut s,
+        &["sections", "clinvar", "data", "call_floor"],
+        r#"{"GQ":20,"DP":8}"#,
+    );
+    set(
+        &mut s,
+        &["sections", "clinvar", "data", "hits"],
+        r#"[
+            {"chrom":"chr1","pos":100,"ref":"C","alt":"T","stars":1,"low_confidence":true,
+             "call_evidence":"No genotype quality or read depth. Confirm with clinical testing"},
+            {"chrom":"chr1","pos":200,"ref":"C","alt":"T","stars":2,"low_confidence":true,"gq":12},
+            {"chrom":"chr1","pos":300,"ref":"C","alt":"T","stars":1,"low_confidence":true,
+             "call_evidence":"Genotyping array call. Confirm with clinical testing"},
+            {"chrom":"chr1","pos":400,"ref":"C","alt":"T","stars":2,"low_confidence":true,"dp":6},
+            {"chrom":"chr1","pos":500,"ref":"C","alt":"T","stars":1,"low_confidence":true,
+             "call_evidence":"No genotype quality or read depth. Confirm with clinical testing"}
+        ]"#,
+    );
+    let cv = chart(&s, "clinvar-stars");
+    let excluded: Vec<_> = cv.marks[5..]
+        .iter()
+        .map(|m| (m.id.as_str(), &m.value))
+        .collect();
+    assert_eq!(
+        excluded,
+        [
+            ("low-confidence", &Value::Int(2)),
+            ("needs-confirmation", &Value::Int(3)),
+        ],
+        "{:?}",
+        &cv.marks[5..]
+    );
+    assert!(cv.marks[5].detail.contains("GQ below 20 or DP below 8"));
+    assert!(cv.marks[6].detail.contains("Clinical confirmation"));
+    assert!(!cv.marks[6].detail.contains("below"));
+}
+
+#[test]
 fn no_clinvar_hit_is_a_grey_frame_that_is_not_an_all_clear() {
     let mut z = fixture();
     set(

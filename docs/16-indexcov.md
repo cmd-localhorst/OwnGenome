@@ -18,18 +18,22 @@ Pinned in `versions.env`; [Image versions](versions.md) lists the current tag.
 ```bash
 ./scripts/16-indexcov.sh your_name male     # or female; run-all.sh passes the sex you give it
 ./scripts/16-indexcov.sh your_name          # no declared sex: report only, no check
+ALIGN_DIR=aligned_longread ./scripts/16-indexcov.sh your_name male
 ```
 
-The script runs:
+The default alignment directory is `aligned/`. Use `ALIGN_DIR=aligned_longread` for a BAM from [step 2b](long-read-guide.md#step-2-align-reads).
+
+The expanded command uses the same alignment directory. Set `ALIGN_DIR=aligned_longread` before running it on a long-read BAM.
 ```bash
 source versions.env   # from the repository root
+ALIGN_DIR=${ALIGN_DIR:-aligned}
 docker run --rm \
   --cpus 1 --memory 1g \
   -v ${GENOME_DIR}:/genome \
   "${GOLEFT_IMAGE}" \
   goleft indexcov \
   --directory /genome/${SAMPLE}/indexcov \
-  /genome/${SAMPLE}/aligned/${SAMPLE}_sorted.bam
+  "/genome/${SAMPLE}/${ALIGN_DIR}/${SAMPLE}_sorted.bam"
 ```
 
 ### Sex check

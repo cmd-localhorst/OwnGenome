@@ -25,6 +25,9 @@ mkdir -p "${WORK}/bin"
 cat > "${WORK}/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case " $* " in
+  *" bcftools query -l "*) printf '%s\n' "${FAKE_DELLY_SAMPLES:-S1}" ;;
+esac
 FAKE
 chmod +x "${WORK}/bin/docker"
 
@@ -40,7 +43,8 @@ LOG="${WORK}/docker.log"
 run_case() {
   : > "$LOG"
   set +e
-  OUT=$(PATH="${WORK}/bin:${PATH}" GENOME_DIR="$GD" FAKE_DOCKER_LOG="$LOG" bash "${REPO}/scripts/19-delly.sh" S1 "$@" 2>&1)
+  OUT=$(PATH="${WORK}/bin:${PATH}" GENOME_DIR="$GD" FAKE_DOCKER_LOG="$LOG" \
+    FAKE_DELLY_SAMPLES="${FAKE_DELLY_SAMPLES:-S1}" bash "${REPO}/scripts/19-delly.sh" S1 "$@" 2>&1)
   RC=$?
   set -e
   DELLY=$(grep ' delly sr ' "$LOG" || true)
@@ -72,6 +76,21 @@ if [ "$RC" -ne 0 ] && [ -z "$DELLY" ] && grep -q "sex must be 'male' or 'female'
   pass "an unknown sex stops the step before Delly runs"
 else
   fail "an unknown sex: rc=${RC}, delly call: '${DELLY}', output: $(tail -3 <<<"$OUT" | tr '\n' '|')"
+fi
+
+FAKE_DELLY_SAMPLES=IMPORTED_ID run_case female
+if [[ $RC == 0 ]] && grep -q ' bcftools reheader -s ' "$LOG"; then
+  pass "the producer binds a single imported sample to the run's name"
+else
+  fail "an imported sample requires reheader before publishing: rc=${RC}, output: $(tail -3 <<<"$OUT" | tr '\n' '|')"
+fi
+
+FAKE_DELLY_SAMPLES=$'IMPORTED_ID\nSECOND_ID' run_case female
+if [[ $RC == 2 ]] && grep -q 'exactly one sample' <<<"$OUT" \
+   && ! grep -q ' bcftools view ' "$LOG"; then
+  pass "the producer refuses to rename a multisample BCF"
+else
+  fail "a multisample BCF must stop before publishing: rc=${RC}, output: $(tail -3 <<<"$OUT" | tr '\n' '|')"
 fi
 
 # The Nextflow process: its delly sr command carries --sex from meta.sex,

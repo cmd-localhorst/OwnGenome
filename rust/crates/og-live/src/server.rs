@@ -624,7 +624,10 @@ fn run_path(req: &mut Req<'_>, run: &Run, rest: &str) -> io::Result<()> {
     match rest {
         "" => {
             let pending = run.dir.as_deref().is_some_and(|dir| {
-                !state::secondary_findings_enabled(dir) && !runs::filtered_report_exists(name, dir)
+                !state::secondary_findings_enabled(dir)
+                    && req.live.publication(dir).map_or(true, |publication| {
+                        !runs::filtered_report_exists(name, dir, publication.as_ref())
+                    })
             });
             let page =
                 sf::run_page_with_report(&req.live.cfg.assets, name, run.is_family(), pending);
@@ -666,25 +669,16 @@ fn run_path(req: &mut Req<'_>, run: &Run, rest: &str) -> io::Result<()> {
     if rest == "report.html"
         || hide && (rel == "report.html" || rel == format!("{name}_report.html"))
     {
-        let page = d.and_then(|d| match req.live.publication(d) {
-            Ok(Some(p)) => p.text("html").map(str::to_owned),
-            Err(_) => None,
-            Ok(None) => {
-                let path = d.join(format!("{name}_report.html"));
-                if path.is_file() && inside(&path, &realpath(d)) {
-                    fs::read(path)
-                        .ok()
-                        .map(|data| String::from_utf8_lossy(&data).into_owned())
-                } else {
-                    None
-                }
+        let page = d.and_then(|d| {
+            let publication = req.live.publication(d).ok()?;
+            let publication = publication.as_ref();
+            let page = runs::report_page(name, d, publication)?;
+            if hide && !runs::opted_out_report_allowed(page.as_bytes(), publication) {
+                return None;
             }
+            Some(page.into_owned())
         });
-        if hide
-            && !page
-                .as_deref()
-                .is_some_and(|p| runs::filtered_report(p.as_bytes()))
-        {
+        if hide && page.is_none() {
             req.log("report", name, "-", 409);
             return req.send_body(
                 409,
@@ -709,42 +703,63 @@ fn run_path(req: &mut Req<'_>, run: &Run, rest: &str) -> io::Result<()> {
             RUN_HTML_CSP,
         );
     }
-    if let Some(d) = d {
-        for (suffix, field) in [("_search_index.json", "search"), ("_charts.json", "charts")] {
-            if rel != format!("{name}{suffix}") {
-                continue;
-            }
-            match req.live.publication(d) {
-                Ok(Some(publication)) => {
-                    if let Some(data) = publication.value(field) {
-                        if hide
-                            && field == "search"
-                            && !og_summary::secondary_findings::filtered(data)
-                        {
+    let sidecar = [("_search_index.json", "search"), ("_charts.json", "charts")]
+        .into_iter()
+        .find(|(suffix, _)| rel.ends_with(suffix));
+    if let (Some(d), Some((suffix, field))) = (d, sidecar) {
+        let canonical = rel == format!("{name}{suffix}");
+        match req.live.publication(d) {
+            Ok(publication) => {
+                if hide
+                    && publication
+                        .as_ref()
+                        .is_some_and(state::published_annotsv_artifacts_stale)
+                {
+                    return req.deny(404, None);
+                }
+                if canonical && let Some(saved) = publication {
+                    if let Some(data) = saved.value(field) {
+                        if hide && !og_summary::secondary_findings::filtered(data) {
                             return req.deny(404, None);
                         }
                         return req.send_json(data);
                     }
                     return req.deny(404, None);
                 }
-                Err(_) => return req.deny(404, None),
-                Ok(None) => break,
             }
+            Err(_) if canonical => return req.deny(404, None),
+            Err(_) => {}
         }
     }
     let withheld = rel.starts_with("..")
         || rel.starts_with('/')
         || (hide && og_summary::secondary_findings::raw_result(&rel));
-    let Some(d) = d.filter(|_| !withheld && runs::file_allowed(run, &root, &rel)) else {
+    let Some(d) = d.filter(|_| !withheld) else {
         req.log("file", name, &rel, 404);
         return req.deny(404, None);
+    };
+    let Ok(publication) = req.live.publication(d) else {
+        return req.deny(404, None);
+    };
+    let files = runs::publication_files(name, d, publication.as_ref());
+    if !runs::file_allowed(run, &root, &rel, &files) {
+        req.log("file", name, &rel, 404);
+        return req.deny(404, None);
+    }
+    // A new attempt can replace raw attachments after an old report was read.
+    // Recheck its identity after reading the file before sending those bytes.
+    let current = || {
+        req.live.publication(d).is_ok_and(|latest| {
+            latest.as_ref().map(|p| p.run_id()) == publication.as_ref().map(|p| p.run_id())
+        })
     };
     let p = d.join(&rel);
     let top = realpath(d);
     if p.is_dir()
         && inside(&p, &top)
         && inside(&p, &root)
-        && let Some(page) = runs::sole_html(run, &root, &rel, &runs::run_files(name, Some(d)))
+        && let Some(page) = runs::sole_html(run, &root, &rel, &files)
+        && current()
     {
         req.log("file", name, &rel, 302);
         let to = format!("/runs/{}/{}", quote(name), quote(&format!("{rel}/{page}")));
@@ -758,6 +773,9 @@ fn run_path(req: &mut Req<'_>, run: &Run, rest: &str) -> io::Result<()> {
         req.log("file", name, &rel, 404);
         return req.deny(404, None);
     };
+    if !current() {
+        return req.deny(404, None);
+    }
     if hide
         && (rel.ends_with("_search_index.json") || rel.ends_with("_charts.json"))
         && !crate::search::filtered_json(&body)

@@ -6,14 +6,18 @@
 //! carries a flag that says why it is less reliable. When step 20 called the
 //! control region again on the rotated chrM (the `##og_shifted_pass=` line
 //! of its calls), no call sits next to a reference end, so none carries the
-//! origin flag.
+//! origin flag. A ClinVar pathogenic call counts as the sample's only when
+//! Haplocheck's report for these calls says `NO`: a missing, stale, positive
+//! or unreadable report leaves its origin unresolved.
 
 use super::util::{Obj, asset_rows, base, cells, lines, opt_s, pairs, round, s, strs, vcf_lines};
 use super::{Ctx, Found, Out};
 use crate::collect::sections::py_error;
+use crate::mito::{UNRESOLVED_ALLELE_FILTER, allele_filter};
 use indexmap::IndexMap;
 use pycompat::csv::{DictReader, DictRow, Quoting};
 use pycompat::json::Value;
+use std::collections::HashSet;
 
 /// The D-loop poly-C tracts, rCRS m.303-315 and m.16184-16193.
 const POLYC_TRACTS: [(i128, i128); 2] = [(303, 315), (16184, 16193)];
@@ -201,7 +205,11 @@ fn mito_confirmed(assets: &str) -> Result<Result<Confirmed, String>, String> {
     Ok(Ok((snv, dels)))
 }
 
-fn mito_extended(c: &Ctx<'_>, vcf: &Found) -> Result<Obj, String> {
+fn mito_extended(
+    c: &Ctx<'_>,
+    records: &[Vec<String>],
+    origin_unresolved: bool,
+) -> Result<Obj, String> {
     let mut out = Obj::new();
     let (snv, dels) = match mito_confirmed(c.assets)? {
         Ok((snv, dels)) => (Some(snv), dels),
@@ -211,8 +219,6 @@ fn mito_extended(c: &Ctx<'_>, vcf: &Found) -> Result<Obj, String> {
         }
     };
     if let Some(snv) = &snv {
-        let mut records = Vec::new();
-        vcf_lines(&vcf.path, |l| records.push(cells(l)))?;
         let mut confirmed = Vec::new();
         for r in records {
             if r.len() < 8 {
@@ -228,15 +234,19 @@ fn mito_extended(c: &Ctx<'_>, vcf: &Found) -> Result<Obj, String> {
                 _ => Vec::new(),
             };
             let pos = py_int(Some(&r[1]))?;
-            for (i, alt) in r[4].split(',').enumerate() {
+            let alts = r[4].split(',');
+            let n_alt = alts.clone().count();
+            for (i, alt) in alts.enumerate() {
                 if let Some(k) = snv.get(&min_allele(pos, &r[3], alt)) {
-                    confirmed.push(
-                        confirmed_fields(k)?
-                            .set("pos", Value::Int(py_int(col(k, "pos")?)?))
-                            .set("filter", s(&r[6]))
-                            .set("af", s(afs.get(i).copied().unwrap_or(".")))
-                            .val(),
-                    );
+                    let filter = allele_filter(&r[6], &r[7], i, n_alt);
+                    let mut row = confirmed_fields(k)?
+                        .set("pos", Value::Int(py_int(col(k, "pos")?)?))
+                        .set("filter", s(filter))
+                        .set("af", s(afs.get(i).copied().unwrap_or(".")));
+                    if origin_unresolved {
+                        row.put("origin_unresolved", Value::Bool(true));
+                    }
+                    confirmed.push(row.val());
                 }
             }
         }
@@ -278,6 +288,9 @@ fn mito_extended(c: &Ctx<'_>, vcf: &Found) -> Result<Obj, String> {
                         .set("level_pct", Value::Float(level));
                     if let Some(k) = known {
                         row.put("known", confirmed_fields(k)?.val());
+                        if origin_unresolved {
+                            row.put("origin_unresolved", Value::Bool(true));
+                        }
                     }
                     listed.push(row.val());
                 }
@@ -318,7 +331,7 @@ fn mtime(p: &str) -> Result<f64, String> {
     pycompat::mtime::mtime(p).map_err(|e| super::util::os_note(&crate::os_error(&e, p)))
 }
 
-/// The annotation table's sources and its PASS rows, or a note.
+/// The annotation table's sources and rows eligible to retain, or a note.
 fn mito_annotation(c: &Ctx<'_>, vcf: &Found) -> Result<(Obj, Vec<DictRow>), String> {
     let Some(p) = c.find1(format!("mito/{}_chrM_annotated.tsv", c.s())) else {
         return Ok((
@@ -361,7 +374,12 @@ fn mito_annotation(c: &Ctx<'_>, vcf: &Found) -> Result<(Obj, Vec<DictRow>), Stri
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| py_error(e.exception(), &e.to_string()))?
         .into_iter()
-        .filter(|r| r.get("filter").flatten() == Some("PASS"))
+        .filter(|r| {
+            matches!(
+                r.get("filter").flatten(),
+                Some("PASS" | UNRESOLVED_ALLELE_FILTER)
+            )
+        })
         .collect();
     let src = |k: &str| opt_s(sources.get(k).map(String::as_str));
     Ok((
@@ -405,6 +423,36 @@ fn shifted_pass(path: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// Why disease-associated calls cannot be attributed to the sample, or
+/// `None` when Haplocheck's report for these chrM calls says `NO`. Step 20
+/// deletes the report of the calls it replaces, so a missing report, or one
+/// older than the calls, is no evidence: the origin stays unresolved until
+/// step 12 checks the current calls.
+fn contamination_note(c: &Ctx<'_>, vcf: &Found) -> Result<Option<&'static str>, String> {
+    let Some(f) = c.find1(format!("mito/{}_haplocheck.txt", c.s())) else {
+        return Ok(Some(
+            "Haplocheck has not checked these chrM calls (no mito/<id>_haplocheck.txt; run step 12 after step 20). The origin of disease-associated variants is unresolved.",
+        ));
+    };
+    if mtime(&f.path)? < mtime(&vcf.path)? {
+        return Ok(Some(
+            "The Haplocheck report is older than the chrM calls (rerun step 12 after step 20). The origin of disease-associated variants is unresolved.",
+        ));
+    }
+    Ok(match super::tables::haplocheck(&f.path) {
+        Ok((status, _)) if status.eq_ignore_ascii_case("NO") => None,
+        Ok((status, _)) if status.eq_ignore_ascii_case("YES") => Some(
+            "Haplocheck found evidence of mixed mitochondrial lineages. The origin of disease-associated variants is unresolved.",
+        ),
+        Ok(_) => Some(
+            "Haplocheck did not determine the contamination status. The origin of disease-associated variants is unresolved.",
+        ),
+        Err(_) => Some(
+            "The Haplocheck report could not be read. The origin of disease-associated variants is unresolved.",
+        ),
+    })
+}
+
 pub fn mito(c: &Ctx<'_>) -> Out {
     let Some(p) = c.find1(format!("mito/{}_chrM_filtered.vcf.gz", c.s())) else {
         return Ok(None);
@@ -416,8 +464,30 @@ pub fn mito(c: &Ctx<'_>) -> Out {
     let edge = |pos: i128, r: &str, a: &str| shifted.is_none() && at_origin_edge(pos, r, a);
     let (mut passed, mut het, mut het_edge, mut het_low) = (0usize, 0usize, 0usize, 0usize);
     let (mut polyc, mut sites) = (Vec::new(), Vec::new());
+    let mut rejected = HashSet::new();
+    let mut unresolved_filters = HashSet::new();
     for r in &records {
-        if r.len() < 10 || r[6] != "PASS" {
+        if r.len() < 8 || r[6] != "PASS" {
+            continue;
+        }
+        let alts = r[4].split(',');
+        let n_alt = alts.clone().count();
+        let (passing_alts, nonpassing_alts): (Vec<_>, Vec<_>) = alts
+            .enumerate()
+            .map(|(i, alt)| (i, alt, allele_filter(&r[6], &r[7], i, n_alt)))
+            .partition(|(_, _, filter)| *filter == "PASS");
+        if !nonpassing_alts.is_empty() {
+            let pos = py_int(Some(&r[1]))?;
+            for (_, alt, filter) in nonpassing_alts {
+                let set = if filter == UNRESOLVED_ALLELE_FILTER {
+                    &mut unresolved_filters
+                } else {
+                    &mut rejected
+                };
+                set.insert(min_allele(pos, &r[3], alt));
+            }
+        }
+        if passing_alts.is_empty() || r.len() < 10 {
             continue;
         }
         passed += 1;
@@ -430,8 +500,10 @@ pub fn mito(c: &Ctx<'_>) -> Out {
         else {
             continue;
         };
-        let afs: Result<Vec<f64>, _> = val[i]
-            .split(',')
+        let fractions: Vec<_> = val[i].split(',').collect();
+        let afs: Result<Vec<f64>, _> = passing_alts
+            .iter()
+            .filter_map(|(i, _, _)| fractions.get(*i).copied())
             .filter(|x| !matches!(*x, "" | "."))
             .map(pycompat::num::parse_float)
             .collect();
@@ -442,20 +514,22 @@ pub fn mito(c: &Ctx<'_>) -> Out {
             continue;
         }
         let pos = py_int(Some(&r[1]))?;
-        if r[4].split(',').any(|a| in_polyc(pos, &r[3], a)) {
+        let alt = passing_alts
+            .iter()
+            .map(|(_, a, _)| *a)
+            .collect::<Vec<_>>()
+            .join(",");
+        if passing_alts.iter().any(|(_, a, _)| in_polyc(pos, &r[3], a)) {
             polyc.push(
                 Obj::new()
-                    .set(
-                        "variant",
-                        s(&format!("{}:{} {}>{}", r[0], r[1], r[3], r[4])),
-                    )
+                    .set("variant", s(&format!("{}:{} {}>{alt}", r[0], r[1], r[3])))
                     .set("af", round(af, 3))
                     .val(),
             );
         } else {
             // Flagged calls stay counted: the flags say why one is less
             // reliable, they never hide it.
-            let at_edge = r[4].split(',').any(|a| edge(pos, &r[3], a));
+            let at_edge = passing_alts.iter().any(|(_, a, _)| edge(pos, &r[3], a));
             let low = low_af(af);
             het += 1;
             het_edge += usize::from(at_edge);
@@ -464,7 +538,7 @@ pub fn mito(c: &Ctx<'_>) -> Out {
                 Obj::new()
                     .set("pos", Value::Int(pos))
                     .set("ref", s(&r[3]))
-                    .set("alt", s(&r[4]))
+                    .set("alt", s(&alt))
                     .set("af", round(af, 3))
                     .set("origin_edge", Value::Bool(at_edge))
                     .set("low_af", Value::Bool(low))
@@ -472,13 +546,33 @@ pub fn mito(c: &Ctx<'_>) -> Out {
             );
         }
     }
+    let contamination_note = contamination_note(c, &p)?;
+    let origin_unresolved = contamination_note.is_some();
     let (mut ann, rows) = mito_annotation(c, &p)?;
     let mut listed = Vec::new();
     let mut plp = 0i128;
+    let mut unresolved_plp = 0i128;
     for r in &rows {
         let terms = clinvar_terms(r.get("clinvar_significance").flatten());
         let is_plp = terms.iter().any(|t| CLINVAR_PLP.contains(t));
-        plp += i128::from(is_plp);
+        let pos = py_int(col(r, "pos")?)?;
+        let rf = col(r, "ref")?.unwrap_or("");
+        let al = col(r, "alt")?.unwrap_or("");
+        // Older annotation tables assigned site PASS to every ALT.
+        let key = min_allele(pos, rf, al);
+        if rejected.contains(&key) {
+            continue;
+        }
+        let filter_unresolved = unresolved_filters.contains(&key)
+            || r.get("filter").flatten() == Some(UNRESOLVED_ALLELE_FILTER);
+        if filter_unresolved {
+            if !is_plp {
+                continue;
+            }
+            unresolved_plp += 1;
+        } else {
+            plp += i128::from(is_plp && !origin_unresolved);
+        }
         let af = r
             .get("af")
             .flatten()
@@ -494,9 +588,12 @@ pub fn mito(c: &Ctx<'_>) -> Out {
                     o.put(k, opt_s(r.get(k).flatten()));
                 }
             }
-            let pos = py_int(col(r, "pos")?)?;
-            let rf = col(r, "ref")?.unwrap_or("");
-            let al = col(r, "alt")?.unwrap_or("");
+            if filter_unresolved {
+                o.put("filter", s(UNRESOLVED_ALLELE_FILTER));
+            }
+            if is_plp && origin_unresolved {
+                o.put("origin_unresolved", Value::Bool(true));
+            }
             o.put("polyc", Value::Bool(in_polyc(pos, rf, al)));
             o.put("origin_edge", Value::Bool(edge(pos, rf, al)));
             // Low level only when heteroplasmic: a homoplasmic or absent AF
@@ -508,8 +605,14 @@ pub fn mito(c: &Ctx<'_>) -> Out {
     if ann.0.contains_key("source") {
         ann.put("variants", Value::Array(listed));
         ann.put("clinvar_plp", Value::Int(plp));
+        if unresolved_plp > 0 {
+            ann.put("clinvar_plp_unresolved_filter", Value::Int(unresolved_plp));
+        }
     }
-    let mut out = mito_extended(c, &p)?;
+    let mut out = mito_extended(c, &records, origin_unresolved)?;
+    if let Some(note) = contamination_note {
+        out.put("contamination_note", s(note));
+    }
     out.put("pass", super::util::count(passed));
     out.put("heteroplasmic", super::util::count(het));
     out.put("heteroplasmic_sites", Value::Array(sites));
@@ -575,10 +678,48 @@ mod tests {
         section_with(HEAD, vcf_body, annot_body)
     }
 
-    /// [`section`] with the VCF header `head`.
+    const CHECK_NO: &str = "Sample\tContamination Status\tContamination Level\nS\tNO\t0.00\n";
+
+    /// [`section`] with the VCF header `head`, and a current Haplocheck
+    /// report that found no contamination.
     fn section_with(head: &str, vcf_body: &str, annot_body: &str) -> Value {
+        section_with_check(head, vcf_body, annot_body, Some(CHECK_NO))
+    }
+
+    fn section_with_check(
+        head: &str,
+        vcf_body: &str,
+        annot_body: &str,
+        check: Option<&str>,
+    ) -> Value {
+        section_with_check_at(head, vcf_body, annot_body, check, false)
+    }
+
+    /// The section with Haplocheck's report `check`, an hour older than the
+    /// chrM calls when `stale`.
+    fn section_with_check_at(
+        head: &str,
+        vcf_body: &str,
+        annot_body: &str,
+        check: Option<&str>,
+        stale: bool,
+    ) -> Value {
         let d = crate::testutil::Dir::new("chrm-flags");
         d.put_gz("mito/S_chrM_filtered.vcf.gz", &format!("{head}{vcf_body}"));
+        if let Some(check) = check {
+            d.put("mito/S_haplocheck.txt", check);
+            if stale {
+                let vcf = d.0.join("mito/S_chrM_filtered.vcf.gz");
+                let then = std::fs::metadata(&vcf).unwrap().modified().unwrap()
+                    - std::time::Duration::from_secs(3600);
+                std::fs::File::options()
+                    .write(true)
+                    .open(d.0.join("mito/S_haplocheck.txt"))
+                    .unwrap()
+                    .set_modified(then)
+                    .unwrap();
+            }
+        }
         d.put(
             "mito/S_chrM_annotated.tsv",
             format!("{ANNOT_HEAD}{annot_body}"),
@@ -592,6 +733,7 @@ mod tests {
             assets,
             tables: "",
             index: &index,
+            secondary_findings: true,
         };
         mito(&c).unwrap().expect("a mito section").1
     }
@@ -688,6 +830,110 @@ mod tests {
         // C>CT at m.500, an insertion after the edge.
         assert!(!at_origin_edge(500, "C", "CT"));
         assert!(!at_origin_edge(499, "AC", "ACT"));
+    }
+
+    #[test]
+    fn allele_filter_and_positive_haplocheck_gate_disease_attribution() {
+        let mixed = "chrM\t3243\t.\tA\tC,G\t50\tPASS\tAS_FilterStatus=SITE|base_qual\tGT:AF\t1/2:0.08,0.6\n";
+        let annot = "chrM\t3243\tA\tG\tPASS\t0.6\t9589\tPathogenic\tcriteria\tMELAS\t0\t0\t0\n";
+        let d = section(mixed, annot);
+        let candidate = &items(at(&d, &["confirmed"]))[0];
+        assert_eq!(at(candidate, &["filter"]), &s("base_qual"));
+        assert_eq!(at(candidate, &["af"]), &s("0.6"));
+        assert_eq!(at(&d, &["annotation", "clinvar_plp"]), &Value::Int(0));
+        let called = &items(at(&d, &["heteroplasmic_sites"]))[0];
+        assert_eq!(at(called, &["alt"]), &s("C"));
+        assert_eq!(at(called, &["af"]), &Value::Float(0.08));
+
+        let passing = mixed.replace("SITE|base_qual", "SITE|SITE");
+        for (check, contaminated, unreadable) in [
+            // No report for these calls is no evidence of a single origin.
+            (None, true, false),
+            (Some(CHECK_NO), false, false),
+            (
+                Some("Sample\tContamination Status\tContamination Level\nS\tYES\t0.10\n"),
+                true,
+                false,
+            ),
+            (
+                Some("Sample\tContamination Status\tContamination Level\nS\tND\t.\n"),
+                true,
+                false,
+            ),
+            (Some("Sample\tunexpected column\nS\tYES\n"), true, true),
+        ] {
+            let d = section_with_check(HEAD, &passing, annot, check);
+            let candidate = &items(at(&d, &["confirmed"]))[0];
+            assert_eq!(at(candidate, &["filter"]), &s("PASS"));
+            if unreadable {
+                assert!(
+                    matches!(at(&d, &["contamination_note"]), Value::Str(note) if note.contains("could not be read"))
+                );
+            }
+            assert_eq!(
+                at(&d, &["annotation", "clinvar_plp"]),
+                &Value::Int(i128::from(!contaminated))
+            );
+            if contaminated {
+                assert_eq!(at(candidate, &["origin_unresolved"]), &Value::Bool(true));
+                let listed = &items(at(&d, &["annotation", "variants"]))[0];
+                assert_eq!(at(listed, &["origin_unresolved"]), &Value::Bool(true));
+            }
+        }
+    }
+
+    #[test]
+    fn mito_review_retains_unresolved_plp_from_current_and_legacy_annotations() {
+        let calls = "chrM\t3243\t.\tA\tC,G\t50\tPASS\tAS_FilterStatus=base_qual|.\tGT:AF\t1/2:0.20,0.60\n\
+                     chrM\t5000\t.\tC\tT\t50\tPASS\tAS_FilterStatus=SITE\tGT:AF\t0/1:0.30\n";
+        for filter in ["unresolved_allele_filter", "PASS"] {
+            let annot = format!(
+                "chrM\t3243\tA\tC\tPASS\t0.20\t9\tPathogenic\t.\t.\t.\t.\t.\n\
+                 chrM\t3243\tA\tG\t{filter}\t0.60\t8\tPathogenic\t.\t.\t.\t.\t.\n\
+                 chrM\t5000\tC\tT\tPASS\t0.30\t7\tLikely_pathogenic\t.\t.\t.\t.\t.\n"
+            );
+            let d = section(calls, &annot);
+            let listed = items(at(&d, &["annotation", "variants"]));
+            assert_eq!(listed.len(), 2, "{filter}: {listed:?}");
+            assert_eq!(at(&listed[0], &["alt"]), &s("G"));
+            assert_eq!(at(&listed[0], &["filter"]), &s("unresolved_allele_filter"));
+            assert_eq!(at(&d, &["annotation", "clinvar_plp"]), &Value::Int(1));
+            assert_eq!(
+                at(&d, &["annotation", "clinvar_plp_unresolved_filter"]),
+                &Value::Int(1)
+            );
+            assert_eq!(at(&d, &["pass"]), &Value::Int(1));
+            assert_eq!(at(&d, &["heteroplasmic"]), &Value::Int(1));
+        }
+    }
+
+    #[test]
+    fn a_missing_or_stale_haplocheck_report_withholds_attribution() {
+        let calls = "chrM\t3243\t.\tA\tG\t50\tPASS\t.\tGT:AF\t0/1:0.6\n";
+        let annot = "chrM\t3243\tA\tG\tPASS\t0.6\t9589\tPathogenic\tcriteria\tMELAS\t0\t0\t0\n";
+        let t = Value::Bool(true);
+        for (check, stale, why) in [
+            (None, false, "has not checked these chrM calls"),
+            (Some(CHECK_NO), true, "older than the chrM calls"),
+        ] {
+            let d = section_with_check_at(HEAD, calls, annot, check, stale);
+            assert!(
+                matches!(at(&d, &["contamination_note"]), Value::Str(n) if n.contains(why) && n.contains("unresolved")),
+                "{d:?}"
+            );
+            assert_eq!(at(&d, &["annotation", "clinvar_plp"]), &Value::Int(0));
+            let listed = &items(at(&d, &["annotation", "variants"]))[0];
+            assert_eq!(at(listed, &["origin_unresolved"]), &t);
+            let candidate = &items(at(&d, &["confirmed"]))[0];
+            assert_eq!(at(candidate, &["origin_unresolved"]), &t);
+        }
+        // A current report that says NO attributes the call to the sample.
+        let d = section_with_check_at(HEAD, calls, annot, Some(CHECK_NO), false);
+        assert_eq!(at(&d, &["annotation", "clinvar_plp"]), &Value::Int(1));
+        match &d {
+            Value::Object(m) => assert!(!m.contains_key("contamination_note")),
+            _ => panic!("not an object"),
+        }
     }
 
     #[test]

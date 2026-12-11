@@ -267,7 +267,7 @@
       "genotypes": "A/G",
       "gq": "40",
       "phase": ".",
-      "result": "G0/G0",
+      "result": "0 G1 copies",
       "status": "called",
       "reading": "r",
       "ancestry": "African",
@@ -275,12 +275,12 @@
       "pmids": "1",
       "g2": {
        "status": "no_call_record",
-       "copies": 0,
+       "copies": null,
        "gq": ".",
-       "text": "G2 (rs71785313): no G2 deletion among the VCF's calls.",
+       "text": "G2 (rs71785313) is unresolved because the variant-only VCF has no record over the deletion span.",
        "source": "vcf/S.vcf.gz",
-       "result": "G0/G0 (no G2 call)",
-       "reading": "No G1 and no G2 copy: no APOL1 kidney risk copy. No G2 deletion was called, but this VCF has no reference blocks, so a G2 copy at a position with no reads would not show."
+       "result": ".",
+       "reading": "0 G1 copies detected. The combined APOL1 genotype is unresolved."
       }
      }
     ]

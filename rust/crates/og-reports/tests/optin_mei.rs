@@ -196,7 +196,11 @@ fn the_planted_fktn_sva() {
     let s = site(&r, "FKTN");
     assert_eq!(
         [s["status"].as_str(), &s["call"], &s["mean_depth"]],
-        ["seen", "chr9:105639660 SVA_F 1 copy PASS", "30.0"]
+        [
+            "nearby call (unconfirmed)",
+            "chr9:105639660–105639668 SVA_F 1 copy PASS",
+            "30.0"
+        ]
     );
     let status = |tag, recs: &[Rec<'_>]| site(&run(tag, recs, DEPTH_30X), "FKTN")["status"].clone();
     assert_eq!(
@@ -229,7 +233,7 @@ fn the_planted_fktn_sva() {
     );
     assert_eq!(
         site(&two, "FKTN")["call"],
-        "chr9:105639660 SVA_F 2 copies PASS"
+        "chr9:105639660–105639668 SVA_F 2 copies PASS"
     );
     assert_eq!(
         status(
@@ -241,6 +245,80 @@ fn the_planted_fktn_sva() {
         ),
         "not seen"
     );
+}
+
+#[test]
+fn fractional_copies_keep_a_passing_insertion_without_inventing_a_genotype() {
+    let candidate = Rec {
+        cn: "1.5",
+        conf: "L",
+        ..fktn_sva()
+    };
+    let r = run("fractional", std::slice::from_ref(&candidate), DEPTH_30X);
+    assert_eq!(r.0[0]["copies"], "1.5");
+    assert_eq!(r.0[0]["filter"], "PASS");
+    assert_eq!(r.0[0]["confidence"], "L");
+    let row = site(&r, "FKTN");
+    assert_eq!(row["status"], "nearby call (unconfirmed)");
+    assert!(row["call"].contains("copy number unclear (1 or 2)"));
+    assert!(!row["call"].contains("1 copy") && !row["call"].contains("2 copies"));
+    assert!(!row["call"].contains("dosage unresolved"));
+
+    let (input, _) = annotsv_run("fractional-annotation", &[candidate], AHEAD).unwrap();
+    assert!(input.lines().any(|line| line.ends_with("\tGT\t./.")));
+    let r = run(
+        "uncalled",
+        &[Rec {
+            cn: ".",
+            ..fktn_sva()
+        }],
+        DEPTH_30X,
+    );
+    assert!(r.0.is_empty());
+    assert_eq!(site(&r, "FKTN")["status"], "not seen");
+}
+
+#[test]
+fn other_copy_numbers_keep_their_wording() {
+    for (cn, expected) in [
+        ("1.2", "dosage unresolved (CN 1.2)"),
+        ("3", "dosage unresolved (CN 3)"),
+    ] {
+        let r = run(
+            &format!("other-cn-{cn}"),
+            &[Rec { cn, ..fktn_sva() }],
+            DEPTH_30X,
+        );
+        assert_eq!(r.0[0]["copies"], cn);
+        let call = &site(&r, "FKTN")["call"];
+        assert!(call.contains(expected), "{call}");
+        assert!(!call.contains("1 or 2"), "{call}");
+    }
+}
+
+#[test]
+fn bbs1_window_reports_the_evidence_without_assigning_the_disease_allele() {
+    let catalog = fs::read_to_string(CATALOG).unwrap();
+    let depth = "chr11\t66526181\t66527182\tBBS1\t30030\t200\n";
+    for (tag, pos, mei, expected) in [
+        (
+            "different-subtype",
+            66_527_132,
+            "MEI=SVA_E,1/1500,+/+",
+            "SVA_E",
+        ),
+        ("same-subtype", 66_526_682, "MEI=SVA_F,1/1500,+/+", "SVA_F"),
+    ] {
+        let records = vcf(&[Rec {
+            mei,
+            ..rec("chr11", pos, "Retroposon/SVA")
+        }]);
+        let (calls, sites, _) = run_with(tag, &records, depth, &catalog, None).unwrap();
+        let row = sites.iter().find(|row| row["gene"] == "BBS1").unwrap();
+        assert_eq!(row["status"], "nearby call (unconfirmed)");
+        assert_eq!(calls[0]["subfamily"], expected);
+        assert!(row["call"].contains(&format!("chr11:{pos}–{} {expected}", pos + 8)));
+    }
 }
 
 #[test]
@@ -257,7 +335,11 @@ fn too_few_reads() {
         ["not assessed", "9.0", "not assessed", "."]
     );
     let r = run("thin-call", &[fktn_sva()], thin);
-    assert_eq!(site(&r, "FKTN")["status"], "seen", "a call at low depth");
+    assert_eq!(
+        site(&r, "FKTN")["status"],
+        "nearby call (unconfirmed)",
+        "a call at low depth"
+    );
     let r = run("nodepth", &[fktn_sva()], "");
     let all: Vec<&str> = r.1.iter().map(|x| x["status"].as_str()).collect();
     assert_eq!(all, ["not assessed", "not assessed"]);
@@ -388,7 +470,10 @@ fn the_real_catalog() {
     );
     let (_, s, _) = run_with("real", &vcf(&[fktn_sva()]), DEPTH_30X, &text, None).unwrap();
     let all: Vec<&str> = s.iter().map(|x| x["status"].as_str()).collect();
-    assert_eq!(all, ["seen", "not seen", "not assessed"]);
+    assert_eq!(
+        all,
+        ["nearby call (unconfirmed)", "not seen", "not assessed"]
+    );
 }
 
 const AHEAD: &str = "AnnotSV_ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tID\tAnnotation_mode\tGene_name\tLocation\tB_ins_AFmax\tACMG_class\n";

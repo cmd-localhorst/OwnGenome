@@ -1,5 +1,5 @@
 == chr7:600: chr7:600 (GRCh38; from position)
-  genotype: G/A (heterozygous; REF G, ALT A)
+  genotype: no usable call (genotype quality below 20; VCF GT 0/1)
   evidence: depth 4, genotype quality 5, QUAL 3.1
   filter: RefCall (the caller did not pass this call; read it as uncertain)
   variant: chr7:600 G>A G/A (heterozygous)

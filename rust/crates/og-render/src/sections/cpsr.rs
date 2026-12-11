@@ -1,7 +1,7 @@
 //! Step 17's cancer predisposition screen (CPSR): its classification
 //! breakdown, the two ClinVar releases, CPSR's own benign calls among the
 //! final P/LP rows, the rows where CPSR and ClinVar disagree, the rows below
-//! the depth floor and the cDNA read check.
+//! the depth floor, the calls needing confirmation and the cDNA read check.
 
 use crate::model::{Card, Colour, HtmlPart, Inline, Line, Malformed, Summary};
 use crate::notes::CPSR_NOTE;
@@ -72,17 +72,35 @@ pub fn lines(d: &D<'_>, dbs: &D<'_>) -> Result<Vec<String>, Malformed> {
                 .to_owned(),
         );
     }
-    out.push(format!(
-        "P/LP rows below the depth floor (DP below {}): {}",
-        d.s("call_floor_dp")?,
-        d.s("low_confidence")?
-    ));
     let plp = d.at("plp")?.items()?;
+    let mut held = 0;
+    let mut below = 0;
+    let mut review = Vec::new();
     for x in &plp {
-        if x.flag("low_confidence")? {
-            out.push(format!("  {}; {}", row_text(x)?, call_text(x)?));
+        if x.flag("call_evidence")? {
+            held += 1;
+        } else if x.flag("low_confidence")? {
+            below += 1;
+        } else {
+            continue;
         }
+        review.push(format!("  {}; {}", row_text(x)?, call_text(x)?));
     }
+    if held > 0 {
+        out.push(format!("P/LP rows needing clinical confirmation: {held}"));
+    }
+    if held == 0 || below > 0 {
+        let count = if held == 0 {
+            d.s("low_confidence")?
+        } else {
+            below.to_string()
+        };
+        out.push(format!(
+            "P/LP rows below the depth floor (DP below {}): {count}",
+            d.s("call_floor_dp")?,
+        ));
+    }
+    out.extend(review);
     if d.has("cdna_flagged") {
         out.push(format!(
             "cDNA read check of the P/LP rows (alt reads clipped at exon edges): {} flagged",

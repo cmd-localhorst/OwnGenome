@@ -9,7 +9,7 @@
 //! section the run did not produce adds no fact; the coverage map says
 //! `not_assessed` for what it would have covered.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 
@@ -18,9 +18,15 @@ use og_summary::callability::{
 };
 use pycompat::json::{self, Value};
 
-use crate::panels::{Panels, Site};
-use crate::rules::{MAX_TEXT, clean_text, drug_ok, fact_id, gene_ok, hex, term_ok};
+use crate::panels::{Carrier, Panels, Site};
+use crate::rules::{MAX_TEXT, clean_text, drug_ok, fact_id, gene_ok, hex, sha256_hex, term_ok};
 use crate::vrs::{self, Bases};
+use og_summary::collect::{
+    acmg::{Phenotype, explicit_disease_name},
+    carrier::{condition_key, matches_condition},
+    clinvar::names_dominant_condition,
+    phase,
+};
 use og_summary::secondary_findings;
 
 /// The genome the calls were made on, read for VRS normalisation.
@@ -166,11 +172,13 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn push(&mut self, fact: Value) {
+    fn push(&mut self, fact: Value) -> bool {
         let id = text(&fact, &["id"]).unwrap_or_default().to_owned();
-        if self.ids.insert(id) {
-            self.facts.push(fact);
+        if !self.ids.insert(id) {
+            return false;
         }
+        self.facts.push(fact);
+        true
     }
 
     fn warn(&mut self, w: String) {
@@ -223,8 +231,144 @@ fn gt_of(zygosity: &str) -> Option<&'static str> {
     }
 }
 
+enum CarrierCondition<'a> {
+    Matched(&'a str),
+    Unspecified,
+    Other,
+}
+
+/// Use a named panel condition when one matches. ClinVar can also list
+/// related conditions for the same allele. An explicit dominant assertion
+/// takes precedence over the recessive-carrier interpretation.
+fn carrier_condition<'a>(
+    panel: &Carrier,
+    named: &'a str,
+    phenotype: Option<&Phenotype>,
+) -> CarrierCondition<'a> {
+    if panel.inheritance == "AR" && names_dominant_condition(named) {
+        return CarrierCondition::Other;
+    }
+    let mut result = CarrierCondition::Unspecified;
+    for label in named.split(" / ").map(str::trim) {
+        if matches_condition(&panel.span.gene, &panel.condition, label)
+            || phenotype.is_some_and(|p| p.matches_name(label))
+        {
+            return CarrierCondition::Matched(label);
+        }
+        if explicit_disease_name(&panel.span.gene, label) {
+            result = CarrierCondition::Other;
+        }
+    }
+    result
+}
+
+fn carrier_rows(summary: &Value) -> impl Iterator<Item = &Value> {
+    section(summary, "carrier").into_iter().flat_map(|data| {
+        ["carriers", "hom_or_hemizygous", "uncertain"]
+            .into_iter()
+            .flat_map(move |k| list(data, &[k]))
+    })
+}
+
+fn clinvar_review_stars(stars: i128) -> String {
+    if stars == 1 {
+        "1 star".to_owned()
+    } else {
+        format!("{stars} stars")
+    }
+}
+
+/// Combine two distinct, export-checked variants from a saved trans witness.
+fn trans_fact(gene: &str, left: &Value, right: &Value) -> Option<Value> {
+    let variants = [left, right].map(|f| list(f, &["variants"])[0].clone());
+    if text(&variants[0], &["vrs_id"]) == text(&variants[1], &["vrs_id"]) {
+        return None;
+    }
+    if text(left, &["category"]) != text(right, &["category"]) {
+        return None;
+    }
+    let mut combined = left.clone();
+    let name = |fact| text(fact, &["condition", "name"]).map(|name| condition_key(gene, name));
+    let same_condition = name(left) == name(right)
+        && get(left, &["condition", "inheritance"]) == get(right, &["condition", "inheritance"]);
+    if !same_condition && let Value::Object(fields) = &mut combined {
+        fields.shift_remove("condition");
+    }
+    let weaker_evidence = [
+        text(left, &["evidence", "level"]),
+        text(right, &["evidence", "level"]),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or("E3");
+    let phase_evidence = "The carrier assessment supports variants on separate copies.";
+    let review_stars = [left, right]
+        .map(|fact| int(get(fact, &["evidence", "clinvar_stars"])).map(clinvar_review_stars));
+    let native = match review_stars {
+        [Some(first), Some(second)] => {
+            format!("ClinVar review, variant 1: {first}, variant 2: {second}. {phase_evidence}")
+        }
+        _ => phase_evidence.to_owned(),
+    };
+    let evidence = obj([("level", s(weaker_evidence)), ("native", s(&native))]);
+    put(&mut combined, "variants", Value::Array(variants.into()));
+    put(
+        &mut combined,
+        "summary",
+        s(&format!(
+            "The carrier assessment supports two {gene} variants on separate copies. Confirm both variants and their phase with clinical testing, and review the result with a clinician."
+        )),
+    );
+    put(&mut combined, "evidence", evidence);
+    put(
+        &mut combined,
+        "confidence",
+        obj([
+            ("level", s("medium")),
+            (
+                "basis",
+                s(
+                    "The carrier assessment supports the phase. Confirm the research result clinically.",
+                ),
+            ),
+        ]),
+    );
+    Some(combined)
+}
+
+/// OwnHealth accepts a pair's fact ID only when it derives from a cited allele.
+/// Prefer a free endpoint. If both are assigned, look for a free endpoint
+/// through the earlier pairs before deciding the new pair cannot be represented.
+fn assign_trans_id<'a>(
+    pair: usize,
+    endpoints: &[[&'a str; 2]],
+    assigned: &mut HashMap<&'a str, usize>,
+    reserved: &HashSet<String>,
+    visited: &mut HashSet<&'a str>,
+) -> bool {
+    for id in endpoints[pair] {
+        if !reserved.contains(id) && !assigned.contains_key(id) && visited.insert(id) {
+            assigned.insert(id, pair);
+            return true;
+        }
+    }
+    for id in endpoints[pair] {
+        if reserved.contains(id) || !visited.insert(id) {
+            continue;
+        }
+        if let Some(previous) = assigned.get(id).copied()
+            && assign_trans_id(previous, endpoints, assigned, reserved, visited)
+        {
+            assigned.insert(id, pair);
+            return true;
+        }
+    }
+    false
+}
+
 /// The ClinVar P/LP hits of step 06.
-fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, female: bool) {
+fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value) {
     let Some(data) = section(summary, "clinvar") else {
         return;
     };
@@ -247,8 +391,27 @@ fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, f
         &["sections", "clinical", "data", "acmg_sf", "clinvar_hits"],
     )
     .iter()
+    .filter(|h| get(h, &["condition_not_acmg"]) != Some(&Value::Bool(true)))
+    .filter(|h| !og_summary::collect::acmg::saved_assessment_needs_review(h))
     .filter_map(|h| Some((text(h, &["variant"])?, text(h, &["gene"])?)))
     .collect();
+    let condition_mismatch =
+        |hit: &Value| get(hit, &["condition_not_acmg"]) == Some(&Value::Bool(true));
+    let acmg_cards: [&[&str]; 2] = [
+        &["sections", "clinical", "data", "acmg_sf"],
+        &["sections", "acmg_sf", "data"],
+    ];
+    let mismatches: HashSet<_> = acmg_cards
+        .into_iter()
+        .filter_map(|path| get(summary, path))
+        .flat_map(|card| {
+            ["clinvar_hits", "not_reported"]
+                .into_iter()
+                .flat_map(move |key| list(card, &[key]))
+        })
+        .filter(|hit| condition_mismatch(hit))
+        .filter_map(|hit| Some((text(hit, &["variant"])?, text(hit, &["gene"])?)))
+        .collect();
     let primary: HashSet<(&str, &str)> = if hide {
         list(summary, &["sections", "cpsr", "data", "plp"])
             .iter()
@@ -257,6 +420,16 @@ fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, f
     } else {
         HashSet::new()
     };
+    let mut carrier_by_gene = BTreeMap::<&str, BTreeMap<&str, &Value>>::new();
+    for row in carrier_rows(summary) {
+        if let (Some(gene), Some(variant)) = (text(row, &["gene"]), text(row, &["variant"])) {
+            carrier_by_gene
+                .entry(gene)
+                .or_default()
+                .insert(variant, row);
+        }
+    }
+    let mut trans_facts = BTreeMap::<&str, (BTreeMap<String, Value>, BTreeSet<[&str; 2]>)>::new();
     let floor_gq = int(get(data, &["call_floor", "GQ"])).unwrap_or(30);
     let floor_dp = int(get(data, &["call_floor", "DP"])).unwrap_or(10);
     for h in list(data, &["hits"]) {
@@ -303,6 +476,21 @@ fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, f
             );
             continue;
         }
+        if condition_mismatch(h) || mismatches.contains(&(at.as_str(), gene.as_str())) {
+            ctx.leave_out(
+                &gene,
+                &format!("{sig} {gene} {at}"),
+                "the ClinVar condition needs review before assigning a panel condition",
+            );
+            continue;
+        }
+        let lacks_read_quality = int(get(h, &["gq"])).is_none() && int(get(h, &["dp"])).is_none();
+        if let Some(reason) = text(h, &["call_evidence"])
+            .or_else(|| lacks_read_quality.then_some("No genotype quality or read depth"))
+        {
+            ctx.leave_out(&gene, &format!("{sig} {gene} {at}"), reason);
+            continue;
+        }
         let zygosity = text(h, &["genotype"]).unwrap_or("unknown");
         let vrs_id = match ctx.vrs_id(chrom, pos, r, a) {
             Ok(id) => id,
@@ -315,21 +503,47 @@ fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, f
                 continue;
             }
         };
-        let carrier = ctx.panels.carrier_gene(&gene).cloned();
-        // An X-linked dominant gene (XLD) is never recessive: a woman with
-        // one change can be affected, so she is not "a carrier".
-        let recessive = carrier.as_ref().is_some_and(|c| {
-            c.inheritance == "AR" || (female && matches!(c.inheritance.as_str(), "XL" | "XLR"))
-        });
-        let carrier_het = recessive
-            && !is_primary(&gene)
+        let carrier = ctx.panels.carrier_gene(&gene);
+        let named_condition = text(h, &["clinvar_condition"]).unwrap_or_default();
+        let in_panel = carrier.is_some_and(|c| c.span.holds(chrom, pos));
+        let carrier_row = carrier_by_gene
+            .get_key_value(gene.as_str())
+            .and_then(|(&gene, rows)| Some((gene, *rows.get(at.as_str())?)));
+        let carrier_mismatch = carrier_row
+            .and_then(|(_, row)| get(row, &["carrier_condition_mismatch"]))
+            == Some(&Value::Bool(true));
+        let condition = if carrier_mismatch {
+            CarrierCondition::Other
+        } else {
+            carrier.map_or(CarrierCondition::Other, |c| {
+                carrier_condition(c, named_condition, ctx.panels.acmg_phenotypes.get(&gene))
+            })
+        };
+        let matched_condition = match condition {
+            CarrierCondition::Matched(name) => Some(name),
+            _ => None,
+        };
+        let assessment = carrier_row.and_then(|(_, row)| phase::interpretation(row));
+        let phase_unresolved = assessment
+            .as_ref()
+            .is_some_and(|(meaning, _)| *meaning == phase::UNCLEAR);
+        let assessed_genotype = carrier_row.and_then(|(_, row)| text(row, &["genotype"]));
+        let genotype_unclear =
+            phase_unresolved && (gt_of(zygosity).is_none() || assessed_genotype != Some(zygosity));
+        let x_het = in_panel
             && zygosity == "het"
-            && ctx.panels.in_carrier_span(chrom, pos);
+            && carrier.is_some_and(|c| matches!(c.inheritance.as_str(), "XL" | "XLR" | "XLD"));
+        let ar_het =
+            in_panel && zygosity == "het" && carrier.is_some_and(|c| c.inheritance == "AR");
+        let carrier_het = ar_het
+            && !matches!(condition, CarrierCondition::Other)
+            && assessment.is_none()
+            && carrier_row.is_none_or(|(_, row)| text(row, &["genotype"]) == Some("het"))
+            && !is_primary(&gene);
         let key = format!("{chrom}:{pos}:{r}:{a}");
         if let Some((_, kind)) = carrier
-            .as_ref()
             .and_then(|c| c.set_aside.iter().find(|(k, _)| *k == key))
-            .filter(|_| carrier_het && !is_sf(&gene))
+            .filter(|_| in_panel && zygosity == "het" && !is_primary(&gene) && !is_sf(&gene))
         {
             ctx.leave_out(
                 &gene,
@@ -365,6 +579,12 @@ fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, f
         let (dp, gq) = (int(get(h, &["dp"])), int(get(h, &["gq"])));
         let low = get(h, &["low_confidence"]) == Some(&Value::Bool(true));
         let (conf, basis) = match (dp, gq) {
+            _ if genotype_unclear => (
+                "medium",
+                format!(
+                    "The observed site call was {zygosity}. The carrier assessment could not resolve the genotype."
+                ),
+            ),
             _ if ctx.vcf_only => (
                 "medium",
                 "a call from a VCF given as input; the reads were not checked here".to_owned(),
@@ -385,14 +605,14 @@ fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, f
             ("call_state", s("alt")),
             (
                 "zygosity",
-                s(if gt_of(zygosity).is_some() {
+                s(if !genotype_unclear && gt_of(zygosity).is_some() {
                     zygosity
                 } else {
                     "unknown"
                 }),
             ),
         ]);
-        if let Some(g) = gt_of(zygosity) {
+        if !genotype_unclear && let Some(g) = gt_of(zygosity) {
             put(&mut genotype, "gt", s(g));
         }
         if let Some(d) = dp {
@@ -424,27 +644,51 @@ fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, f
             put(&mut variant, "clinvar_variation_id", Value::Int(*id));
         }
         put(&mut variant, "genotype", genotype);
-        let star_text = if stars == 1 {
-            "1 star".to_owned()
+        let star_text = clinvar_review_stars(stars);
+        let call_label = if genotype_unclear {
+            format!("observed site call: {zygosity}")
         } else {
-            format!("{stars} stars")
+            zygosity.to_owned()
         };
-        let summary_text = match category {
-            "carrier" => format!(
-                "Carrier of one {} {gene} variant ({}). Carriers of a recessive condition are usually not affected; \
-                 it matters when a partner is tested.",
-                lower,
-                carrier.as_ref().map_or("", |c| c.condition.as_str())
-            ),
+        let confirmed = format!(
+            "ClinVar lists a {lower} {gene} variant ({call_label}), reviewed at {star_text}. Confirm the research result with clinical testing."
+        );
+        let mut summary_text = match category {
+            "carrier" => match matched_condition {
+                Some(name) => format!(
+                    "ClinVar lists one {lower} {gene} variant for {name}. Ask a genetic counsellor about reproductive risk and whether testing a partner would help."
+                ),
+                None => format!(
+                    "{confirmed} This is a possible carrier finding from the recessive panel. The ClinVar condition is unspecified. Ask a genetic counsellor to confirm the condition and what the variant means."
+                ),
+            },
             "acmg_sf" => format!(
-                "{sig} {gene} variant ({zygosity}), a gene on the ACMG secondary-findings list v3.3. ClinVar \
+                "{sig} {gene} variant ({call_label}), a gene on the ACMG secondary-findings list v3.3. ClinVar \
                  review: {star_text}. A result from research-grade sequencing: a clinical test confirms it."
             ),
-            _ => format!(
-                "{sig} {gene} variant ({zygosity}). ClinVar review: {star_text}. A result from research-grade \
-                 sequencing: a clinical test confirms it."
+            _ if ar_het && carrier_mismatch => format!(
+                "{confirmed} The carrier assessment held this variant for condition review."
             ),
+            _ if assessment
+                .as_ref()
+                .is_some_and(|(meaning, _)| *meaning == phase::UNPHASED) =>
+            {
+                format!(
+                    "{confirmed} The carrier assessment could not establish which copies carry the variants."
+                )
+            }
+            _ => confirmed,
         };
+        if genotype_unclear {
+            summary_text.push_str(" The carrier assessment could not resolve the genotype.");
+        } else if phase_unresolved {
+            summary_text.push_str(
+                " The carrier assessment could not resolve which copies carry the variants.",
+            );
+        }
+        if x_het {
+            summary_text.push_str(" People with one changed copy of an X-linked gene can have signs. Ask a clinician about health implications and how the variant can be passed on.");
+        }
         let mut fact = obj([
             ("id", s(&fact_id(category, &gene, &vrs_id))),
             ("category", s(category)),
@@ -452,15 +696,20 @@ fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, f
             ("variants", Value::Array(vec![variant])),
             ("summary", s(&clean_text(&summary_text))),
         ]);
-        let cond = match (&carrier, category) {
-            (Some(c), "carrier" | "monogenic_pathogenic") if !is_primary(&gene) => {
-                let mut o = obj([("name", s(&clean_text(&c.condition)))]);
+        let cond = match (carrier, category, matched_condition) {
+            (Some(c), "carrier" | "monogenic_pathogenic", Some(name))
+                if in_panel && !is_primary(&gene) =>
+            {
+                let mut o = obj([("name", s(&clean_text(name)))]);
                 if let Some(i) = inheritance(&c.inheritance) {
                     put(&mut o, "inheritance", s(i));
                 }
                 Some(o)
             }
-            (_, "acmg_sf") => ctx
+            (_, "monogenic_pathogenic", _) if !is_primary(&gene) && !named_condition.is_empty() => {
+                Some(obj([("name", s(&clean_text(named_condition)))]))
+            }
+            (_, "acmg_sf", _) => ctx
                 .panels
                 .acmg
                 .iter()
@@ -506,14 +755,91 @@ fn clinvar_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value, f
         put(&mut fact, "sensitivity", sens);
         put(&mut fact, "confirm_clinically", Value::Bool(true));
         put(&mut fact, "origin", origin(summary, "clinvar", "06"));
-        ctx.push(fact);
+        if matches!(category, "monogenic_pathogenic" | "acmg_sf")
+            && ar_het
+            && !matches!(condition, CarrierCondition::Other)
+            && let Some((assessed_gene, _)) = carrier_row
+            && let Some((phase::TWO, witness)) = assessment
+            && let [a, b] = witness.as_slice()
+        {
+            let mut keys = [*a, *b];
+            keys.sort_unstable();
+            let (by_allele, witnesses) = trans_facts.entry(assessed_gene).or_default();
+            by_allele.insert(at, fact);
+            witnesses.insert(keys);
+        } else {
+            ctx.push(fact);
+        }
+    }
+    for (gene, (by_allele, witnesses)) in trans_facts {
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        let mut endpoints = Vec::new();
+        for [a, b] in witnesses {
+            let (Some(left), Some(right)) = (by_allele.get(a), by_allele.get(b)) else {
+                continue;
+            };
+            let [Some(left_id), Some(right_id)] = [left, right].map(|fact| text(fact, &["id"]))
+            else {
+                continue;
+            };
+            let [Some(left_vrs), Some(right_vrs)] =
+                [left, right].map(|fact| text(list(fact, &["variants"]).first()?, &["vrs_id"]))
+            else {
+                continue;
+            };
+            let mut key = [left_vrs, right_vrs];
+            key.sort_unstable();
+            if seen.insert(key)
+                && let Some(combined) = trans_fact(gene, left, right)
+            {
+                candidates.push(combined);
+                endpoints.push([left_id, right_id]);
+            }
+        }
+
+        let mut assigned = HashMap::new();
+        for index in 0..candidates.len() {
+            assign_trans_id(
+                index,
+                &endpoints,
+                &mut assigned,
+                &ctx.ids,
+                &mut HashSet::new(),
+            );
+        }
+        if assigned.len() < candidates.len() {
+            ctx.warn(format!(
+                "The export lists {} of {} supported phase pairs for {gene}. Review the carrier assessment for the full phase evidence.",
+                assigned.len(),
+                candidates.len()
+            ));
+        }
+        let mut ids = vec![None; candidates.len()];
+        for (id, index) in assigned {
+            ids[index] = Some(id);
+        }
+        let mut paired = HashSet::new();
+        for ((mut fact, ends), id) in candidates.into_iter().zip(endpoints).zip(ids) {
+            if let Some(id) = id {
+                put(&mut fact, "id", s(id));
+                if ctx.push(fact) {
+                    paired.extend(ends.map(str::to_owned));
+                }
+            }
+        }
+        for fact in by_allele.into_values() {
+            if !paired.contains(text(&fact, &["id"]).unwrap_or_default()) {
+                ctx.push(fact);
+            }
+        }
     }
 }
 
 /// The PGx calls of steps 07, 27, 32 and 36 (summary.json's `cpic` and
 /// `cyp2d6`), with PharmCAT's CPIC and DPWG guidance for the called
 /// diplotype.
-fn pgx_facts(ctx: &mut Ctx<'_>, dir: &Path, summary: &Value) {
+fn pgx_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value) {
     let Some(cpic) = section(summary, "cpic") else {
         return;
     };
@@ -609,8 +935,48 @@ fn pgx_facts(ctx: &mut Ctx<'_>, dir: &Path, summary: &Value) {
             } else if status == "not called"
                 && let Some(p) = probable
             {
-                diplotype = text(p, &["diplotype"]).unwrap_or_default().to_owned();
-                phenotype = text(p, &["phenotype"]).unwrap_or_default().to_owned();
+                let pypgx = section(summary, "pypgx");
+                let supported = og_summary::collect::pgx::verified_cyp2d6_evidence(
+                    pypgx.and_then(|d| text(d, &["depth_check", "status"])),
+                    pypgx.and_then(|d| text(d, &["cyp2d6_evidence", "defining_filter"])),
+                    pypgx.and_then(|d| text(d, &["cyp2d6_evidence", "quality"])),
+                );
+                let called = text(p, &["diplotype"]).unwrap_or_default();
+                let named = text(p, &["phenotype"]);
+                if !supported
+                    || !cyp
+                        .and_then(|c| text(c, &["calls", "pypgx"]))
+                        .is_some_and(|d| same_diplotype(d, called))
+                    || named.is_none()
+                    || named != og_steps::pypgx_summary::cyp2d6_phenotype(called)
+                {
+                    let source = dir.join(format!("pypgx/{sample}_pypgx_summary.tsv"));
+                    let current = source.to_str().is_some_and(|path| {
+                        use og_summary::collect::pgx::{Pypgx, verified_cyp2d6_evidence};
+                        Pypgx::read(path, sample).is_ok_and(|row| {
+                            same_diplotype(&row.cyp2d6, called)
+                                && row.cyp2d6_evidence.is_some_and(|[_, filter, quality]| {
+                                    verified_cyp2d6_evidence(
+                                        row.depth_check
+                                            .as_ref()
+                                            .and_then(|depth| depth.get("status"))
+                                            .map(String::as_str),
+                                        Some(&filter),
+                                        Some(&quality),
+                                    )
+                                })
+                        })
+                    });
+                    let recovery = if current {
+                        "the saved probable PyPGx call lacks verified CYP2D6 evidence. Regenerate the summary"
+                    } else {
+                        "the saved probable PyPGx call lacks verified CYP2D6 evidence. Rerun step 32 with the updated caller, then regenerate the summary"
+                    };
+                    ctx.leave_out(gene, gene, recovery);
+                    continue;
+                }
+                diplotype = called.to_owned();
+                phenotype = named.unwrap_or_default().to_owned();
                 let label = text(p, &["label"]).unwrap_or("probable, one caller");
                 (conf, basis) = (
                     if ctx.vcf_only { "low" } else { "medium" },
@@ -722,6 +1088,8 @@ fn pgx_facts(ctx: &mut Ctx<'_>, dir: &Path, summary: &Value) {
         // not make, and none from an outside call step 27 did not confirm.
         let mut dg = Vec::new();
         let mut seen = HashSet::new();
+        let mut omitted = HashSet::new();
+        let mut guidance_limits = Vec::new();
         let held = diplotype.split(" (1 of ").next().unwrap_or_default();
         if let Some(call) = calls.iter().find(|c| {
             c.gene == gene
@@ -731,14 +1099,33 @@ fn pgx_facts(ctx: &mut Ctx<'_>, dir: &Path, summary: &Value) {
                 && same_diplotype(&c.labels[0], held)
         }) && let Some(entries) = guidance.get(gene)
         {
-            for g in og_pgx::guidance::matching(call, entries) {
+            let matching = og_pgx::guidance::matching(call, entries);
+            for g in &matching.common {
                 let src = match g.source {
                     og_pgx::guidance::Source::Cpic => "CPIC",
                     og_pgx::guidance::Source::Dpwg => "DPWG",
                     _ => continue,
                 };
                 let drug = g.drug.to_lowercase();
-                if !drug_ok(&drug) || !seen.insert((drug.clone(), src)) {
+                if !drug_ok(&drug)
+                    || !seen.insert((
+                        drug.clone(),
+                        src,
+                        g.class.as_str(),
+                        g.population.as_str(),
+                        g.rec.as_str(),
+                    ))
+                {
+                    continue;
+                }
+                if matching.unscoped_conflict(g) {
+                    if omitted.insert((drug.clone(), src)) {
+                        let note = format!(
+                            "{src} guidance for {drug} has conflicting recommendations without full population or indication labels. See the PharmCAT report and the current guideline."
+                        );
+                        ctx.warn(format!("{gene}: {note}"));
+                        guidance_limits.push(s(&note));
+                    }
                     continue;
                 }
                 let class = if g.class.trim().is_empty() {
@@ -750,10 +1137,37 @@ fn pgx_facts(ctx: &mut Ctx<'_>, dir: &Path, summary: &Value) {
                 if pheno_ok {
                     put(&mut o, "phenotype", s(&phenotype));
                 }
-                if !g.rec.trim().is_empty() {
-                    put(&mut o, "recommendation", s(&clean_text(&g.rec)));
+                let recommendation = match (g.population.as_str(), g.rec.trim()) {
+                    ("", rec) => rec.to_owned(),
+                    (scope, "") => format!("Population or indication: {scope}."),
+                    (scope, rec) => format!("{scope}: {rec}"),
+                };
+                if !recommendation.is_empty() {
+                    if recommendation.chars().count() <= MAX_TEXT {
+                        put(&mut o, "recommendation", s(&clean_text(&recommendation)));
+                    } else {
+                        let note = format!(
+                            "{src} guidance for {drug} exceeds the export's text limit. See the PharmCAT report for the full recommendation."
+                        );
+                        ctx.warn(format!("{gene}: {note}"));
+                        guidance_limits.push(s(&note));
+                        continue;
+                    }
                 }
                 dg.push(o);
+            }
+            for g in matching.varying {
+                let src = match g.source {
+                    og_pgx::guidance::Source::Cpic => "CPIC",
+                    og_pgx::guidance::Source::Dpwg => "DPWG",
+                    _ => continue,
+                };
+                let drug = g.drug.to_lowercase();
+                if drug_ok(&drug) && omitted.insert((drug, src)) {
+                    let note = og_pgx::guidance::varying_guidance_note(g);
+                    ctx.warn(format!("{gene}: {note}"));
+                    guidance_limits.push(s(&note));
+                }
             }
         }
         let on_cpic = ctx.panels.cpic.iter().any(|g| g == gene);
@@ -784,6 +1198,9 @@ fn pgx_facts(ctx: &mut Ctx<'_>, dir: &Path, summary: &Value) {
         );
         if !dg.is_empty() {
             put(&mut fact, "drug_guidance", Value::Array(dg));
+        }
+        if !guidance_limits.is_empty() {
+            put(&mut fact, "limitations", Value::Array(guidance_limits));
         }
         put(
             &mut fact,
@@ -860,11 +1277,46 @@ fn single_site(diplotype: &str) -> String {
     }
 }
 
-/// The drug-relevant HLA alleles T1K typed (step 08).
-fn hla_facts(ctx: &mut Ctx<'_>, summary: &Value) {
+/// The drug-relevant HLA alleles, subject to the run's outside-call
+/// decision and the second caller when it ran.
+fn hla_facts(ctx: &mut Ctx<'_>, sample: &str, dir: &Path, summary: &Value) {
     let Some(hla) = section(summary, "hla") else {
         return;
     };
+    let loci = list(hla, &["loci"]);
+    let conflicting =
+        |gene: &str| og_summary::collect::group_c::saved_t1k_rows_conflict(loci, gene);
+    let path = dir.join(format!("pgx_consensus/{sample}_pgx_consensus.tsv"));
+    let consensus = match std::fs::read_to_string(&path) {
+        Ok(contents) => og_pgx::tables::parse_consensus(&contents)
+            .map(|rows| Some((rows, sha256_hex(contents.as_bytes()))))
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    let consensus = match consensus {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            let why = format!("cannot read step 36: {e}");
+            ctx.warn(why.clone());
+            for gene in ["HLA-A", "HLA-B"] {
+                if conflicting(gene)
+                    || loci.iter().any(|locus| {
+                        text(locus, &["gene"]) == Some(gene)
+                            && !list(locus, &["alleles"]).is_empty()
+                    })
+                {
+                    ctx.leave_out(gene, gene, &why);
+                }
+            }
+            return;
+        }
+    };
+    let saved_digest = text(hla, &["step36_sha256"]);
+    let same_consensus = consensus
+        .as_ref()
+        .is_some_and(|(_, digest)| saved_digest == Some(digest.as_str()));
+    let optitype = get(hla, &["optitype"]);
     for a in list(hla, &["derived", "alleles"]) {
         if text(a, &["kind"]) != Some("drug") {
             continue;
@@ -876,29 +1328,189 @@ fn hla_facts(ctx: &mut Ctx<'_>, summary: &Value) {
         if !gene_ok(&gene) {
             continue;
         }
+        let marker = format!("HLA-{allele}");
+        if conflicting(&gene) {
+            ctx.leave_out(
+                &gene,
+                &marker,
+                "T1K reported conflicting rows for this locus",
+            );
+            continue;
+        }
+        if saved_digest.is_some() && !same_consensus {
+            ctx.leave_out(
+                &gene,
+                &marker,
+                "step 36 differs from the saved HLA summary; regenerate the summary",
+            );
+            continue;
+        }
+        let locus = loci
+            .iter()
+            .find(|l| text(l, &["gene"]) == Some(gene.as_str()));
+        let alleles: Vec<Value> = locus
+            .map(|l| list(l, &["alleles"]).to_vec())
+            .unwrap_or_default();
+        let step36 = consensus
+            .as_ref()
+            .and_then(|(rows, _)| rows.iter().find(|row| row.gene == gene));
+        let comparison = optitype.and_then(|o| {
+            list(o, &["genes"])
+                .iter()
+                .find(|row| text(row, &["gene"]) == Some(gene.as_str()))
+        });
+        let agrees = comparison.and_then(|row| text(row, &["agree"])) == Some("yes");
+        let passed = step36.is_some_and(|row| row.passed);
+        // Legacy agreement rows could duplicate one OptiType call.
+        // The current producer explicitly records two OptiType copies.
+        let agreement =
+            step36.filter(|row| row.passed && row.reason.starts_with("T1K and OptiType (step 08)"));
+        let risk = &allele[allele.find('*').unwrap_or(allele.len())..];
+        let suffix_agrees = state == "present"
+            && same_consensus
+            && comparison.and_then(|row| text(row, &["agree"])) == Some("no")
+            && comparison
+                .and_then(|row| text(row, &["optitype"]))
+                .is_some_and(|other| {
+                    agreement.is_some_and(|row| same_diplotype(other, &row.result))
+                        && og_steps::pgx_rules::hla_marker_suffix_agreement(
+                            &gene,
+                            &alleles
+                                .iter()
+                                .filter_map(|v| text(v, &[]))
+                                .collect::<Vec<_>>(),
+                            other,
+                            risk,
+                        )
+                });
+        let corroborated = (agrees || suffix_agrees)
+            && agreement.is_some_and(|row| {
+                alleles.len() != 1
+                    || row.reason.split("; ").any(|note| {
+                        note == "OptiType called two copies of T1K's one reported allele"
+                    })
+            });
+        if alleles.len() == 1 && corroborated {
+            let optitype_pair = comparison.and_then(|row| text(row, &["optitype"]));
+            if !same_consensus || optitype_pair != step36.map(|row| row.result.as_str()) {
+                ctx.leave_out(
+                    &gene,
+                    &marker,
+                    "step 36 cannot corroborate the saved HLA typing; regenerate the summary",
+                );
+                continue;
+            }
+        }
+        let complete = alleles.len() == 2 || (alleles.len() == 1 && corroborated);
+        let unresolved = step36.is_none_or(|row| {
+            !row.passed
+                && row.result == "indeterminate"
+                && row.reason == "T1K reports one allele: homozygous or a missing second copy"
+        });
+        // A matching legacy T1K-only call preserves the observed marker,
+        // with no evidence about the second copy.
+        let legacy_positive = optitype.is_none()
+            && matches!(alleles.as_slice(), [Value::Str(called)] if called.split(',').all(|name| {
+                let name = name.trim();
+                let name = name.strip_prefix("HLA-").unwrap_or(name);
+                !name.ends_with(['N', 'Q'])
+                    && (name == allele
+                        || name.strip_prefix(allele).is_some_and(|tail| tail.starts_with(':')))
+            }))
+            && step36.is_some_and(|row| {
+                row.passed
+                    && row.reason == "T1K (step 08): one allele, read as homozygous"
+                    && row.result.split_once('/') == Some((risk, risk))
+            });
+        // Presence needs one observed copy. An unresolved second copy
+        // still prevents a complete diplotype and any inference of absence.
+        let lone_positive = state == "present"
+            && alleles.len() == 1
+            && number(locus.and_then(|l| list(l, &["quality"]).first())).is_some_and(|q| q > 0.0)
+            && (optitype.is_none() || agrees)
+            && (unresolved || legacy_positive);
+        let gap = if let Some(row) = step36.filter(|row| !row.passed && !lone_positive) {
+            Some(format!("step 36 withheld the gene ({})", row.reason))
+        } else if consensus.is_some() && step36.is_none() && !lone_positive {
+            Some("step 36 has no decision for this gene".to_owned())
+        } else if alleles.len() == 2
+            && step36.is_some_and(|row| {
+                row.passed
+                    && !og_steps::pgx_rules::hla_consensus_matches_t1k(
+                        &gene,
+                        &alleles
+                            .iter()
+                            .filter_map(|v| text(v, &[]))
+                            .collect::<Vec<_>>(),
+                        &row.result,
+                    )
+            })
+        {
+            Some("step 36 disagrees with the saved T1K alleles. Regenerate the summary".to_owned())
+        } else if optitype.is_some() && !agrees && !suffix_agrees {
+            Some(match comparison.and_then(|row| text(row, &["agree"])) {
+                Some("no") => "T1K and OptiType disagree".to_owned(),
+                _ => "OptiType did not corroborate the T1K call".to_owned(),
+            })
+        } else if locus.and_then(|l| get(l, &["withheld_from_pharmcat"]))
+            == Some(&Value::Bool(true))
+        {
+            Some("T1K's result was withheld from PharmCAT".to_owned())
+        } else if locus.and_then(|l| get(l, &["low_confidence"])) == Some(&Value::Bool(true)) {
+            Some("T1K's result is low confidence".to_owned())
+        } else if alleles.len() == 1 && agrees && agreement.is_some() && !corroborated {
+            Some("step 36 lacks proof of two OptiType calls. Rerun step 36 and regenerate the summary".to_owned())
+        } else if !complete && !lone_positive {
+            Some("T1K did not resolve two alleles".to_owned())
+        } else {
+            None
+        };
+        if let Some(mut why) = gap {
+            if state == "present" {
+                why.push_str("; T1K observed this marker, with the result unresolved");
+            }
+            ctx.leave_out(&gene, &marker, &why);
+            continue;
+        }
+        let state = if alleles.len() == 1 && corroborated {
+            let diplotype = step36.and_then(|row| row.result.split_once('/'));
+            match diplotype {
+                Some((first, second)) if first == second && first.starts_with('*') => {
+                    if first == risk { "present" } else { "absent" }
+                }
+                _ => "uncertain",
+            }
+        } else {
+            state
+        };
         let present = match state {
             "present" => true,
             "absent" => false,
             _ => {
                 ctx.leave_out(
                     &gene,
-                    &format!("HLA-{allele}"),
-                    "T1K's typing could not say whether it is present",
+                    &marker,
+                    "the HLA typing could not say whether the marker is present",
                 );
                 continue;
             }
         };
-        let marker = format!("HLA-{allele}");
-        let locus = list(hla, &["loci"])
-            .iter()
-            .find(|l| text(l, &["gene"]) == Some(gene.as_str()));
-        let alleles: Vec<Value> = locus
-            .map(|l| list(l, &["alleles"]).to_vec())
-            .unwrap_or_default();
-        let low = locus.and_then(|l| get(l, &["low_confidence"])) == Some(&Value::Bool(true));
+        if lone_positive {
+            ctx.leave_out(
+                &gene,
+                &format!("{gene} second allele"),
+                "T1K did not resolve the second allele",
+            );
+        }
         let association = text(a, &["association"]).unwrap_or_default();
         let citation = text(a, &["citation"]).unwrap_or_default();
-        let found = if present { "detected" } else { "not detected" };
+        let found = if lone_positive {
+            "detected in a T1K allele. The second allele is unresolved"
+        } else if present {
+            "detected"
+        } else {
+            "not detected"
+        };
         let pmids: Vec<Value> = text(a, &["pmids"])
             .unwrap_or_default()
             .split(',')
@@ -908,7 +1520,11 @@ fn hla_facts(ctx: &mut Ctx<'_>, summary: &Value) {
         if !pmids.is_empty() {
             put(&mut evidence, "pmids", Value::Array(pmids));
         }
-        put(&mut evidence, "tools", Value::Array(vec![s("T1K")]));
+        let mut tools = vec![s("T1K")];
+        if corroborated {
+            tools.push(s("OptiType"));
+        }
+        put(&mut evidence, "tools", Value::Array(tools));
         let fact = obj([
             ("id", s(&fact_id("hla", &gene, &marker))),
             ("category", s("hla")),
@@ -932,13 +1548,17 @@ fn hla_facts(ctx: &mut Ctx<'_>, summary: &Value) {
             (
                 "confidence",
                 obj([
-                    ("level", s(if low { "low" } else { "medium" })),
+                    ("level", s("medium")),
                     (
                         "basis",
-                        s(if low {
-                            "T1K typing from reads, flagged low confidence"
+                        s(if lone_positive {
+                            "T1K observed this marker on one reported allele. The second allele is unresolved."
+                        } else if corroborated {
+                            "T1K typing corroborated by OptiType and accepted by step 36"
+                        } else if passed {
+                            "T1K typing from reads, accepted by step 36"
                         } else {
-                            "T1K typing from reads"
+                            "T1K typing from reads; no step 36 decision available"
                         }),
                     ),
                 ]),
@@ -1193,8 +1813,8 @@ fn apoe_fact(ctx: &mut Ctx<'_>, summary: &Value) -> bool {
 }
 
 /// Lp(a) from step 46 (the KIV-2 count) and step 42's two LPA sites. Only
-/// what was read goes in: a site with no step 42 row is not cited, the risk
-/// allele count needs a called site, and with neither a KIV-2 count nor a
+/// what was read goes in: a site with no step 42 row is not cited, the rs10455872
+/// G count needs a called genotype, and with neither a KIV-2 count nor a
 /// called site there is no fact. `None` when written, else why not.
 fn lpa_fact(ctx: &mut Ctx<'_>, summary: &Value) -> Option<&'static str> {
     let Some(lpa) = section(summary, "lpa") else {
@@ -1233,14 +1853,19 @@ fn lpa_fact(ctx: &mut Ctx<'_>, summary: &Value) -> Option<&'static str> {
     }
     let mut value = obj([]);
     let mut parts = Vec::new();
-    if !called.is_empty() {
-        let n = int(get(lpa, &["risk_alleles"])).unwrap_or(0);
+    if let Some(n) = og_summary::lpa::evidence(lpa).g_copies {
         put(&mut value, "risk_alleles", Value::Int(n));
         parts.push(format!(
-            "{n} risk allele{} at {}",
-            if n == 1 { "" } else { "s" },
-            called.join(" and ")
+            "{n} G {} at {}",
+            if n == 1 { "copy" } else { "copies" },
+            og_summary::lpa::G_MARKER
         ));
+    }
+    let c_called = called.iter().any(|rsid| rsid == og_summary::lpa::C_MARKER);
+    if c_called {
+        parts.push(
+            "rs3798220 genotype observed; association varies across study populations".to_owned(),
+        );
     }
     if let Some(c) = copies {
         put(&mut value, "kiv2_copies", Value::Float(c));
@@ -1255,7 +1880,7 @@ fn lpa_fact(ctx: &mut Ctx<'_>, summary: &Value) -> Option<&'static str> {
             kiv2.push_str(&format!(" (95% interval {lo} to {hi})"));
         }
         if text(lpa, &["class"]) == Some("low") {
-            kiv2.push_str(", a low count; low counts go with a high Lp(a)");
+            kiv2.push_str(", a low total count associated with higher Lp(a) on average");
         }
         parts.push(kiv2);
     } else {
@@ -1287,26 +1912,27 @@ fn lpa_fact(ctx: &mut Ctx<'_>, summary: &Value) -> Option<&'static str> {
         obj([
             ("level", s("E2")),
             ("native", s("replicated association with effect size")),
-            ("pmids", Value::Array(vec![Value::Int(20032323)])),
+            (
+                "pmids",
+                Value::Array(vec![Value::Int(20032323), Value::Int(27831500)]),
+            ),
         ]),
     );
     let basis = if copies.is_some() {
         "KIV-2 count is a read-depth estimate with an interval"
     } else {
-        "the two LPA sites only; the KIV-2 count was not estimated"
+        "observed LPA marker genotypes only"
     };
     put(
         &mut fact,
         "confidence",
         obj([("level", s("medium")), ("basis", s(basis))]),
     );
-    put(
-        &mut fact,
-        "limitations",
-        Value::Array(vec![s(
-            "A research estimate from read depth; Lp(a) itself is measured in blood.",
-        )]),
-    );
+    let mut limitations = vec![s("A blood test measures Lp(a).")];
+    if c_called {
+        limitations.push(s(og_summary::lpa::C_MARKER_CAVEAT));
+    }
+    put(&mut fact, "limitations", Value::Array(limitations));
     put(&mut fact, "sensitivity", obj([("level", s("normal"))]));
     put(&mut fact, "origin", origin(summary, "lpa", "46"));
     ctx.push(fact);
@@ -1890,9 +2516,9 @@ pub fn build(
         vcf_only: !reads,
         left_out: Vec::new(),
     };
-    clinvar_facts(&mut ctx, sample, dir, &summary, declared == "female");
-    pgx_facts(&mut ctx, dir, &summary);
-    hla_facts(&mut ctx, &summary);
+    clinvar_facts(&mut ctx, sample, dir, &summary);
+    pgx_facts(&mut ctx, sample, dir, &summary);
+    hla_facts(&mut ctx, sample, dir, &summary);
     prs_facts(&mut ctx, &summary);
     let apoe = apoe_fact(&mut ctx, &summary);
     let lpa = lpa_fact(&mut ctx, &summary);
@@ -1991,4 +2617,41 @@ pub fn build(
         doc,
         warnings: ctx.warnings,
     })
+}
+
+#[cfg(test)]
+mod trans_id_tests {
+    use super::*;
+
+    #[test]
+    fn reassigns_a_cited_id_when_only_an_earlier_pair_has_a_free_endpoint() {
+        let endpoints = [["A", "B"], ["C", "D"], ["A", "C"], ["B", "D"], ["B", "C"]];
+        let mut assigned = HashMap::new();
+        let reserved = HashSet::new();
+        for pair in 0..4 {
+            assert!(assign_trans_id(
+                pair,
+                &endpoints,
+                &mut assigned,
+                &reserved,
+                &mut HashSet::new()
+            ));
+        }
+        assert_eq!(assigned.len(), 4);
+        assert_eq!(assigned.values().copied().collect::<HashSet<_>>().len(), 4);
+        assert!(
+            assigned
+                .iter()
+                .all(|(id, pair)| endpoints[*pair].contains(id))
+        );
+        let before = assigned.clone();
+        assert!(!assign_trans_id(
+            4,
+            &endpoints,
+            &mut assigned,
+            &reserved,
+            &mut HashSet::new()
+        ));
+        assert_eq!(assigned, before);
+    }
 }

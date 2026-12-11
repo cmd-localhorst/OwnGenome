@@ -72,6 +72,15 @@ require_image() {
   done
 }
 
+# The refresh writes this marker before replacing any shared ClinVar files.
+require_clinvar_ready() {
+  local genome=$1 marker="$1/clinvar/.refresh-incomplete"
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    printf 'ERROR: ClinVar refresh is incomplete. Run ./scripts/setup.sh --refresh clinvar %q\n' "$genome" >&2
+    return 1
+  fi
+}
+
 # The marker survives argument expansion, even when the caller masks the
 # status of $(cpath ...). run_in rejects it before starting an engine.
 CPATH_ERROR=$'\x1fowngenome:cpath-error\x1f'
@@ -510,15 +519,13 @@ source_of() {
 # downloads folder, so a rerun, another install sharing OG_DOWNLOADS or
 # another use of the same data does not download it again; og setup prune
 # deletes the kept downloads later. With SETUP_KEEP_DOWNLOADS=false
-# (setup.sh --no-keep-downloads) each is deleted here instead, with the
-# checksum fetch saved beside it.
+# (setup.sh --no-keep-downloads) remove each download and its companion
+# files, even when only the partial download or checksum is still present.
+# Use the same destination lock as fetch, including for the absence check.
 done_with() {
   [ "${SETUP_KEEP_DOWNLOADS:-true}" = false ] || return 0
-  local f
-  for f in "$@"; do
-    [ -e "$f" ] || continue
-    rm -rf -- "$f" "${f}.part" "${f}.checksum" && echo "  Deleted the raw download ${f} (SETUP_KEEP_DOWNLOADS=false)."
-  done
+  [ "$#" -gt 0 ] || return 0
+  og_setup fetch --cleanup "$@"
 }
 
 # --- Pinned data files ----------------------------------------------------------
@@ -592,6 +599,16 @@ install_vep_cache() {
 lock_acquire() {
   local lock=$1 pid stale
   until mkdir "$lock" 2>/dev/null; do
+    if [ ! -d "$lock" ]; then
+      # A holder can release the directory between mkdir and this check.
+      if mkdir "$lock" 2>/dev/null; then
+        break
+      fi
+      if [ ! -d "$lock" ]; then
+        printf 'ERROR: Cannot create lock directory %s.\n' "$lock" >&2
+        return 1
+      fi
+    fi
     pid=$(cat "${lock}/pid" 2>/dev/null || true)
     stale=false
     if [ -n "$pid" ]; then

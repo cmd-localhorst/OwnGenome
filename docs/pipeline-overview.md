@@ -13,7 +13,7 @@
 | **Repeat Expansions** | Huntington's, Fragile X, ALS and the other disorders at STRchive's 82 disease loci | 9, 9b |
 | **Blood Groups** | ABO, RhD, RhCE, Kell, Duffy, Kidd, MNS, Lutheran, Diego, Dombrock, Colton, the platelet antigens HPA-1 to -6 and -15 and the neutrophil antigens HNA-1, -3, -4 and -5, predicted from the genome (opt-in) | 41 |
 | **MUC1 VNTR (ADTKD-MUC1)** | Frameshifts inside the MUC1 coding repeat, which no standard caller sees, read by VNtyper with its sensitivity at the sample's depth (opt-in; needs the BAM) | 52 |
-| **Lp(a)** | A genetically high Lp(a): the LPA KIV-2 repeat count from read depth and the risk variants rs10455872 and rs3798220 (opt-in; needs the BAM) | 46 |
+| **Lp(a)** | LPA KIV-2 repeat count from read depth and the rs10455872 and rs3798220 markers (opt-in; needs the BAM) | 46 |
 | **Ancestry & Haplogroups** | Mitochondrial haplogroup (with an mtDNA contamination check), Y-chromosome haplogroup and Y-STR repeat counts in FamilyTreeDNA's order (opt-in), consanguinity check, projection onto a 1000 Genomes reference panel, admixture fractions and a chromosome painting against an 80-population panel (opt-in), the nearest ancient populations on a PCA of the AADR (opt-in) | 11, 12, 26, 26b, 37, 44, 45 |
 | **Telomere Length** | Relative telomere content estimation from WGS reads | 10 |
 | **Mitochondrial** | Heteroplasmy detection, mitochondrial disease variants | 12, 20 |
@@ -24,7 +24,7 @@
 | **Traits** | Lactase persistence, caffeine, alcohol flush, bitter taste, earwax, pigmentation, APOE and other replicated variants, each row citing its primary paper | 42 |
 | **Archaic Ancestry** | The Neanderthal and Denisovan shares and the segments carried, with IBDmix against the Altai and Vindija Neanderthals and the Altai Denisovan (opt-in) | 43 |
 | **Viral DNA** | Inherited integrated HHV-6 and the DNA of 23 human viruses (herpesviruses, HPV, HBV, HIV-1, polyomaviruses and others) in the reads that do not map to the human genome, with phiX as the lab control (opt-in) | 47 |
-| **Mobile Elements** | Alu, L1 and SVA insertions the reference lacks, each genotyped as one or two copies, and three SVA insertions known to cause disease (FKTN, TAF1, BBS1) read as seen, call filtered out (a call MEGAnE flagged), not seen or not assessed (opt-in; needs the BAM) | 50 |
+| **Mobile Elements** | Alu, L1 and SVA insertions absent from the reference, including calls with unresolved dosage. Checks three catalog sites (FKTN, TAF1, BBS1) and reports `nearby call (unconfirmed)`, `call filtered out`, `not seen` or `not assessed` (opt-in, requires the BAM) | 50 |
 | **Mosaic Alterations** | Large gains, losses and copy-neutral loss of heterozygosity on chr1 to chr22 in a share of the blood cells, with the cell fraction (opt-in; mosaic loss of Y and X are step 33's) | 51 |
 
 ## Pipeline Overview

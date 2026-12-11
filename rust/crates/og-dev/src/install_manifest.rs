@@ -319,7 +319,7 @@ fn hex(h: Sha256) -> String {
         })
 }
 
-fn sha_of(bytes: &[u8]) -> String {
+pub(crate) fn sha_of(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     hex(h)

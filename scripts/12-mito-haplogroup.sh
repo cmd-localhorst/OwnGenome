@@ -36,9 +36,13 @@ rm -f "$CHECK" "${CHECK%.txt}.html" "$FASTA"
 if [ -f "$MUTECT2" ]; then
   SOURCE=Mutect2
   echo "Input: Mutect2 chrM calls of step 20 (${MUTECT2})"
-  # PASS records, one allele per record.
-  run_in --cpus 1 --memory 1g "${BCFTOOLS_IMAGE}" bash -euo pipefail -c \
-    'bcftools view -f PASS "$1" | bcftools norm -m-any -Oz -o "$2" && bcftools index -f -t "$2"' \
+  # Split only after recovering the per-ALT filter mask from the raw VCF.
+  # shellcheck disable=SC2016  # The container bash expands $1 and $2.
+  run_in --cpus 1 --memory 1g -v "${PGP_ROOT}/scripts/lib/mito-pass-alleles.awk:/mito-pass-alleles.awk:ro" \
+    "${BCFTOOLS_IMAGE}" bash -euo pipefail -c \
+    'gzip -dc "$1" | awk -f /mito-pass-alleles.awk | bcftools norm -m-any -Ou \
+       | bcftools view -i "INFO/OG_MITO_PASS=1" -Ou \
+       | bcftools annotate -x INFO/OG_MITO_PASS -Oz -o "$2" && bcftools index -f -t "$2"' \
     _ "$(cpath "$MUTECT2")" "$(cpath "$CHRM")"
 elif [ -f "$VCF" ]; then
   SOURCE=DeepVariant
@@ -105,8 +109,8 @@ if [ -s "$CHECK" ]; then
   # Columns by header name; haplocheck quotes its values.
   awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) { h = $i; gsub(/"/, "", h); c[h] = i }; next }
     NR == 2 { s = $c["Contamination Status"]; l = $c["Contamination Level"]; gsub(/"/, "", s); gsub(/"/, "", l)
-              print "Contamination (haplocheck): " s " (level " l ")" }' "$CHECK"
-  echo "  YES: two mtDNA haplogroups are mixed in the reads, so another person's DNA is likely in the sample."
+              print "Contamination (haplocheck): " s " (level " l ")"
+              if (s == "YES") print "Haplocheck found evidence of mixed mitochondrial lineages. The origin of disease-associated variants is unresolved." }' "$CHECK"
   echo "  Report: ${CHECK}"
 else
   echo "Contamination (haplocheck): not checked (needs step 20's Mutect2 calls)"

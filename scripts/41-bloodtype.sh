@@ -15,18 +15,18 @@
 # that file's .tbi; it is the same code as the BLOODTYPE Nextflow processes.
 # A prediction from the DNA, not a serological typing.
 #
-# Input:  vcf/<sample>.vcf.gz; the reference (REF_FASTA) with its .fai;
+# Input:  vcf/<sample>.vcf.gz, or a VCF/gVCF path as the second argument;
+#         the reference (REF_FASTA) with its .fai;
 #         aligned/<sample>_sorted.bam with its .bai
 #         (ALIGN_DIR as for the other BAM steps), optional: without it RhD is
-#         not determined, sites the VCF has no record for are read as
-#         reference with confidence medium, and a system with no record at
-#         any of its sites is not assessed.
+#         not determined. Sites with no genotype remain unknown even with
+#         BAM coverage.
 # Output: bloodtype/<sample>_bloodtype.tsv           one row per system
 #         bloodtype/<sample>_bloodtype_evidence.tsv  what the VCF and the reads said per site
 #         bloodtype/<sample>_bloodtype_depth.tsv     samtools bedcov over the sites and RHD (with a BAM)
 set -euo pipefail
 
-SAMPLE=${1:?Usage: $0 <sample_name>}
+SAMPLE=${1:?Usage: $0 <sample_name> [VCF_OR_GVCF]}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
@@ -34,7 +34,9 @@ validate_sample "$SAMPLE"
 require_image OG_IMAGE SAMTOOLS_IMAGE BCFTOOLS_IMAGE
 
 S="${GENOME_DIR}/${SAMPLE}"
-VCF="${S}/vcf/${SAMPLE}.vcf.gz"
+VCF=${2:-"${S}/vcf/${SAMPLE}.vcf.gz"}
+GVCF="${S}/vcf/${SAMPLE}.g.vcf.gz"
+COMPANION=
 BAM="${S}/${ALIGN_DIR:-aligned}/${SAMPLE}_sorted.bam"
 OUTDIR="${S}/bloodtype"
 TABLE="${OUTDIR}/${SAMPLE}_bloodtype.tsv"
@@ -46,6 +48,18 @@ echo "=== Blood groups (predicted from the genome): ${SAMPLE} ==="
 for f in "$VCF" "$REF_FASTA" "${REF_FASTA}.fai"; do
   [ -f "$f" ] || { echo "ERROR: File not found: ${f}" >&2; exit 1; }
 done
+if [ -z "${2:-}" ] && [ -f "$GVCF" ] && [ ! -f "${VCF}.tbi" ] && [ ! -f "${VCF}.csi" ]; then
+  # The companion's pair check needs the VCF's index. Without one, the VCF
+  # is read from the start below, as it is without a companion.
+  echo "NOTICE: ${VCF} has no index, so the companion ${GVCF} is not used."
+elif [ -z "${2:-}" ] && [ -f "$GVCF" ]; then
+  # shellcheck source=lib/companion-input.sh
+  . "$(dirname "$0")/lib/companion-input.sh"
+  trap cleanup_input_validation EXIT
+  prepare_variant_inputs "$VCF" "$GVCF"
+  VCF=$CHECKED_VCF
+  if [ -n "$CHECKED_GVCF" ]; then COMPANION=$(cpath "$CHECKED_GVCF"); fi
+fi
 echo "VCF: ${VCF}"
 mkdir -p "$OUTDIR"
 rm -f "$TABLE" "$EVIDENCE" "$DEPTH" "$NORM" "${NORM}.tbi" "${OUTDIR}/targets.bed" "${OUTDIR}/contigs.txt" "${OUTDIR}/rhd.bed"
@@ -99,12 +113,29 @@ echo "[2/3] The VCF's records around the marker sites, left-aligned (bcftools no
 # The BLOODTYPE process runs the same commands before og.
 # shellcheck disable=SC2016  # the program's $ belong to the inner bash and awk
 NORM_PROG='
-  MARKERS=$1 VCF=$2 REF=$3 W=$4 OUT=$5 DECLARE=$9
+  MARKERS=$1 VCF=$2 REF=$3 W=$4 OUT=$5 DECLARE=$9 COMPANION=${10}
   grep -v "^#" "$MARKERS" | tail -n +2 \
     | awk -F "\t" -v OFS="\t" "$6" | sort -k1,1 -k2,2n | awk -F "\t" -v OFS="\t" "$7" > "$W/bt_windows.bed"
   cut -f1 "$REF.fai" > "$W/bt_ref_contigs.txt"
   awk -F "\t" "NR == FNR {c[\$1] = 1; next} \$1 in c" "$W/bt_ref_contigs.txt" "$W/bt_windows.bed" > "$W/bt_on_ref.bed"
   awk -F "\t" "NR == FNR {c[\$1] = 1; next} !(\$1 in c)" "$W/bt_ref_contigs.txt" "$W/bt_windows.bed" > "$W/bt_off_ref.bed"
+  if [ -n "$COMPANION" ]; then
+    region_flag=-T
+    for x in csi tbi; do
+      if [ -f "$VCF.$x" ]; then
+        if [ ! "$VCF" -nt "$VCF.$x" ]; then region_flag=-R; fi
+        break
+      fi
+    done
+    bcftools query -u "$region_flag" "$W/bt_windows.bed" -f "[%GT\n]" "$VCF" > "$W/bt_primary_gt.txt"
+    if awk -F "[|]" -v phased=0 "/^[0-9]+[|][0-9]+\$/ && \$1 != \$2 {phased = 1} END {exit !phased}" "$W/bt_primary_gt.txt"; then
+      echo "Using the primary VCF to preserve phased blood-group genotypes."
+    else
+      echo "Using the companion gVCF for blood-group genotype evidence."
+      VCF=$COMPANION
+    fi
+    rm -f "$W/bt_primary_gt.txt"
+  fi
   SEL=-T OVERLAP=--targets-overlap HDR=$VCF
   for x in csi tbi; do
     if [ -f "$VCF.$x" ]; then
@@ -158,7 +189,7 @@ DECLARE_AWK='function need(k, t) {if (!(k in d)) {d[k] = 1; a[++na] = "##" k t "
   END {for (i = 1; i <= nh; i++) print h[i]; for (i = 1; i <= na; i++) print a[i]; if (c != "") print c; for (i = 1; i <= nr; i++) print r[i]}'
 run_in -v "${PGP_ROOT}/assets:/pgp-assets:ro" --cpus 1 --memory 2g "$BCFTOOLS_IMAGE" bash -euo pipefail -c "$NORM_PROG" \
   _ /pgp-assets/bloodtype_markers.tsv "$(cpath "$VCF")" "$REF_FASTA_C" "$O" "$(cpath "$NORM")" "$WINDOWS_AWK" "$MERGE_AWK" \
-  "$CONTIG_AWK" "$DECLARE_AWK"
+  "$CONTIG_AWK" "$DECLARE_AWK" "$COMPANION"
 [ -s "$NORM" ] || { echo "ERROR: no left-aligned VCF written (${NORM})" >&2; exit 1; }
 echo "[3/3] Blood group rules (og bloodtype report)..."
 run_in -v "${PGP_ROOT}/bin:/pgp-bin:ro" -v "${PGP_ROOT}/assets:/pgp-assets:ro" --cpus 1 --memory 2g "$OG_IMAGE" \

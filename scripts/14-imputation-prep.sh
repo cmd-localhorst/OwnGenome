@@ -15,6 +15,9 @@ SAMPLE=${1:?Usage: $0 <sample_name>}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/companion-input.sh
+. "$(dirname "$0")/lib/companion-input.sh"
+trap cleanup_input_validation EXIT
 validate_sample "$SAMPLE"
 VCF="${GENOME_DIR}/${SAMPLE}/vcf/${SAMPLE}.vcf.gz"
 GVCF="${GENOME_DIR}/${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz"
@@ -24,39 +27,45 @@ MIS_DIR="${OUTPUT_DIR}/mis_ready"
 
 echo "=== Imputation Prep: ${SAMPLE} ==="
 
-for f in "$VCF" "${VCF}.tbi"; do
-  if [ ! -f "$f" ]; then
-    echo "ERROR: File not found: ${f}" >&2
-    exit 1
-  fi
-done
-
+if [ ! -f "$VCF" ]; then
+  echo "ERROR: File not found: ${VCF}" >&2
+  exit 1
+fi
+if ! variant_input_index "$VCF" >/dev/null; then
+  echo "ERROR: No Tabix or CSI index found for ${VCF}" >&2
+  exit 1
+fi
+if [ -n "$IMPUTATION_SITES" ] && [ ! -f "$IMPUTATION_SITES" ]; then
+  echo "ERROR: IMPUTATION_SITES needs ${IMPUTATION_SITES}." >&2
+  exit 1
+fi
 mkdir -p "$MIS_DIR"
 
-INPUT_C="/genome/${SAMPLE}/vcf/${SAMPLE}.vcf.gz"
 if [ -n "$IMPUTATION_SITES" ]; then
-  for f in "$IMPUTATION_SITES" "$GVCF" "${GVCF}.tbi"; do
-    if [ ! -f "$f" ]; then
-      echo "ERROR: IMPUTATION_SITES needs ${f}; step 03 writes the gVCF." >&2
-      exit 1
-    fi
-  done
+  prepare_variant_inputs "$VCF" "$GVCF" required "$OUTPUT_DIR"
+  GVCF=$CHECKED_GVCF
+else
+  prepare_variant_inputs "$VCF" "" optional "$OUTPUT_DIR"
+fi
+INPUT_C=$(cpath "$CHECKED_VCF")
+if [ -n "$IMPUTATION_SITES" ]; then
   SITES_C=$(cpath "$IMPUTATION_SITES") || exit 2
   echo "Input: the sites in ${IMPUTATION_SITES}, genotyped from ${GVCF}"
-  # gvcf2vcf expands the reference blocks over the panel sites (one 0/0 record
-  # per base, the base from the reference); -T keeps the panel sites,
-  # --trim-alt-alleles drops the <*> allele, and a no-call (./.) is dropped.
+  # Keep the panel VCF private to this invocation. An empty selection
+  # must fail before the chromosome loop can replace or remove outputs.
+  INPUT_C=$(cpath "${CHECKED_INPUT_DIR}/${SAMPLE}.panel_sites.vcf.gz")
   # shellcheck disable=SC2016  # $1 to $4 belong to the inner bash
   run_in --cpus 2 --memory 8g \
+    -v "${PGP_ROOT}/scripts/lib/gvcf-panel-sites.sh:/gvcf-panel-sites.sh:ro" \
     "${BCFTOOLS_IMAGE}" \
     bash -euo pipefail -c '
-      bcftools convert --gvcf2vcf -f "$1" -R "$2" -Ou "$3" \
-        | bcftools view -T "$2" --trim-alt-alleles -i "GT!=\"mis\"" -Oz -o "$4.part" --write-index=tbi
-      mv -f "$4.part" "$4"
-      mv -f "$4.part.tbi" "$4.tbi"' \
-    _ "${REF_FASTA_C}" "$SITES_C" "/genome/${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz" \
-      "/genome/${SAMPLE}/imputation/${SAMPLE}.panel_sites.vcf.gz"
-  INPUT_C="/genome/${SAMPLE}/imputation/${SAMPLE}.panel_sites.vcf.gz"
+      bash /gvcf-panel-sites.sh "$1" "$2" "$3" \
+        | bcftools view -Oz -o "$4" --write-index=tbi
+      if ! bcftools index -s "$4" | awk '\''$3 > 0 && $1 ~ /^chr([1-9]|1[0-9]|2[0-2]|X)$/ {found=1} END {exit !found}'\''; then
+        echo "ERROR: IMPUTATION_SITES selected no usable records on chr1-22 or chrX. Use the normalized chr-named GRCh38 coordinates." >&2
+        exit 1
+      fi' \
+    _ "${REF_FASTA_C}" "$SITES_C" "$(cpath "$GVCF")" "$INPUT_C"
 elif [ -f "$GVCF" ]; then
   echo "Input: ${VCF} (variant sites only). Set IMPUTATION_SITES to the panel's site list"
   echo "  to add the sites where you match the reference, genotyped from ${GVCF}."
@@ -93,7 +102,6 @@ run_in --cpus 2 --memory 2g \
       mv -f "${part}.tbi" "${final}.tbi"
     done' \
   _ "$INPUT_C" "/genome/${SAMPLE}/imputation/mis_ready" "$SAMPLE" "${CHROMS[@]}"
-rm -f "${OUTPUT_DIR}/${SAMPLE}.panel_sites.vcf.gz" "${OUTPUT_DIR}/${SAMPLE}.panel_sites.vcf.gz.tbi"
 
 echo "=== Imputation prep complete ==="
 echo "MIS-ready VCFs: ${MIS_DIR}/${SAMPLE}_chr{1-22,X}.vcf.gz"

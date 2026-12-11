@@ -71,7 +71,11 @@ for s in GRSPAN GRSWAP GRNOSPAN; do
   in_genome "$BCFTOOLS_IMAGE" bash -c "bcftools view -Oz -o '${s}/vcf/${s}.vcf.gz' '${s}/vcf/${s}.vcf' && bcftools index -t '${s}/vcf/${s}.vcf.gz'"
   in_genome "$SAMTOOLS_IMAGE" bash -c "samtools sort -o '${s}/aligned/${s}_sorted.bam' '${s}/aligned/${s}.sam' && samtools index '${s}/aligned/${s}_sorted.bam'"
   check "${s}: the BAM is indexed" test -s "${G}/${s}/aligned/${s}_sorted.bam.bai"
+  check "${s}: the TAS2R38 fixture has a validated companion pair" \
+    bind_fixture_pair "$s" "Both products of the TAS2R38 genotype fixture" reference-genotype-rules/chr7.fa.fai
 done
+check "GRREF: the reference-only fixture has a validated companion pair" \
+  fixture_variant_mate GRREF "Empty variants-only mate of the reference-only TAS2R38 fixture" reference-genotype-rules/chr7.fa.fai
 check_eq "GRSPAN: 80 reads in the BAM" "$(sam view -c GRSPAN/aligned/GRSPAN_sorted.bam 2>/dev/null)" 80
 check_eq "GRSPAN: the gVCF genotypes at the three sites" \
   "$(bcf query -r chr7:141972804,chr7:141972905,chr7:141973545 -f '[%GT]\n' GRSPAN/vcf/GRSPAN.g.vcf.gz 2>/dev/null | tr '\n' ' ')" "0/1 0/1 0/1 "

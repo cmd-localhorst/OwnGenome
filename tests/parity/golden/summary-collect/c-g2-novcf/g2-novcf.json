@@ -267,7 +267,7 @@
       "genotypes": "A/G",
       "gq": "40",
       "phase": ".",
-      "result": "G1/G1",
+      "result": "2 G1 copies",
       "status": "called",
       "reading": "r",
       "ancestry": "African",
@@ -280,7 +280,7 @@
        "source": null,
        "text": "G2 (rs71785313) not read: no VCF of the sample in this folder.",
        "result": ".",
-       "reading": "The G1 result above stands on its own."
+       "reading": "2 G1 copies detected. The combined APOL1 genotype is unresolved."
       }
      }
     ]

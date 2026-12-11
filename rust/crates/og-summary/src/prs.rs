@@ -144,16 +144,18 @@ pub type TableRow = [String; 16];
 /// VCF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Genotypes {
-    /// Records with a genotype whose every allele is called.
+    /// Positions with a genotype whose every allele is called.
     pub called: u64,
-    /// Of those, the records whose every allele is the reference (0/0, 0|0, 0).
+    /// Of those, the positions whose calls are all reference (0/0, 0|0, 0).
     pub hom_ref: u64,
 }
 
 impl Genotypes {
-    /// Counts the first sample's GT of each record of a VCF, gzipped or not.
+    /// Counts the first sample's calls at distinct positions in a sorted VCF.
     pub fn read(path: &str) -> Result<Self, String> {
         let mut g = Genotypes::default();
+        let (mut chrom, mut pos) = (String::new(), String::new());
+        let mut hom_ref_at_pos = false;
         let mut lines = text_lines(path)?;
         let mut line = String::new();
         while lines
@@ -175,9 +177,16 @@ impl Genotypes {
             if alleles.iter().any(|a| a.is_empty() || *a == ".") {
                 continue;
             }
-            g.called += 1;
-            if alleles.iter().all(|a| *a == "0") {
-                g.hom_ref += 1;
+            let hom_ref = alleles.iter().all(|a| *a == "0");
+            if f[0] != chrom || f[1] != pos {
+                f[0].clone_into(&mut chrom);
+                f[1].clone_into(&mut pos);
+                g.called += 1;
+                g.hom_ref += u64::from(hom_ref);
+                hom_ref_at_pos = hom_ref;
+            } else if hom_ref_at_pos && !hom_ref {
+                g.hom_ref -= 1;
+                hom_ref_at_pos = false;
             }
         }
         Ok(g)

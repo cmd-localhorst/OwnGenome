@@ -243,10 +243,25 @@ pub fn saved_secondary_findings(dir: &Path) -> io::Result<Option<bool>> {
 /// Read the current preference. On older runs the recorded launcher command
 /// can still be the only record of the opt-out.
 pub fn secondary_findings_enabled(dir: &Path) -> io::Result<bool> {
-    if let Some(value) = saved_secondary_findings(dir)? {
+    secondary_findings_enabled_where(dir, |_| Ok(true))
+}
+
+/// Apply the caller's path policy to both sources of the preference.
+pub fn secondary_findings_enabled_where(
+    dir: &Path,
+    allows: impl Fn(&Path) -> io::Result<bool>,
+) -> io::Result<bool> {
+    if allows(&dir.join(PREFERENCE))?
+        && let Some(value) = saved_secondary_findings(dir)?
+    {
         return Ok(value);
     }
-    let status = read_run_status(&dir.join("logs/run_status.tsv"))?;
+    let path = dir.join("logs/run_status.tsv");
+    let status = if allows(&path)? {
+        read_run_status(&path)?
+    } else {
+        None
+    };
     Ok(status.is_none_or(|status| {
         if let Some(value) = status.meta.get("cpsr_secondary_findings") {
             return value != "false";

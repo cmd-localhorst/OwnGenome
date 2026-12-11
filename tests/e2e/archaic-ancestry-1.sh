@@ -48,14 +48,16 @@ covered() {
       s = ($2 > f ? $2 : f); e = ($3 < t ? $3 : t); if (e > s) n += e - s } END {print n + 0}' \
     "${G}/$1/archaic/$1_archaic_segments.tsv" 2>/dev/null
 }
-# gvcf BED OUT: a one-sample gVCF with a confident reference block over each
-# chr22 interval of the BED (0-based, half-open).
+# gvcf BED OUT VCF: a reference block over each chr22 interval of the BED
+# (0-based, half-open), with the mate's sequence dictionary and sample name.
 gvcf() {
-  { printf '##fileformat=VCFv4.2\n##contig=<ID=chr22,length=50818468>\n##ALT=<ID=*,Description="Any other allele">\n'
+  { printf '##fileformat=VCFv4.2\n'
+    dk "$BCFTOOLS_IMAGE" bcftools view -h "$3" | grep '^##contig='
+    printf '##ALT=<ID=*,Description="Any other allele">\n'
     printf '##INFO=<ID=END,Number=1,Type=Integer,Description="End of the block">\n'
     printf '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype quality">\n'
     printf '##FORMAT=<ID=MIN_DP,Number=1,Type=Integer,Description="Lowest depth in the block">\n'
-    printf '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n'
+    printf '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t%s\n' "$(dk "$BCFTOOLS_IMAGE" bcftools query -l "$3")"
     awk -F'\t' 'BEGIN {OFS = "\t"} $1 == "chr22" {print "chr22", $2 + 1, ".", "N", "<*>", 0, ".", "END=" $3, "GT:GQ:MIN_DP", "0/0:50:30"}' "$1" | sort -k2,2n
   } > "${2%.gz}"
   dk "$BCFTOOLS_IMAGE" bcftools view -Oz -o "$2" "${2%.gz}"
@@ -66,6 +68,8 @@ sample() {
   cp "$2" "${G}/$1/vcf/$1.vcf.gz"; cp "$3" "${G}/$1/vcf/$1.g.vcf.gz"
   dk "$BCFTOOLS_IMAGE" bcftools index -t -f "${G}/$1/vcf/$1.vcf.gz"
   dk "$BCFTOOLS_IMAGE" bcftools index -t -f "${G}/$1/vcf/$1.g.vcf.gz"
+  check "$1: the variant calls and synthetic reference blocks form a validated pair" \
+    bind_fixture_pair "$1" "Fixture variant calls and the synthetic reference mask for this sample"
 }
 step() { run_step 43-archaic.sh "$1"; check_step_exit "43-archaic.sh ($1)"; }
 
@@ -138,7 +142,7 @@ printf '#### Step 43 archaic table (GRCh37 chr22)\n\n%s s to install, %s on disk
 
 # --- HG002 ------------------------------------------------------------------------------
 dk "$BCFTOOLS_IMAGE" bcftools view -r chr22 -Oz -o "${T}/hg002.vcf.gz" "$TRUTH"
-gvcf "$CONFIDENT" "${T}/hg002.g.vcf.gz"
+gvcf "$CONFIDENT" "${T}/hg002.g.vcf.gz" "${T}/hg002.vcf.gz"
 H="${SAMPLE}ar"
 sample "$H" "${T}/hg002.vcf.gz" "${T}/hg002.g.vcf.gz"
 step "$H"
@@ -207,7 +211,7 @@ check "with the Neanderthal line of the summary" has "Neanderthal: $(kv "$P" nea
 dk "$BCFTOOLS_IMAGE" bcftools sort -Oz -o "${T}/common.vcf.gz" "${T}/common.vcf"
 # COMMON is the reference wherever it carries no ALT: one block over chr22.
 printf 'chr22\t0\t50818468\n' > "${T}/chr22.bed"
-gvcf "${T}/chr22.bed" "${T}/common.g.vcf.gz"
+gvcf "${T}/chr22.bed" "${T}/common.g.vcf.gz" "${T}/common.vcf.gz"
 C="${SAMPLE}arc"
 sample "$C" "${T}/common.vcf.gz" "${T}/common.g.vcf.gz"
 step "$C"

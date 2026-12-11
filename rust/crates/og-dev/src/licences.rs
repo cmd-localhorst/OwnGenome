@@ -23,7 +23,7 @@
 //! link htslib and htscodecs (C, built by `hts-sys`). Their licences
 //! (MIT, BSD-3-Clause, Unicode-3.0 and others) ask that a binary carry their
 //! notices, so every release ships the file this verb writes
-//! (`rust/og.sh build`, `.github/workflows/release.yml`).
+//! (`rust/og.sh build`, `.github/workflows/publish-release.yml`).
 //!
 //! For each target it asks `cargo metadata --filter-platform TRIPLE` for the
 //! resolved graph (`--target-no-default` adds `--no-default-features`, as the

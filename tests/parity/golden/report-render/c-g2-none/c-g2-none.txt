@@ -35,8 +35,8 @@
   x (X rs1): A/A. r (PMID p)
   Each reading is what the cited studies found on average in the people they studied, not a diagnosis. A row marked ancestry reads differently in other populations; its note says how. Notes per row: traits/S_traits.tsv
   Genotype rules (several sites read together; traits/S_genotype_rules.tsv):
-    kidney (APOL1 rs1): G0/G0. r (PMID 1)
-      With G2 (rs71785313): G0/G0 (no G2 call). G2 (rs71785313): no G2 deletion among the VCF's calls. No G1 and no G2 copy: no APOL1 kidney risk copy. No G2 deletion was called, but this VCF has no reference blocks, so a G2 copy at a position with no reads would not show.
+    kidney (APOL1 rs1): 0 G1 copies. r (PMID 1)
+      With G2 (rs71785313): not read. G2 (rs71785313) is unresolved because the variant-only VCF has no record over the deletion span. 0 G1 copies detected. The combined APOL1 genotype is unresolved.
 
 ## Steps Not Run
 ---

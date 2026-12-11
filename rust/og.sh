@@ -95,7 +95,11 @@ rust_tree_hash() {
 EMBEDDED_ASSETS=(
   assets/imprinted_regions.tsv
   assets/acmg_sf.tsv
+  assets/acmg_sf_extra_spans.tsv
+  assets/carrier_genes.tsv
   assets/cpsr_acmg_primary.txt
+  assets/ownhealth/sensitive_genes.tsv
+  bin/cn_loci.tsv
 )
 
 # Hash the source object IDs without writing to the checkout's object
@@ -333,8 +337,9 @@ install() {
   build
 }
 
-# These references are read at runtime. Keep the binary build independent
-# of the files' contents, while requiring a complete release checkout.
+# These references are read at runtime and must be in a complete release
+# checkout. bin/cn_loci.tsv is also embedded (EMBEDDED_ASSETS): the couple
+# screen compiles in its CYP21A2 Q318X site.
 require_runtime_assets() {
   local asset
   for asset in assets/par_grch38.bed bin/cn_loci.tsv; do

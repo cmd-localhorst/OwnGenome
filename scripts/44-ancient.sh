@@ -30,6 +30,9 @@ SAMPLE=${1:?Usage: $0 <sample_name>}
 GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/companion-input.sh
+. "$(dirname "$0")/lib/companion-input.sh"
+trap cleanup_input_validation EXIT
 validate_sample "$SAMPLE"
 require_image BCFTOOLS_IMAGE OG_IMAGE EIGENSOFT_IMAGE
 
@@ -40,7 +43,15 @@ if [ "$PANEL" = none ] || [ ! -s "${PANEL}/DONE" ]; then
 fi
 S="${GENOME_DIR}/${SAMPLE}"
 GVCF="${S}/vcf/${SAMPLE}.g.vcf.gz"
+VCF="${S}/vcf/${SAMPLE}.vcf.gz"
 OUTDIR="${S}/ancient"
+for f in "$GVCF" "$REF_FASTA" "${REF_FASTA}.fai"; do
+  [ -f "$f" ] || { echo "ERROR: File not found: ${f}. Step 44 reads the gVCF of step 3 (a variant-only VCF cannot tell a reference match from a site without reads)." >&2; exit 1; }
+done
+[ -f "$VCF" ] || { echo "ERROR: File not found: ${VCF}" >&2; exit 1; }
+mkdir -p "$OUTDIR"
+prepare_variant_inputs "$VCF" "$GVCF" required "$OUTDIR"
+GVCF=$CHECKED_GVCF
 WORK="${OUTDIR}/work"
 RELEASE=$(awk -F'\t' '$1 == "release" {print $2}' "${PANEL}/DONE")
 
@@ -51,9 +62,6 @@ echo "  Input:  ${GVCF}"
 echo "  Panel:  ${PANEL}"
 echo "  Output: ${OUTDIR}/"
 echo "============================================"
-for f in "$GVCF" "${GVCF}.tbi" "$REF_FASTA" "${REF_FASTA}.fai"; do
-  [ -f "$f" ] || { echo "ERROR: File not found: ${f}. Step 44 reads the gVCF of step 3 (a variant-only VCF cannot tell a reference match from a site without reads)." >&2; exit 1; }
-done
 P=$(cpath "$PANEL")
 W=$(cpath "$WORK")
 O=$(cpath "$OUTDIR")

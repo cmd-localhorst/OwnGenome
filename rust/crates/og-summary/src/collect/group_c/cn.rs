@@ -225,7 +225,12 @@ pub fn smn_reading(smn1: Option<i128>) -> String {
 /// A copy-aware marker table (metric, value) beside a count; a table that
 /// is not there or has no known status reads as not assessed, with the
 /// reason in its message.
-pub fn read_marker_table(path: &str, step: &str, key: &str) -> Value {
+pub(super) fn read_marker_table(
+    path: &str,
+    step: &str,
+    key: &str,
+    index: &super::super::scan::FolderIndex,
+) -> Value {
     let m = MARKERS
         .iter()
         .find(|m| m.key == key)
@@ -251,7 +256,7 @@ pub fn read_marker_table(path: &str, step: &str, key: &str) -> Value {
                 .collect(),
         )
     };
-    if !crate::is_file(path) {
+    if !index.is_file(path) {
         out.insert(
             "message",
             format!(
@@ -355,7 +360,7 @@ pub fn parascopy(c: &Ctx<'_>) -> Out {
         .or_else(|| {
             [&hp, &ip, &cp, &dp]
                 .into_iter()
-                .find(|f| crate::is_file(&f.path))
+                .find(|f| c.index.is_file(&f.path))
                 .cloned()
         })
     else {
@@ -406,7 +411,7 @@ pub fn parascopy(c: &Ctx<'_>) -> Out {
         loci.push(parascopy_locus(n, &f.path, catalog.get(n))?);
     }
     let opt = |f: &Found, read: fn(&str) -> Result<Value, String>| -> Result<Value, String> {
-        if crate::is_file(&f.path) {
+        if c.index.is_file(&f.path) {
             read(&f.path)
         } else {
             Ok(Value::Null)
@@ -430,6 +435,7 @@ pub fn parascopy(c: &Ctx<'_>) -> Out {
                 &c.path(&format!("paralogs/{sm}_smn1_marker.tsv")),
                 "35",
                 "SMN1_27134",
+                c.index,
             ),
         )
         .set("rows", count(nrows))

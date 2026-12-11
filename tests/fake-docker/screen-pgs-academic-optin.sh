@@ -9,6 +9,8 @@
 #   - PRS_ACADEMIC with another value than true or false is refused.
 # shellcheck source=../../scripts/ci/fake-docker/lib.sh
 . "${REPO_ROOT:?}/scripts/ci/fake-docker/lib.sh"
+
+use_output_hook
 # shellcheck source=../../versions.env
 . "${REPO_ROOT}/versions.env"
 
@@ -58,7 +60,6 @@ export FAKE_DOWNLOAD_DIR="${CASE_WORK}/downloads" FETCH_TRIES=1 FETCH_WAIT=0
 mkdir -p "$FAKE_DOWNLOAD_DIR"
 for id in $ACADEMIC; do printf '%b' "$BODY" | gzip -nc > "${FAKE_DOWNLOAD_DIR}/${id}_hmPOS_GRCh38.txt.gz"; done
 
-use_output_hook
 cat > "${CASE_WORK}/hook-prs" <<'HOOK'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -70,11 +71,11 @@ case " $* " in
   *" prs format "*)
     out=$(val --out); alleles=$(val --alleles)
     mkdir -p "$out"; : > "${out}/PGS000018.txt.gz"
-    printf 'chr20\t100\tA\nchr20\t100\tG\n' > "$alleles" ;;
+    printf 'chr20\t100\tA\tG\n' > "$alleles" ;;
   *" prs table "*)
     out=$(val --out)
     printf 'Condition\tPGS_ID\tScore_SUM\tVariants_Matched\tVariants_Total\tMatched_Pct\tPercentile\tAncestry_Group\tChrX\tAmbiguous\tApplies_To\tSex_Check\tInput\n' > "$out"
-    printf 'Coronary artery disease\tPGS000018\t1\t1\t1\t100.0\tNA\tNA\t0\t0\t\t\tgvcf\n' >> "$out" ;;
+    printf 'Coronary artery disease\tPGS000018\t1\t1\t1\t100.0\tNA\tNA\t0\t0\t\t\tvcf\n' >> "$out" ;;
   *" bcftools "*)
     printf '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tsample1\nchr20\t100\t.\tA\tG\t.\t.\t.\tGT\t0/1\n' ;;
 esac

@@ -36,11 +36,16 @@ LOG=${FAKE_DOCKER_LOG:-/dev/null}
 ARGV=$(printf '%q ' "$@")
 record_to() {
   # Scatter workers share log files. Keep each complete call on its own line.
-  local target=$1 msg=$2 lock=0
+  local target=$1 msg=$2 lock=0 args=$ARGV
+  # Installer names vary per process. Keep run comparisons stable while
+  # leaving the name visible in the actual shutdown calls.
+  if [[ "$msg" == run\ image=* && "$args" =~ [[:space:]]--name[[:space:]]og-setup-[0-9]+-[0-9]+-[0-9]+[[:space:]] ]]; then
+    args=${args/"${BASH_REMATCH[0]}"/ }
+  fi
   if { [ ! -e "$target" ] || [ -f "$target" ]; } && command -v flock >/dev/null; then lock=1; fi
   {
     if [ "$lock" -eq 1 ]; then flock 9 || return; fi
-    printf "%s\n" "$msg :: $ARGV" >&9
+    printf "%s\n" "$msg :: $args" >&9
   } 9>>"$target"
 }
 record() { record_to "$LOG" "$1"; }

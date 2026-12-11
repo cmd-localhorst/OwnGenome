@@ -22,6 +22,8 @@
 #      inside the chain's gap), give the same chrM records: each MT position
 #      moves to the rCRS through the chrM chain and the gap site is dropped
 #      with its count printed.
+#   4. The output declares its source and all probes have FILTER '.', including
+#      a nuclear ALT call and the m.1555 ALT call.
 #
 # Needs docker. Run: bash tests/test_chip_to_vcf_mt.sh
 # It replaces tests/test_chip_to_vcf_mt.py.
@@ -88,7 +90,7 @@ write_fasta() {
 setup_genome() {
   local g=$1 n1 nx ny mt c
   mkdir -p "$g/reference_hg19" "$g/reference" "$g/liftover"
-  n1=$(sequence "$SHORT" 7)
+  n1=$(sequence "$SHORT" 7 "101=A")
   nx=$(sequence "$SHORT" 8)
   ny=$(sequence "$SHORT" 9)
   mt=$(sequence "$MT_LEN" 11 "$FIXED")
@@ -118,15 +120,15 @@ run_script() {
   return "$rc"
 }
 
-# records DIR: CHROM POS REF ALT GT of each record of the VCF, in DIR/records.
+# records DIR: CHROM POS REF ALT GT FILTER of each record, in DIR/records.
 records() {
   docker run --rm -v "$1:/g:ro" "$IMG" bcftools query \
-    -f '%CHROM\t%POS\t%REF\t%ALT\t[%GT]\n' /g/S1/vcf/S1.vcf.gz > "$1/records"
+    -f '%CHROM\t%POS\t%REF\t%ALT\t[%GT]\t%FILTER\n' /g/S1/vcf/S1.vcf.gz > "$1/records"
 }
 
 # check_mt NAME DIR
 check_mt() {
-  local name=$1 g=$2 pos ref got
+  local name=$1 g=$2 pos ref got header st
   for pos in 73 1555 3243; do
     ref=$(cut -c "$pos" "$g/mt.txt")
     got=$(awk -F'\t' -v p="$pos" '$1 == "chrM" && $2 == p { print $3 }' "$g/records")
@@ -142,6 +144,19 @@ check_mt() {
   st=0
   [ "$got" = "G 1" ] || st=1
   check "${name}: m.1555 A>G is the alt call" "$st" "$got"
+
+  st=0
+  # Step 06 uses its unfiltered mode only when no record is marked PASS.
+  awk -F'\t' '
+    $6 != "." { filtered = 1 }
+    $1 == "chr1" && $2 == 101 && $3 == "A" && $4 == "G" && ($5 == "0/1" || $5 == "1/0") { nuclear++ }
+    $1 == "chrM" && $2 == 1555 && $3 == "A" && $4 == "G" && $5 == "1" { mito++ }
+    END { exit (filtered || nuclear != 1 || mito != 1) }' "$g/records" || st=1
+  check "${name}: both nuclear and chrM ALT calls are present and every probe is unfiltered" "$st" "$(cat "$g/records")"
+  st=0
+  header=$(docker run --rm -v "$g:/g:ro" "$IMG" bcftools view -h /g/S1/vcf/S1.vcf.gz) &&
+    grep -Fxq '##source=OwnGenome-chip-to-vcf' <<< "$header" || st=1
+  check "${name}: converted chip provenance is in the VCF header" "$st"
 }
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/chip-mt.XXXXXX")

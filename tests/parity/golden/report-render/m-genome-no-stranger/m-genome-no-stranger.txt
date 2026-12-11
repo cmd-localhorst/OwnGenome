@@ -35,7 +35,7 @@
 ## Repeat Expansions (ExpansionHunter)
 ---
   Loci in output: 2
-  Stranger (step 9b) did not run: no locus is marked as normal or expanded.
+  Stranger (step 9b) did not run. No Stranger grades are available.
   Repeat-expansion calls from short reads can be wrong at some loci, and a long expansion cannot be sized. Disease thresholds: docs/results/structural-and-repeats.md.
 
 ## Mosaic loss of chromosome Y or X

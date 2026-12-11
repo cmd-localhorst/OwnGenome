@@ -738,6 +738,18 @@ impl Run {
         want: &str,
         err: &mut dyn Write,
     ) -> bool {
+        self.fetch_using(url, dest, kind, want, err, fetch::fetch)
+    }
+
+    fn fetch_using(
+        &self,
+        url: &str,
+        dest: &Path,
+        kind: &str,
+        want: &str,
+        err: &mut dyn Write,
+        fetch: fn(&Fetch, &Knobs, &mut dyn Write) -> Result<fetch::Done, ()>,
+    ) -> bool {
         let env = self.vars.lookup();
         let knobs = match Knobs::from(&env) {
             Ok(k) => k,
@@ -772,7 +784,7 @@ impl Run {
             source: row.as_ref().map(|(l, _)| l.as_str()),
             prune: row.as_ref().and_then(|(_, p)| p.as_deref()),
         };
-        fetch::fetch(&r, &knobs, err).is_ok()
+        fetch(&r, &knobs, err).is_ok()
     }
 
     /// `_get URL -` of common.sh with its errors discarded: the body, or

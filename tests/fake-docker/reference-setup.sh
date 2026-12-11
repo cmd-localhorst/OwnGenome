@@ -12,6 +12,8 @@
 # The fake curl serves the files of FAKE_DOWNLOAD_DIR by base name.
 # shellcheck source=../../scripts/ci/fake-docker/lib.sh
 . "${REPO_ROOT:?}/scripts/ci/fake-docker/lib.sh"
+
+use_output_hook
 # lib.sh points every other case at a made-up reference URL; this one tests
 # the default.
 unset REF_FASTA_URL REF_FASTA_MD5 REF_FAI_MD5

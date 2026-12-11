@@ -104,10 +104,11 @@ pub const CSS: &str = r#"
 /// Rules after [`CSS`] in the same `<style>` element, for reading on a phone
 /// and from the keyboard: the skip link shows only with the focus; the
 /// research-only line under the title; everything in `main` (the header,
-/// the cards, the table cells, the manifest) wraps long words such as paths,
-/// coordinates, a commit or a sample name, and sections and cards shrink to
-/// the screen; each table
-/// scrolls inside its region; the contents fold under 900 px and show
+/// the cards, the manifest, and the table cells in print) wraps long words
+/// such as paths, coordinates, a commit or a sample name, and sections and
+/// cards shrink to the screen. On a screen up to 900 px wide, table cells keep
+/// words and numbers whole and each table scrolls inside its region; a wider
+/// screen keeps the desktop tables as they were. The contents fold under 900 px and show
 /// without their summary line above it where the browser can style
 /// `::details-content` (elsewhere the summary opens them); a printout keeps
 /// whole tables and leaves out the skip link and the contents.
@@ -120,6 +121,13 @@ pub const READING: &str = r#"  .skip { position: absolute; left: 8px; top: -60px
   .sec, .card { min-width: 0; }
   .tscroll { overflow-x: auto; max-width: 100%; }
   .tscroll:focus-visible { outline: 2px solid var(--accent); }
+  @media screen and (max-width: 900px) {
+    /* Keep words and numbers whole when sizing columns; a token longer
+       than about 24rem still wraps. A wider screen keeps the desktop
+       tables, which fit their card. */
+    .tscroll th, .tscroll td { max-width: 24rem; overflow-wrap: break-word; }
+  }
+  @media screen and (max-width: 700px) { .layout { padding: 12px; } .card { padding: 16px; } }
   .toc-fold > summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 8px 0; }
   @media (max-width: 900px) { .toc-fold .toc-title { display: none; } }
   @media (min-width: 901px) { .toc-fold { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; } }

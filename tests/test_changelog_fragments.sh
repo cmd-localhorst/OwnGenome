@@ -143,6 +143,111 @@ bash "$FRAG" --repo "$T" join > /dev/null 2>&1 || bad "could not plant the relea
 g commit -q -m 'chore: join the changelog fragments'
 expect 0 "check: the release pull request that joins fragments may add bullets" check "$JBASE"
 
+start c5
+put nextflow.config $'manifest {\n    version = "0.8.2"\n}'
+put changelog.d/joined.md '- Joined at release.'
+g commit -q -m 'main with a pending fragment'
+JBASE=$(g rev-parse HEAD)
+bash "$FRAG" --repo "$T" join > /dev/null 2>&1 || bad "could not plant the release join"
+perl -0pi -e 's/^## Unreleased\n/## Unreleased\n\n## 1.0.0\n/m' "${T}/CHANGELOG.md"
+g add CHANGELOG.md
+put nextflow.config $'manifest {\n    version = "1.0.0"\n}'
+put UPGRADING.md 'Upgrade to 1.0.'
+g commit -q -m 'chore: prepare the 1.0.0 release'
+expect 0 "check: release notes and version files can join existing fragments" check "$JBASE"
+put scripts/step.sh 'echo unrelated'
+g commit -q -m 'fix: another user-facing change'
+expect 1 "check: unrelated code still needs a fragment on a release branch" check "$JBASE"
+cause "add a fragment"
+
+start c6
+put nextflow.config $'manifest {\n    version = "0.8.2"\n}'
+put changelog.d/on-main.md '- An earlier change.'
+g commit -q -m 'main with a pending fragment'
+JBASE=$(g rev-parse HEAD)
+put scripts/step.sh 'echo responsive report'
+put changelog.d/responsive.md $'- Keep report tables readable on phones.\n  - Preserve the desktop layout.'
+g commit -q -m 'fix: responsive report'
+bash "$FRAG" --repo "$T" join > /dev/null 2>&1 || bad "could not plant feature notes in the release join"
+perl -0pi -e 's/^## Unreleased\n/## Unreleased\n\n## 1.0.0\n/m' "${T}/CHANGELOG.md"
+g add CHANGELOG.md
+put nextflow.config $'manifest {\n    version = "1.0.0"\n}'
+g commit -q -m 'chore: prepare the 1.0.0 release'
+expect 0 "check: a release may join a fragment introduced by the same branch" check "$JBASE"
+JOIN=$(g rev-parse HEAD)
+put UPGRADING.md 'Upgrade to 1.0 after the join.'
+g commit -q -m 'chore: finish the release metadata'
+expect 0 "check: metadata may follow a branch fragment join" check "$JBASE"
+put scripts/step.sh 'echo a second user-facing change'
+g commit -q -m 'fix: a later user-facing change without a fragment'
+expect 1 "check: an earlier joined fragment does not cover a later user change" check "$JBASE"
+cause "add a fragment"
+g checkout -q --detach "$JBASE"
+g merge -q --no-ff --no-edit prc6 || bad "could not plant GitHub's release merge"
+expect 1 "check: GitHub's test merge does not cover the unnoted follow-up" check "$JBASE"
+cause "add a fragment"
+g checkout -q prc6
+put changelog.d/follow-up.md '- The step explains the follow-up.'
+g commit -q -m 'docs: note the follow-up'
+perl -0pi -e 's/^- Keep report tables readable on phones\./- The step explains the follow-up.\n- Keep report tables readable on phones./m' "${T}/CHANGELOG.md"
+g add CHANGELOG.md
+g rm -q changelog.d/follow-up.md
+g commit -q -m 'docs: join the follow-up into 1.0.0'
+expect 0 "check: a correctly noted and joined follow-up passes" check "$JBASE"
+g checkout -q -B partial "$JOIN"
+perl -0pi -e 's/^  - Preserve the desktop layout\.\n//m' "${T}/CHANGELOG.md"
+g add CHANGELOG.md
+g commit -q -m 'test: omit part of a joined fragment'
+expect 1 "check: a partial feature fragment in the release is refused" check "$JBASE"
+cause "add a fragment"
+
+start c7
+put nextflow.config $'manifest {\n    version = "0.8.2"\n}'
+put changelog.d/on-main.md '- An earlier change.'
+g commit -q -m 'main with a pending fragment'
+JBASE=$(g rev-parse HEAD)
+g branch prc7side
+put scripts/step.sh 'echo a change with an ordinary and a merge note'
+put changelog.d/ordinary.md '- The step changed.'
+g commit -q -m 'fix: change the step'
+g checkout -q prc7side
+put tests/c7.txt 'a side-branch change'
+g commit -q -m 'test: add a fixture'
+g checkout -q prc7
+g merge -q --no-ff --no-commit prc7side || bad "could not plant the merge"
+put changelog.d/merged.md $'- A note added during the merge.\n  - The merge-specific detail.'
+g commit -q -m 'merge: include a fragment'
+bash "$FRAG" --repo "$T" join > /dev/null 2>&1 || bad "could not join the merge-added fragment"
+perl -0pi -e 's/^## Unreleased\n/## Unreleased\n\n## 1.0.0\n/m' "${T}/CHANGELOG.md"
+g add CHANGELOG.md
+put nextflow.config $'manifest {\n    version = "1.0.0"\n}'
+g commit -q -m 'chore: prepare the 1.0.0 release'
+expect 0 "check: a complete merge-added fragment passes" check "$JBASE"
+perl -0pi -e 's/^  - The merge-specific detail\.\n//m' "${T}/CHANGELOG.md"
+g add CHANGELOG.md
+g commit -q -m 'test: drop the merge-specific detail'
+expect 1 "check: a partial merge-added fragment fails" check "$JBASE"
+cause "add a fragment"
+
+start c8
+put nextflow.config $'manifest {\n    version = "0.8.2"\n}'
+put changelog.d/on-main.md '- An earlier change.'
+g commit -q -m 'main with a pending fragment'
+JBASE=$(g rev-parse HEAD)
+put changelog.d/release-note.md $'- A branch note for the release.\n  - Its required detail.'
+g commit -q -m 'docs: add a release fragment'
+bash "$FRAG" --repo "$T" join > /dev/null 2>&1 || bad "could not join the metadata release note"
+perl -0pi -e 's/^## Unreleased\n/## Unreleased\n\n## 1.0.0\n/m' "${T}/CHANGELOG.md"
+g add CHANGELOG.md
+put nextflow.config $'manifest {\n    version = "1.0.0"\n}'
+g commit -q -m 'chore: prepare the 1.0.0 release'
+expect 0 "check: metadata release with a complete branch note passes" check "$JBASE"
+perl -0pi -e 's/^  - Its required detail\.\n//m' "${T}/CHANGELOG.md"
+g add CHANGELOG.md
+g commit -q -m 'test: drop part of the release note'
+expect 1 "check: metadata release still needs the entire branch note" check "$JBASE"
+cause "add a fragment"
+
 start d
 put tests/test_x.sh 'true'
 put .github/workflows/x.yml 'name: x'
@@ -179,17 +284,26 @@ g commit -q -m 'fix: a human commit on the bot branch'
 expect 1 "check: a human commit among bot commits needs a fragment" check "$BASE"
 
 # --- join ---------------------------------------------------------------
+start jside
+put tests/join-side.txt 'change on the side branch'
+GIT_COMMITTER_DATE='2026-12-01T09:00:00Z' g commit -q -m 'side branch'
 start j
 put changelog.d/older.md $'- Fragment from the first pull request.\n  - Its detail.'
 GIT_COMMITTER_DATE='2026-12-01T10:00:00Z' g commit -q -m first
+g merge -q --no-ff --no-commit prjside || bad "could not plant the merge that adds a fragment"
+put changelog.d/merge-added.md '- Fragment added during a merge.'
+GIT_COMMITTER_DATE='2026-12-01T10:30:00Z' g commit -q -m 'add a fragment while merging'
 put changelog.d/newer.md '- Fragment from the second pull request.'
 GIT_COMMITTER_DATE='2026-12-01T11:00:00Z' g commit -q -m second
-expect 0 "join: committed fragments join" join
-cause "joined 2 fragment(s)"
+start jrelease
+GIT_COMMITTER_DATE='2026-12-01T12:00:00Z' g merge -q --no-ff --no-edit prj || bad "could not plant the release merge"
+expect 0 "join: fragments added in ordinary and merge commits join" join
+cause "joined 3 fragment(s)"
 want=$(cat <<'CL'
 ### Every change
 
 - Fragment from the second pull request.
+- Fragment added during a merge.
 - Fragment from the first pull request.
   - Its detail.
 - Older change one.
@@ -199,7 +313,7 @@ want=$(cat <<'CL'
 CL
 )
 if grep -qzF -- "$want" "${T}/CHANGELOG.md"; then ok "join: newest first, before the older bullets, entry intact"; else bad "join: unexpected CHANGELOG.md: $(cat "${T}/CHANGELOG.md")"; fi
-if [ ! -e "${T}/changelog.d/older.md" ] && [ ! -e "${T}/changelog.d/newer.md" ] && [ -e "${T}/changelog.d/README.md" ]; then
+if [ ! -e "${T}/changelog.d/older.md" ] && [ ! -e "${T}/changelog.d/newer.md" ] && [ ! -e "${T}/changelog.d/merge-added.md" ] && [ -e "${T}/changelog.d/README.md" ]; then
   ok "join: the fragments are gone, README.md stays"
 else
   bad "join: fragments left behind: $(ls "${T}/changelog.d")"

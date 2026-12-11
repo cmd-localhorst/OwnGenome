@@ -18,6 +18,7 @@ OwnGenome was called Personal-Genome-Pipeline until November 2026.
   <a href="https://github.com/GeiserX/OwnGenome/actions/workflows/lint.yml"><img src="https://img.shields.io/github/actions/workflow/status/GeiserX/OwnGenome/lint.yml?style=flat-square&label=CI" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/GeiserX/OwnGenome?style=flat-square" alt="License"></a>
   <a href="https://github.com/GeiserX/OwnGenome/stargazers"><img src="https://img.shields.io/github/stars/GeiserX/OwnGenome?style=flat-square&logo=github" alt="GitHub Stars"></a>
+  <a href="https://owndata.club/projects/owngenome/"><img src="https://owndata.club/assets/badge/member.svg" alt="Member of OwnDataClub"></a>
 </p>
 
 This pipeline takes raw sequencing data (FASTQ/BAM/VCF) from any vendor and runs the [analysis steps of a default run](https://geiserx.github.io/OwnGenome/pipeline-overview/#what-a-default-run-covers) to produce a full genomic profile: variant calling, pharmacogenomics, structural variants, cancer predisposition screening, polygenic risk scores, ancestry estimation, telomere length, mitochondrial analysis, and more. Everything runs locally in Docker containers, each with a hard memory limit.
@@ -94,6 +95,7 @@ The full documentation is at **https://geiserx.github.io/OwnGenome/**, one page 
 - [WES guide](https://geiserx.github.io/OwnGenome/wes-guide/): whole exome input
 - [Chip data guide](https://geiserx.github.io/OwnGenome/chip-data-guide/): 23andMe, MyHeritage and AncestryDNA files
 - [Variant caller benchmarking](https://geiserx.github.io/OwnGenome/benchmarking/): the alternative callers compared
+- [HG002 variant-calling accuracy](docs/accuracy.md) for short reads on GRCh38
 - [Common issues and FAQ](https://geiserx.github.io/OwnGenome/faq/) and [Troubleshooting](https://geiserx.github.io/OwnGenome/troubleshooting/)
 - [Lessons learned](https://geiserx.github.io/OwnGenome/lessons-learned/), [Tool selection rationale](https://geiserx.github.io/OwnGenome/tool-rationale/), [Glossary](https://geiserx.github.io/OwnGenome/glossary/), [Resources](https://geiserx.github.io/OwnGenome/resources/)
 - [Why run locally?](https://geiserx.github.io/OwnGenome/why-local/): cost comparison, privacy and security

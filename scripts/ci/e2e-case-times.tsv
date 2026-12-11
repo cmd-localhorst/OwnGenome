@@ -118,6 +118,7 @@ i411-chrm-shifted-ref-2-nextflow	shard	69	-
 i411-nf-vcfanno-ops-1-score-tiers	shard	37	-
 i411-sf-mechanism-1-acmg-lof	shard	40	-
 ibd-segments-1	shard	239	-
+input-validation-synthetic	shard	5	-
 live-server-1-weblog	shard	18	-
 lpa-1	shard	42	-
 mei-1	shard	862	-

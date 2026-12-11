@@ -24,11 +24,33 @@ fn root() -> PathBuf {
         .unwrap()
 }
 
-fn scratch(name: &str) -> PathBuf {
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
     let d = std::env::temp_dir().join(format!("og-setup-core-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
-    d.canonicalize().unwrap()
+    Scratch(d.canonicalize().unwrap())
 }
 
 fn setup_sh() -> PathBuf {
@@ -981,7 +1003,7 @@ fn an_installer_refuses_a_symlink_in_place_of_its_lock_file() {
             "--test-threads=1",
             "--nocapture",
         ])
-        .env(CHILD, &d)
+        .env(CHILD, d.as_os_str())
         .env("PGP_ROOT", root())
         .env("OG_DOWNLOADS", d.join("dl"))
         .env("SETUP_DISK_CHECK", "false")
@@ -1078,13 +1100,11 @@ fn check_child_stdin(test: &str, configure_neighbor: bool) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    probe
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"parent input\n")
-        .unwrap();
+    let written = probe.stdin.take().unwrap().write_all(b"parent input\n");
     let out = probe.wait_with_output().unwrap();
+    if let Err(error) = written {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     assert!(
         out.status.success(),
         "{}{}",

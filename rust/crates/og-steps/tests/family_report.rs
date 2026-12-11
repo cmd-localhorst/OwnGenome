@@ -312,6 +312,11 @@ fn prepare_writes_the_pedigrees_and_stops_on_a_bad_one() {
             TRIO.replace("mum\tfemale\t.\t.\tdad", "mum\tfemale\t.\t.\tkid"),
             "'dad' names 'mum' as partner, but 'mum' names 'kid'",
         ),
+        (
+            "two one-way declarations for the same partner",
+            "sample\tpartner\nkid\tmum\ndad\tmum\nmum\t.\n".to_owned(),
+            "'mum' is named as partner by both 'kid' and 'dad'",
+        ),
     ];
     for (i, (desc, text, msg)) in bad.iter().enumerate() {
         let d = Tmp::new(&format!("prepare-bad-{i}"));
@@ -319,6 +324,10 @@ fn prepare_writes_the_pedigrees_and_stops_on_a_bad_one() {
         assert!(
             rc == 2 && out.contains(msg),
             "prepare stops on {desc} (exit {rc}) and says so: {out}"
+        );
+        assert!(
+            !Path::new(&d.j("out")).exists(),
+            "prepare wrote files for {desc}"
         );
     }
     let d = Tmp::new("prepare-stops");

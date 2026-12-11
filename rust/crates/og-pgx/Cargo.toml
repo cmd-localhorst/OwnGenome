@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+og-clinvar.workspace = true
+og-vcf.workspace = true
 pycompat.workspace = true
 og-io.workspace = true
 

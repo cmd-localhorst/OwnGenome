@@ -405,6 +405,7 @@ fn main() -> ExitCode {
                 &mut std::io::stderr(),
             )),
             Some("lock-scores") => io(og_setup::lock::scores_lock_cli, &rest[1..]),
+            Some("lock-roh") => io(og_setup::lock::roh_lock_cli, &rest[1..]),
             Some("ported") => io(og_setup::install::ported_cli, &rest[1..]),
             Some("flags") => io(og_setup::install::flags_cli, &rest[1..]),
             Some("fetch") => io(og_setup::fetch::cli, &rest[1..]),

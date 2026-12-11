@@ -149,16 +149,16 @@ run v3.1.4 HEAD
 if [ "$rc" = 0 ]; then ok "the limit counts characters, not bytes (70,003 characters in 140,003 bytes pass)"; else bad "a 140,003-byte entry of 70,003 characters (exit ${rc}): ${err}"; fi
 
 # release.yml publishes what this script prints for the tag, as a release.
-WF="${REPO}/.github/workflows/release.yml"
+WF="${REPO}/.github/workflows/publish-release.yml"
 wf=$(sed 's/^[[:space:]]*//' "$WF")
 # shellcheck disable=SC2016 # the lines are workflow text, not shell to expand
-for want in 'scripts/ci/release-notes.sh "$TAG" > "${RUNNER_TEMP}/notes.md"' \
-            'body_path: ${{ runner.temp }}/notes.md' 'draft: false'; do
+for want in 'scripts/ci/release-notes.sh "$TAG" "$SHA" > "${RUNNER_TEMP}/notes.md"' \
+            'body_path: ${{ runner.temp }}/approved/notes.md' 'draft: false'; do
   if grep -qxF -- "$want" <<< "$wf"; then ok "release.yml: ${want}"; else bad "release.yml has no line '${want}'"; fi
 done
 if grep -qE '^draft: *true' <<< "$wf"; then bad "release.yml makes a draft"; else ok "release.yml makes no draft"; fi
 # What the job appends after the notes must fit the 2,000-character reserve.
-added=$(awk '/release-notes\.sh "\$TAG" > /{on = 1; next} on && /^[[:space:]]*\} >> /{exit} on {sub(/^[[:space:]]+/, ""); n += length + 1} END {print n + 0}' "$WF")
+added=$(awk '/release-notes\.sh "\$TAG" "\$SHA" > /{on = 1; next} on && /^[[:space:]]*\} >> /{exit} on {sub(/^[[:space:]]+/, ""); n += length + 1} END {print n + 0}' "$WF")
 if [ "$added" -gt 0 ] && [ "$added" -le 2000 ]; then ok "the og binaries paragraph fits the reserve (${added} of 2,000 characters)"; else bad "release.yml appends ${added} characters after the notes, over the 2,000 the limit keeps for it"; fi
 
 # The real page: the 1.0.0 cut needs this section, and its anchor is the one the notes link.

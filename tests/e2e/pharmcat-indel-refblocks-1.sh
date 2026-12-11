@@ -58,6 +58,8 @@ cp "$FX" "${D}/${P}.g.vcf"
 GENOME_DIR="$G" bcf view -Oz -o "${P}/vcf/${P}.g.vcf.gz" --write-index=tbi "${P}/vcf/${P}.g.vcf"
 GENOME_DIR="$G" bcf view -i 'GT="alt"' -Oz -o "${P}/vcf/${P}.vcf.gz" --write-index=tbi "${P}/vcf/${P}.g.vcf"
 rm -f "${D}/${P}.g.vcf"
+GENOME_DIR="$G" check "the reference-block fixture has a validated companion pair" \
+  bind_fixture_pair "$P" "Both files produced from the same synthetic PharmCAT reference-block fixture"
 check_eq "the variants-only VCF holds the one variant record" "$(GENOME_DIR="$G" vcf_count "${P}/vcf/${P}.vcf.gz")" 1
 
 # match_table FILE: chrom, position, gene and state (missing, call:<vcfCall>,

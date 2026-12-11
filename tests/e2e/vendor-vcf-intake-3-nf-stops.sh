@@ -40,44 +40,22 @@ check "the Ensembl copy has no chr-named contig with records" \
 sheet "${CASE_TMP}/ensembl.csv" "${INTAKE}/ensembl/${SAMPLE}.vcf.gz"
 nf_run ensembl "${CASE_TMP}/ensembl.csv" roh,mito_haplogroup
 LOG=$(cat "$NF_LOG")
-check "Ensembl names: the run fails" test "$NF_RC" -ne 0
-check "Ensembl names: the message names the sample and the file" \
-  has "Sample '${SAMPLE}': no contig in ${SAMPLE}.vcf.gz is named the chr way" "$LOG"
-check "Ensembl names: the message prints the rename command" has 'bcftools annotate --rename-chrs chr_map.txt' "$LOG"
-check "Ensembl names: no analysis task started" only_precheck
-check "Ensembl names: no haplogroup file published" test ! -e "${NF_OUT}/${SAMPLE}/mito"
-check "a failed run prints the failure message" has 'Pipeline failed' "$LOG"
-check "no onComplete handler error on a failed run" lacks 'Failed to invoke .workflow.onComplete. event handler' "$LOG"
-
-# The printed commands, run as printed in the file's folder.
-# (awk: Nextflow may print the error twice; the commands count once)
-grep -E '^    (for c in |echo "MT chrM"|bcftools )' "$NF_LOG" | sed 's/^    //' | awk '!seen[$0]++' > "${CASE_TMP}/printed.sh"
-echo "printed commands:"; sed 's/^/    /' "${CASE_TMP}/printed.sh"
-check_eq "four command lines printed" "$(grep -c . "${CASE_TMP}/printed.sh" || true)" 4
-(
-  cd "${INTAKE}/ensembl" || exit 1
-  eval "$bcftools_fn"
-  set -e
-  # shellcheck source=/dev/null
-  . "${CASE_TMP}/printed.sh"
-) > "${CASE_TMP}/printed.log" 2>&1
-check_eq "the printed commands exit 0" "$?" 0
-cat "${CASE_TMP}/printed.log"
-RENAMED="${INTAKE}/ensembl/${SAMPLE}.chr.vcf.gz"
-check "the printed commands wrote ${SAMPLE}.chr.vcf.gz and its index" test -s "$RENAMED" -a -s "${RENAMED}.tbi"
-
-sheet "${CASE_TMP}/renamed.csv" "$RENAMED"
-nf_run renamed "${CASE_TMP}/renamed.csv" roh,mito_haplogroup
-check_eq "renamed: nextflow run exits 0" "$NF_RC" 0
+check_eq "Ensembl names: pipeline normalizes the aliases" "$NF_RC" 0
 R="${NF_OUT}/${SAMPLE}"
-check_eq "renamed: ROH segments match the chr slice's" \
-  "$(grep -v '^#' "${R}/roh/${SAMPLE}_roh.txt" 2>/dev/null | md5sum)" \
-  "$(grep -v '^#' "${INTAKE}/chr-run/${SAMPLE}_roh.txt" 2>/dev/null | md5sum)"
-check_ge "renamed: ROH file has segments" "$(grep -c '^RG' "${R}/roh/${SAMPLE}_roh.txt" 2>/dev/null || true)" 1
-check_eq "renamed: haplogroup file matches the chr slice's" \
-  "$(md5sum < "${R}/mito/${SAMPLE}_haplogroup.txt" 2>/dev/null)" \
-  "$(md5sum < "${INTAKE}/chr-run/${SAMPLE}_haplogroup.txt" 2>/dev/null)"
-check_ge "renamed: haplogroup file has a call" "$(awk 'NR > 1' "${R}/mito/${SAMPLE}_haplogroup.txt" 2>/dev/null | grep -c . || true)" 1
+roh="${R}/roh/${SAMPLE}_roh.txt"
+chr_roh="${INTAKE}/chr-run/${SAMPLE}_roh.txt"
+haplogroup="${R}/mito/${SAMPLE}_haplogroup.txt"
+chr_haplogroup="${INTAKE}/chr-run/${SAMPLE}_haplogroup.txt"
+check "Ensembl names: ROH output is nonempty" test -s "$roh"
+check "chr slice: ROH output is nonempty" test -s "$chr_roh"
+check_eq "Ensembl names: ROH segments match the chr slice's" \
+  "$(grep -v '^#' "$roh" 2>/dev/null | md5sum)" \
+  "$(grep -v '^#' "$chr_roh" 2>/dev/null | md5sum)"
+check "Ensembl names: haplogroup output is nonempty" test -s "$haplogroup"
+check "chr slice: haplogroup output is nonempty" test -s "$chr_haplogroup"
+check_eq "Ensembl names: haplogroup matches the chr slice's" \
+  "$(md5sum < "$haplogroup" 2>/dev/null)" \
+  "$(md5sum < "$chr_haplogroup" 2>/dev/null)"
 
 # --- gVCF with pharmcat --------------------------------------------------------------
 # The chr slice plus two reference blocks, one per common style.
@@ -156,8 +134,8 @@ nf_run grch37 "${CASE_TMP}/grch37.csv" roh,mito_haplogroup
 LOG=$(cat "$NF_LOG")
 check "GRCh37 length: the run fails" test "$NF_RC" -ne 0
 check "GRCh37 length: the message names the sample and the build" \
-  has "Sample '${SAMPLE}': ${SAMPLE}\.vcf\.gz is not on GRCh38" "$LOG"
-check "GRCh37 length: the message gives both chr1 lengths" has 'chr1 length 249250621 \(GRCh38: 248956422\)' "$LOG"
+  has "${SAMPLE}\.vcf\.gz: chr1 length 249250621" "$LOG"
+check "GRCh37 length: the message gives both chr1 lengths" has 'chr1 length 249250621 differs from reference chr1 length 248956422' "$LOG"
 check "GRCh37 length: no analysis task started" only_precheck
 check "GRCh37 length: no ROH file published" test ! -e "${NF_OUT}/${SAMPLE}/roh"
 

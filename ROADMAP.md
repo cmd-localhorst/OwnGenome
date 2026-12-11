@@ -88,7 +88,7 @@ Released on 2026-07-01. These releases went to hardening and upgrades instead of
 
 ## v1.0.0 — One pipeline from the reads to the report, stable options and outputs
 
-The next release, and the first stable one. From 1.0.0 on, options, config keys, and output file names and formats change only in a backward-compatible way within 1.x; a breaking change waits for 2.0. What it ships beyond v0.8.2:
+The first stable release. From 1.0.0 on, options, config keys, and output file names and formats change only in a backward-compatible way within 1.x; a breaking change waits for 2.0. What it ships beyond v0.8.2:
 
 - [x] **One pipeline from FASTQ** — Nextflow runs fastp, minimap2 with read groups and duplicate marking, the indexcov sex check and DeepVariant with a gVCF, and a samplesheet row can also start from a BAM, a CRAM or a VCF. `run-all.sh` is a thin launcher of that pipeline ([docs/nextflow.md](docs/nextflow.md), [docs/parameters.md](docs/parameters.md))
 - [x] **A reference without ALT contigs** — GRCh38's no-ALT analysis set, and an optional copy with the false duplications masked (`setup.sh --masked-reference`), so depth at CYP2D6, MHC and KIR is real ([docs/00-reference-setup.md](docs/00-reference-setup.md), [docs/realignment.md](docs/realignment.md))
@@ -106,6 +106,12 @@ The next release, and the first stable one. From 1.0.0 on, options, config keys,
 - [x] **Interactive HTML dashboard** — step 24's single-page report: seven chapters with a table of contents, charts, a closing list of every gene and rsID the results name, and one section printable on its own; the live site adds a search box over the same list ([docs/24-html-report.md](docs/24-html-report.md))
 - [x] **Database refresh** — `setup.sh --refresh clinvar` fetches the latest ClinVar in place, a monthly issue lists which databases and images have a newer release, and `bin/og recheck` says which results a newer ClinVar or catalog would change ([docs/updating.md](docs/updating.md), [docs/recheck.md](docs/recheck.md))
 - [x] **Progress dashboard** — a live web page, not a terminal UI: the step map, the time left as a range, and alerts before a task runs out of memory or disk ([docs/live-site.md](docs/live-site.md), [docs/run-state.md](docs/run-state.md), [docs/alerts.md](docs/alerts.md))
+
+## Planned — v1.1 follow-ups
+
+Known limits deferred from v1.0.0 so they can be addressed without regressing existing benchmarks.
+
+- [ ] **Step 26b flat-map pericentromeric stretches (chr9)** — on the held-out S1 ancestry-painting benchmark (genomes 31 to 40), two genomes (33 and 34) lost the ~25 Mb flat-map block around chromosome 9's centromere (about 632 panel SNVs, 0.33 cM; ~7% of bases on the four benchmark chromosomes), pulling S1 held-out accuracy to 0.9567 (0.8929 and 0.9053 on those two genomes). Investigate handling low-recombination pericentromeric blocks without regressing S3/S4 accuracy, and judge any painter change on new seeds (genomes 41+) ([docs/research/ancestry-engine-benchmark.md](docs/research/ancestry-engine-benchmark.md))
 
 ## Planned — Multi-sample & joint analysis
 

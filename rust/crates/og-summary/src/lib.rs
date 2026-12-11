@@ -16,6 +16,7 @@
 
 pub mod callability;
 pub mod collect;
+pub mod lpa;
 pub mod mito;
 pub mod prs;
 pub mod publication;

@@ -131,7 +131,9 @@ if [ -n "$HOLE_SITE" ]; then
     }
     { print > kept }
     END { print dropped + 0 }')
-  gzip -f "${G}/${H}/vcf/${H}.g.vcf"
+  bcf view -Oz -o "${H}/vcf/${H}.g.vcf.gz" --write-index=tbi "${H}/vcf/${H}.g.vcf"
+  check "planted hole has a validated companion pair" \
+    fixture_variant_mate "$H" "Variant calls extracted from the fixture after planting the coverage hole"
   HOLE="$(cut -f1 <<< "$HOLE_SITE") ${HOLE_RECS}"
 fi
 read -r HOLE_ID HOLE_RECS <<< "$HOLE"
@@ -182,7 +184,9 @@ gzip -dc "$GVCF" | awk -F'\t' -v OFS='\t' -v pick="${CASE_TMP}/weak_site.txt" '
       print sid[j + 1], sp[j + 1], $2, end > pick
     }
     print
-  }' "${CASE_TMP}/called_chr20.tsv" - | gzip -c > "${G}/${K}/vcf/${K}.g.vcf.gz"
+  }' "${CASE_TMP}/called_chr20.tsv" - | bcf view -Oz -o "${K}/vcf/${K}.g.vcf.gz" --write-index=tbi -
+check "planted weak block has a validated companion pair" \
+  fixture_variant_mate "$K" "Variant calls extracted from the fixture after lowering the reference block GQ"
 read -r WEAK_ID WEAK_POS WEAK_FROM WEAK_TO < "${CASE_TMP}/weak_site.txt" 2>/dev/null
 echo "planted weak block: chr20:${WEAK_FROM:-?}-${WEAK_TO:-?} at GQ 3, over ${WEAK_ID:-no site} (${WEAK_POS:-?})"
 check "planted weak block: a block over a called chr20 site was found" test -n "${WEAK_ID:-}"

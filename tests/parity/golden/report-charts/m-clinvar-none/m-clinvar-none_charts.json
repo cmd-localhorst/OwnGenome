@@ -31,62 +31,62 @@
     {
      "id": "stars-3",
      "label": "3 stars",
-     "value": 2,
+     "value": 0,
      "low": null,
      "high": null,
      "chrom": null,
      "pos": null,
      "end": null,
-     "tone": "attention",
+     "tone": "muted",
      "anchor": "clinvar",
      "locus": null,
-     "detail": "2 hits with 3 review stars"
+     "detail": "0 hits with 3 review stars"
     },
     {
      "id": "stars-2",
      "label": "2 stars",
-     "value": 3,
+     "value": 0,
      "low": null,
      "high": null,
      "chrom": null,
      "pos": null,
      "end": null,
-     "tone": "attention",
+     "tone": "muted",
      "anchor": "clinvar",
      "locus": null,
-     "detail": "3 hits with 2 review stars"
+     "detail": "0 hits with 2 review stars"
     },
     {
      "id": "stars-1",
      "label": "1 star",
-     "value": 1,
+     "value": 0,
      "low": null,
      "high": null,
      "chrom": null,
      "pos": null,
      "end": null,
-     "tone": "attention",
+     "tone": "muted",
      "anchor": "clinvar",
      "locus": null,
-     "detail": "1 hit with 1 review star"
+     "detail": "0 hits with 1 review star"
     },
     {
      "id": "stars-0",
      "label": "0 stars",
-     "value": 2,
+     "value": 0,
      "low": null,
      "high": null,
      "chrom": null,
      "pos": null,
      "end": null,
-     "tone": "attention",
+     "tone": "muted",
      "anchor": "clinvar",
      "locus": null,
-     "detail": "2 hits with 0 review stars"
+     "detail": "0 hits with 0 review stars"
     }
    ],
    "not_drawn": [],
-   "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"chart\" data-chart=\"clinvar-stars\" viewBox=\"0 0 640 162\" width=\"100%\" role=\"img\" aria-label=\"ClinVar hits by review stars\"><title>ClinVar hits by review stars</title><a href=\"#clinvar\" data-mark=\"stars-4\"><title>4 stars: 0 hits with 4 review stars</title><text x=\"182\" y=\"25\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">4 stars</text><rect x=\"190\" y=\"12\" width=\"2\" height=\"18\" fill=\"#8a909b\"/><text x=\"198\" y=\"25\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">0</text></a><a href=\"#clinvar\" data-mark=\"stars-3\"><title>3 stars: 2 hits with 3 review stars</title><text x=\"182\" y=\"51\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">3 stars</text><rect x=\"190\" y=\"38\" width=\"260\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"456\" y=\"51\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">2</text></a><a href=\"#clinvar\" data-mark=\"stars-2\"><title>2 stars: 3 hits with 2 review stars</title><text x=\"182\" y=\"77\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">2 stars</text><rect x=\"190\" y=\"64\" width=\"390\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"586\" y=\"77\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">3</text></a><a href=\"#clinvar\" data-mark=\"stars-1\"><title>1 star: 1 hit with 1 review star</title><text x=\"182\" y=\"103\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">1 star</text><rect x=\"190\" y=\"90\" width=\"130\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"326\" y=\"103\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">1</text></a><a href=\"#clinvar\" data-mark=\"stars-0\"><title>0 stars: 2 hits with 0 review stars</title><text x=\"182\" y=\"129\" font-size=\"12\" text-anchor=\"end\" fill=\"currentColor\">0 stars</text><rect x=\"190\" y=\"116\" width=\"260\" height=\"18\" rx=\"3\" fill=\"#e0b94a\"/><text x=\"456\" y=\"129\" font-size=\"12\" text-anchor=\"start\" fill=\"currentColor\">2</text></a></svg>"
+   "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"chart\" data-chart=\"clinvar-stars\" viewBox=\"0 0 640 96\" width=\"100%\" role=\"img\" aria-label=\"ClinVar hits by review stars\"><title>ClinVar hits by review stars</title><rect x=\"1\" y=\"1\" width=\"638\" height=\"94\" rx=\"6\" fill=\"none\" stroke=\"#8a909b\" stroke-dasharray=\"6 4\"/><text x=\"320\" y=\"40\" font-size=\"14\" text-anchor=\"middle\" fill=\"currentColor\">No ClinVar hit in this sample.</text><text x=\"320\" y=\"64\" font-size=\"12\" text-anchor=\"middle\" fill=\"currentColor\">No hit is not an all-clear: the screen reads only the variants ClinVar lists.</text></svg>"
   }
  ]
 }

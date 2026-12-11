@@ -4,10 +4,13 @@
 //! `csv.DictReader(open(path), delimiter="\t")` reads it; a failure is the
 //! exception Python would have raised, which the report quotes.
 
-use crate::pyio::{PyErr, csv_error, lines, read_text, repr};
+use crate::pyio::{PyErr, csv_error, lines, read_text, repr, universal_newlines};
+use og_clinvar::{array_source, unverified_call};
+use og_vcf::Gt;
 use pycompat::csv::{DictReader, DictRow, Quoting};
 use pycompat::text::{lower, split, strip};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// The header (`None` for an empty input) and rows of a TSV text.
 fn dict_rows(text: &str) -> Result<(Option<Vec<String>>, Vec<DictRow>), PyErr> {
@@ -75,22 +78,58 @@ pub struct PypgxCall {
 
 /// `{gene: call}` from step 32's / PYPGX's summary TSV.
 pub fn read_pypgx(path: &str) -> Result<HashMap<String, PypgxCall>, PyErr> {
-    let (_, rows) = dict_rows(&read_text(path)?)?;
+    read_pypgx_with_marker(path).map(|(calls, _)| calls)
+}
+
+/// The same table, with the verified rs4244285-A dosage step 32 recorded
+/// for CYP2C19.
+///
+/// The dosage is the `Core_dosage` column: exactly `0`, `1` or `2`, and
+/// blank (or anything else) when step 32 verified none. `Defining_variants`
+/// is display text; it is read only for a saved summary that predates the
+/// `Core_dosage` column.
+pub(crate) fn read_pypgx_with_marker(
+    path: &str,
+) -> Result<(HashMap<String, PypgxCall>, Option<usize>), PyErr> {
+    let (header, rows) = dict_rows(&read_text(path)?)?;
+    let structured = header
+        .as_ref()
+        .is_some_and(|h| h.iter().any(|name| name == "Core_dosage"));
     let mut out = HashMap::new();
+    let mut core_dosage = None;
     for r in &rows {
         let gene = strip(cell(r, "Gene").unwrap_or(""), None);
         if !gene.is_empty() {
-            let get = |k| strip(cell(r, k).unwrap_or(""), None).to_owned();
+            let get = |k| strip(cell(r, k).unwrap_or(""), None);
+            let phenotype = get("Phenotype");
+            if gene == "CYP2C19" {
+                core_dosage = if structured {
+                    match get("Core_dosage") {
+                        "0" => Some(0),
+                        "1" => Some(1),
+                        "2" => Some(2),
+                        _ => None,
+                    }
+                } else if phenotype == crate::report::CYP2C19_REVIEW {
+                    match get("Defining_variants") {
+                        "rs4244285-A observed (1 copy)" => Some(1),
+                        "rs4244285-A observed (2 copies)" => Some(2),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+            }
             out.insert(
                 gene.to_owned(),
                 PypgxCall {
-                    diplotype: get("Diplotype"),
-                    phenotype: get("Phenotype"),
+                    diplotype: get("Diplotype").to_owned(),
+                    phenotype: phenotype.to_owned(),
                 },
             );
         }
     }
-    Ok(out)
+    Ok((out, core_dosage))
 }
 
 /// A diplotype pypgx actually called. `Indeterminate` is no call, in any
@@ -138,7 +177,12 @@ pub struct ConsensusRow {
 
 /// The rows of step 36's consensus table that name a gene.
 pub fn read_consensus(path: &str) -> Result<Vec<ConsensusRow>, PyErr> {
-    let (_, rows) = dict_rows(&read_text(path)?)?;
+    parse_consensus(&read_text(path)?)
+}
+
+/// Parses the consensus from a snapshot of the table's contents.
+pub fn parse_consensus(contents: &str) -> Result<Vec<ConsensusRow>, PyErr> {
+    let (_, rows) = dict_rows(&universal_newlines(contents))?;
     Ok(rows
         .iter()
         .filter(|r| !strip(cell(r, "Gene").unwrap_or(""), None).is_empty())
@@ -335,6 +379,8 @@ pub enum ReportIf {
     /// The disorder is recessive: both copies changed, or two variants in
     /// the gene (`biallelic`). One heterozygous variant is a carrier.
     Biallelic,
+    /// The observed variant is called on every copy of this X-linked gene.
+    HemiOrHomozygous,
 }
 
 /// One rule of the contraindication table: a disease gene PharmCAT does not
@@ -354,7 +400,7 @@ pub struct Contraindication {
 
 /// The rows of the contraindication table; lines starting with `#` are
 /// comments. A missing column, an empty cell or a `Report_if` other than
-/// `any` or `biallelic` is an error, never a row read as half a rule.
+/// `any`, `biallelic`, or `hemi_or_homozygous` is an error.
 pub fn read_contraindications(path: &str) -> Result<Vec<Contraindication>, PyErr> {
     let (header, rows) = dict_rows(&uncommented(path)?)?;
     if header.as_deref() != Some(&CONTRA_COLUMNS.map(str::to_owned)[..]) {
@@ -381,9 +427,10 @@ pub fn read_contraindications(path: &str) -> Result<Vec<Contraindication>, PyErr
             let report_if = match cells[7] {
                 "any" => ReportIf::Any,
                 "biallelic" => ReportIf::Biallelic,
+                "hemi_or_homozygous" => ReportIf::HemiOrHomozygous,
                 other => {
                     return Err(PyErr::value(format!(
-                        "{path}: Report_if is {}, not any or biallelic: {}",
+                        "{path}: unsupported Report_if value {}: {}",
                         repr(other),
                         repr_row(r)
                     )));
@@ -424,7 +471,11 @@ pub struct ClinvarHit {
 
 /// The rows of step 06's hits table.
 pub fn read_clinvar_hits(path: &str) -> Result<Vec<ClinvarHit>, PyErr> {
-    let (header, rows) = dict_rows(&read_text(path)?)?;
+    clinvar_tsv(path, &read_text(path)?).map(|rows| rows.into_iter().map(|(hit, _)| hit).collect())
+}
+
+fn clinvar_tsv(path: &str, text: &str) -> Result<Vec<(ClinvarHit, bool)>, PyErr> {
+    let (header, rows) = dict_rows(text)?;
     let names: HashSet<&str> = header.iter().flatten().map(String::as_str).collect();
     let mut missing: Vec<&str> = HIT_COLUMNS
         .iter()
@@ -440,16 +491,121 @@ pub fn read_clinvar_hits(path: &str) -> Result<Vec<ClinvarHit>, PyErr> {
     }
     Ok(rows
         .iter()
-        .map(|r| ClinvarHit {
-            chrom: cell_or(r, "chrom", ""),
-            pos: cell_or(r, "pos", ""),
-            ref_: cell_or(r, "ref", ""),
-            alt: cell_or(r, "alt", ""),
-            genotype: cell_or(r, "genotype", ""),
-            geneinfo: cell(r, "geneinfo").map(str::to_owned),
-            clnsig: cell(r, "clnsig").map(str::to_owned),
+        .map(|r| {
+            let numeric = |key| cell(r, key).is_some_and(|value| value.parse::<u64>().is_ok());
+            let hit = ClinvarHit {
+                chrom: cell_or(r, "chrom", ""),
+                pos: cell_or(r, "pos", ""),
+                ref_: cell_or(r, "ref", ""),
+                alt: cell_or(r, "alt", ""),
+                genotype: cell_or(r, "genotype", ""),
+                geneinfo: cell(r, "geneinfo").map(str::to_owned),
+                clnsig: cell(r, "clnsig").map(str::to_owned),
+            };
+            (hit, numeric("gq") || numeric("dp"))
         })
         .collect())
+}
+
+/// The VCF retains the source and sample quality lost in the legacy
+/// nine-column TSV. The TSV remains readable for confirmation review.
+pub(crate) fn clinical_clinvar_hits(
+    path: &str,
+    sample: &str,
+) -> Result<(Vec<ClinvarHit>, Vec<ClinvarHit>), PyErr> {
+    let text = read_text(path)?;
+    let (hits, held): (Vec<_>, Vec<_>) = if text.starts_with("##fileformat=VCF") {
+        let mut lines = text.lines();
+        let mut array = false;
+        let header = loop {
+            match lines.next() {
+                Some(line) if line.starts_with("##") => array |= array_source(line),
+                Some(line) if line.starts_with("#CHROM\t") => break line,
+                _ => return Err(PyErr::value(format!("{path}: no VCF column header"))),
+            }
+        };
+        let samples: Vec<_> = header.split('\t').skip(9).collect();
+        let mut matches = samples
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| **name == sample);
+        let column = matches.next().map(|(i, _)| 9 + i);
+        if matches.next().is_some() {
+            return Err(PyErr::value(format!(
+                "{path}: sample {sample:?} appears more than once in the VCF header"
+            )));
+        }
+        let column = column
+            .or_else(|| {
+                // Step 06 and Nextflow use the pipeline label in the filename
+                // and preserve the caller's sample name. The exact basename
+                // identifies a legacy alias only for a sole nonempty sample.
+                let [only] = samples.as_slice() else {
+                    return None;
+                };
+                let basename = Path::new(path).file_name().and_then(|name| name.to_str());
+                let expected = format!("{sample}_clinvar_hits.vcf");
+                (!only.is_empty() && basename == Some(expected.as_str())).then_some(9)
+            })
+            .ok_or_else(|| {
+                PyErr::value(format!(
+                    "{path}: sample {sample:?} is absent from the VCF header"
+                ))
+            })?;
+        lines
+            .filter_map(|line| {
+                let f: Vec<_> = line.split('\t').collect();
+                let [chrom, pos, _, ref_, alt, _, _, info, format, ..] = f.as_slice() else {
+                    return None;
+                };
+                let selected = f.get(column)?;
+                let field = |key| {
+                    format
+                        .split(':')
+                        .zip(selected.split(':'))
+                        .find_map(|(k, v)| (k == key).then_some(v))
+                };
+                // The hit file can contain an allele carried only by another sample.
+                let genotype = field("GT")?;
+                let gt = Gt::parse(genotype.as_bytes())?;
+                let highest = gt.alleles.iter().copied().flatten().max()?;
+                if highest == 0 || highest as usize > alt.split(',').count() {
+                    return None;
+                }
+                let info = |key| {
+                    info.split(';').find_map(|item| {
+                        let (k, v) = item.split_once('=')?;
+                        (k == key).then(|| v.to_owned())
+                    })
+                };
+                let numeric = |key| field(key).is_some_and(|value| value.parse::<u64>().is_ok());
+                // Step 06 emits biallelic hits. On unsplit records, the ClinVar
+                // significance cannot be assigned to the ALT the sample carries.
+                let usable = !alt.contains(',')
+                    && unverified_call(array, numeric("GQ"), numeric("DP")).is_none();
+                Some((
+                    ClinvarHit {
+                        chrom: (*chrom).to_owned(),
+                        pos: (*pos).to_owned(),
+                        ref_: (*ref_).to_owned(),
+                        alt: (*alt).to_owned(),
+                        genotype: genotype.to_owned(),
+                        geneinfo: info("GENEINFO"),
+                        clnsig: info("CLNSIG"),
+                    },
+                    usable,
+                ))
+            })
+            .partition(|(_, usable)| *usable)
+    } else {
+        clinvar_tsv(path, &text)?
+            .into_iter()
+            .partition(|(_, usable)| *usable)
+    };
+    Ok((
+        hits.into_iter().map(|(hit, _)| hit).collect(),
+        held.into_iter().map(|(hit, _)| hit).collect(),
+    ))
 }
 
 #[cfg(test)]
@@ -588,6 +744,74 @@ mod tests {
     }
 
     #[test]
+    fn the_core_dosage_column_is_the_only_dosage_when_present() {
+        const REVIEW: &str = crate::report::CYP2C19_REVIEW;
+        let dosage = |name: &str, body: &str| read_pypgx_with_marker(&tmp(name, body)).unwrap().1;
+        let structured = |cell: &str, evidence: &str| {
+            format!(
+                "Gene\tDiplotype\tPhenotype\tDefining_variants\tCore_dosage\nCYP2D6\t*1/*1\tNormal Metabolizer\t\t\nCYP2C19\tIndeterminate\t{REVIEW}\t{evidence}\t{cell}\n"
+            )
+        };
+        for (i, (cell, want)) in [
+            ("0", Some(0)),
+            ("1", Some(1)),
+            ("2", Some(2)),
+            (" 1 ", Some(1)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = structured(cell, "rs4244285-A needs verification");
+            assert_eq!(dosage(&format!("dose-{i}.tsv"), &body), want, "{cell:?}");
+        }
+        // Blank is no verified dosage, and any other text is none either:
+        // the evidence wording never stands in for the column.
+        for (i, cell) in ["", "3", "01", "+1", "1.0", "one", "-1"]
+            .into_iter()
+            .enumerate()
+        {
+            let body = structured(cell, "rs4244285-A observed (1 copy)");
+            assert_eq!(dosage(&format!("nodose-{i}.tsv"), &body), None, "{cell:?}");
+        }
+        // The column wins over a different wording of the evidence.
+        let body = structured("1", "rs4244285-A observed (2 copies)");
+        assert_eq!(dosage("column-wins.tsv", &body), Some(1));
+        // A short row has no dosage.
+        let short = format!(
+            "Gene\tDiplotype\tPhenotype\tDefining_variants\tCore_dosage\nCYP2C19\tIndeterminate\t{REVIEW}\n"
+        );
+        assert_eq!(dosage("short-row.tsv", &short), None);
+        // Structured dosage also applies to called rows. Legacy evidence
+        // wording is still interpreted only for a row held for review.
+        let called = "Gene\tDiplotype\tPhenotype\tDefining_variants\tCore_dosage\nCYP2C19\t*1/*2\tIntermediate Metabolizer\t\t1\n";
+        assert_eq!(dosage("called.tsv", called), Some(1));
+        let legacy_called = "Gene\tDiplotype\tPhenotype\tDefining_variants\nCYP2C19\t*1/*2\tIntermediate Metabolizer\trs4244285-A observed (1 copy)\n";
+        assert_eq!(dosage("legacy-called.tsv", legacy_called), None);
+        // A saved summary without the column keeps the old reading.
+        for (i, (evidence, want)) in [
+            ("rs4244285-A observed (1 copy)", Some(1)),
+            ("rs4244285-A observed (2 copies)", Some(2)),
+            ("rs4244285-A needs verification", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = format!(
+                "Gene\tDiplotype\tPhenotype\tDefining_variants\nCYP2C19\tIndeterminate\t{REVIEW}\t{evidence}\n"
+            );
+            assert_eq!(
+                dosage(&format!("legacy-{i}.tsv"), &body),
+                want,
+                "{evidence}"
+            );
+        }
+        // The calls themselves read the same either way.
+        let (calls, _) = read_pypgx_with_marker(&tmp("calls.tsv", &structured("1", ""))).unwrap();
+        assert_eq!(calls["CYP2C19"].phenotype, REVIEW);
+        assert_eq!(calls["CYP2D6"].diplotype, "*1/*1");
+    }
+
+    #[test]
     fn the_shipped_tables_read() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/");
         let inh = read_inhibitors(&format!("{root}pgx_inhibitors.tsv")).unwrap();
@@ -604,6 +828,9 @@ mod tests {
                 .iter()
                 .any(|c| c.gene == "ASS1" && c.report_if == ReportIf::Biallelic)
         );
+        assert!(contra.iter().any(|c| c.gene == "HPRT1"
+            && c.drug == "mycophenolic acid"
+            && c.report_if == ReportIf::HemiOrHomozygous));
     }
 
     #[test]
@@ -656,7 +883,7 @@ mod tests {
         assert_eq!(
             read_contraindications(&p).unwrap_err().to_string(),
             format!(
-                "ValueError: {p}: Report_if is 'recessive', not any or biallelic: {{'Gene': 'ASL', 'Drug': 'v', 'Names': 'v', 'CPIC_level': 'B', 'Note': 'n', 'Pair_source': 'p', 'Label_source': 'l', 'Report_if': 'recessive'}}"
+                "ValueError: {p}: unsupported Report_if value 'recessive': {{'Gene': 'ASL', 'Drug': 'v', 'Names': 'v', 'CPIC_level': 'B', 'Note': 'n', 'Pair_source': 'p', 'Label_source': 'l', 'Report_if': 'recessive'}}"
             )
         );
         let p = tmp("hits.tsv", "nothing\there\n");
@@ -664,5 +891,21 @@ mod tests {
             read_clinvar_hits(&p).unwrap_err().to_string(),
             format!("ValueError: {p}: no column alt, chrom, clnsig, geneinfo, genotype, pos, ref")
         );
+    }
+}
+
+#[cfg(test)]
+mod consensus_snapshot_tests {
+    use super::parse_consensus;
+
+    #[test]
+    fn raw_consensus_accepts_universal_newlines() {
+        let lf = "Gene\tResult\tOutside_call\tReason\nHLA-A\t*02:01/*03:01\tyes\tT1K\nHLA-B\t*07:02/*08:01\tyes\tT1K\n";
+        let expected = parse_consensus(lf).unwrap();
+        assert_eq!(expected.len(), 2);
+        for newline in ["\r\n", "\r"] {
+            let result = parse_consensus(&lf.replace('\n', newline));
+            assert_eq!(result, Ok(expected.clone()), "separator {newline:?}");
+        }
     }
 }

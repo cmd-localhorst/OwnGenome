@@ -111,30 +111,33 @@ if [ -z "${SV_VCF:-}" ]; then
   DELLY_VCF="${SAMPLE_DIR}/delly/${SAMPLE}_sv.vcf.gz"
   CNVPYTOR_VCF="${SAMPLE_DIR}/cnvpytor/${SAMPLE}_cnvs.vcf.gz"
   if [ -f "$DELLY_VCF" ]; then
-    EXTRA_ARGS+=(--delly "$(cpath "$DELLY_VCF")" --sex "$SEX" --par-bed /pgp/par_grch38.bed)
+    EXTRA_ARGS+=(--delly "$(cpath "$DELLY_VCF")")
     echo "Delly: long calls need read depth (RDCN) to agree; sex ${SEX:-not given (1 or 2 copies of chrX and chrY outside the PARs both count as normal)}."
   else
     echo "Delly: no ${DELLY_VCF#"$GENOME_DIR"/} (scripts/19-delly.sh), so no Delly calls are added."
   fi
   if [ -f "$CNVPYTOR_VCF" ]; then
-    EXTRA_ARGS+=(--cnvpytor "$(cpath "$CNVPYTOR_VCF")")
+    if [ -f "${SAMPLE_DIR}/cnvpytor/${SAMPLE}_cnvs.txt" ]; then
+      EXTRA_ARGS+=(--cnvpytor "$(cpath "$CNVPYTOR_VCF")")
+    else
+      echo "CNVpytor: no native calls table from step 18, so reference-gap quality is unknown and no calls are added."
+    fi
   else
     echo "CNVpytor: no ${CNVPYTOR_VCF#"$GENOME_DIR"/} (scripts/18-cnvpytor.sh), so no CNVpytor calls are added."
   fi
 fi
 
-# The input AnnotSV reads. og sv svlen-fix first: AnnotSV measures a
-# sequence-resolved SV over POS-1..END, so a deletion that also inserts bases
-# (REF 137 bp, ALT 2 bp) reads as 137 deleted coding bases, a frameshift
-# (criterion 2E-1), although the net change, -135, keeps the frame.
+# Keep the sequence alleles and true reference endpoints in the VCF.
+# The AnnotSV adapter projects precise deletions onto their changed bases.
 INPUT_VCF="${OUTPUT_DIR}/${SAMPLE}_annotsv_input.vcf"
 SV_VCF_C=$(cpath "$MANTA_VCF")
 # shellcheck disable=SC2016  # the $ expressions expand inside the container
 run_in --cpus 1 --memory 2g -v "${PGP_ROOT}/bin:/pgp-bin:ro" \
   -v "${PGP_ROOT}/assets/par_grch38.bed:/pgp/par_grch38.bed:ro" "${ANNOTSV_IMAGE}" bash -c '
   set -euo pipefail
-  /pgp-bin/og sv svlen-fix "$1" | /pgp-bin/og sv add-callers --base - --base-name "$2" "${@:3}"
-' _ "$SV_VCF_C" "$CALLER_NAME" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "${INPUT_VCF}.part"
+  /pgp-bin/og sv svlen-fix "$1" | /pgp-bin/og sv add-callers --base - --base-name "$2" \
+    --sex "$3" --par-bed /pgp/par_grch38.bed "${@:4}"
+' _ "$SV_VCF_C" "$CALLER_NAME" "$SEX" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "${INPUT_VCF}.part"
 mv "${INPUT_VCF}.part" "$INPUT_VCF"
 
 # AnnotSV builds sorted copies of its annotation files inside the annotations
@@ -145,8 +148,8 @@ mv "${INPUT_VCF}.part" "$INPUT_VCF"
 # more); it annotates them as breakends.
 TSV="${OUTPUT_DIR}/${SAMPLE}_sv_annotated.tsv"
 run_in --rw "$ANNOTATIONS_DIR" --cpus 4 --memory 8g \
-  "${ANNOTSV_IMAGE}" \
-  AnnotSV \
+  -v "${PGP_ROOT}/bin/annotsv-deletions.tcl:/pgp/annotsv-deletions.tcl:ro" "${ANNOTSV_IMAGE}" \
+  tclsh /pgp/annotsv-deletions.tcl \
     -SVinputFile "$(cpath "$INPUT_VCF")" \
     -outputFile "$(cpath "$TSV")" \
     -genomeBuild GRCh38 \
@@ -160,11 +163,7 @@ run_in --rw "$ANNOTATIONS_DIR" --cpus 4 --memory 8g \
 # points elsewhere on another bundle.
 CLASS45="${OUTPUT_DIR}/${SAMPLE}_sv_class4_5.tsv"
 if [ -s "$TSV" ]; then
-  awk -F'\t' 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i
-                         if (!("ACMG_class" in c) || !("Annotation_mode" in c)) { print "no ACMG_class or Annotation_mode column" > "/dev/stderr"; exit 2 }
-                         print; next }
-               $c["Annotation_mode"] == "full" && ($c["ACMG_class"] == "4" || $c["ACMG_class"] == "5")' \
-    "$TSV" > "${CLASS45}.part"
+  awk -f "${PGP_ROOT}/bin/annotsv-class45" "$TSV" > "${CLASS45}.part"
   mv "${CLASS45}.part" "$CLASS45"
   N45=$(($(wc -l < "$CLASS45") - 1))
 else

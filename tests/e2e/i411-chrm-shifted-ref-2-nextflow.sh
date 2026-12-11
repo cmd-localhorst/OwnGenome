@@ -63,7 +63,11 @@ RUN=$(grep -lE '^### name: "([^"]*:)?MITO_VARIANTS \(' "$WORK"/*/*/.command.run 
 ERR=$(cat "${RUN%.command.run}.command.err" 2>/dev/null)
 grep -E 'shifted-reference pass|og vcf shift-back|LoginException' <<< "$ERR"
 check "the task's .command.err is found and read" test -n "$ERR"
-check "the task kept the chrM reads as pairs" has 'shifted-reference pass: [0-9]+ of [0-9]+ chrM reads kept as complete pairs' "$ERR"
+# shellcheck disable=SC2016  # awk program
+check "the task kept at least 90% of chrM reads as complete pairs" \
+  awk '/^shifted-reference pass: [0-9]+ of [0-9]+ chrM reads kept as complete pairs$/ {
+    if ($3 > 0 && $3 % 2 == 0 && $3 <= $5 && $3 * 10 >= $5 * 9) good++
+  } END { exit good != 1 }' <<< "$ERR"
 check "the task mapped the rotated calls back" has '^og vcf shift-back: [0-9]+ control-region calls from the rotated pass' "$ERR"
 check "the task did not fall back to the linear calls" lacks 'shifted-reference pass failed' "$ERR"
 check "BwaSpark found a user name" lacks 'LoginException' "$ERR"

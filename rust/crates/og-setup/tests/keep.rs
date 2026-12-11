@@ -11,9 +11,12 @@
 use og_setup::install::{Run, Vars, keep};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -76,6 +79,60 @@ fn bash(script: &str, args: &[&str], dir: &Path, env: &[(&str, &str)]) -> (i32, 
         o.status.code().unwrap_or(255),
         String::from_utf8_lossy(&o.stdout).into_owned(),
         String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+/// Re-enter this test binary as the setup CLI that common.sh calls.
+#[test]
+fn cleanup_cli_child() {
+    let Ok(args) = std::env::var("OG_SETUP_TEST_CLEANUP_ARGS") else {
+        return;
+    };
+    let args: Vec<_> = args.split_terminator('\u{1f}').map(str::to_owned).collect();
+    let mut out = fs::File::create(std::env::var("OG_SETUP_TEST_CLEANUP_OUT").unwrap()).unwrap();
+    let code = og_setup::fetch::cli(&args, &mut out, &mut io::stderr());
+    std::process::exit(i32::from(code));
+}
+
+fn bash_cleanup(args: &[&str], dir: &Path, keep: &str) -> (i32, String, String) {
+    let wrapper = dir.join("fake-og");
+    fs::write(
+        &wrapper,
+        r#"#!/usr/bin/env bash
+set -eu
+[ "$1 $2" = "setup fetch" ] || exit 2
+shift 2
+printf -v OG_SETUP_TEST_CLEANUP_ARGS '%s\037' "$@"
+OG_SETUP_TEST_CLEANUP_OUT=$(mktemp)
+export OG_SETUP_TEST_CLEANUP_ARGS OG_SETUP_TEST_CLEANUP_OUT
+rc=0
+"$OG_SETUP_TEST_BINARY" --exact cleanup_cli_child --nocapture --quiet >/dev/null || rc=$?
+cat "$OG_SETUP_TEST_CLEANUP_OUT"
+rm -f -- "$OG_SETUP_TEST_CLEANUP_OUT"
+exit "$rc"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = format!(
+        "og_bin() {{ printf '%s' \"$OG\"; }}\n{}\n{}\ndone_with \"$@\"",
+        common_fn("og_setup"),
+        common_fn("done_with"),
+    );
+    bash(
+        &script,
+        args,
+        dir,
+        &[
+            ("SETUP_KEEP_DOWNLOADS", keep),
+            ("PGP_ROOT", &root().to_string_lossy()),
+            ("OG", &wrapper.to_string_lossy()),
+            (
+                "OG_SETUP_TEST_BINARY",
+                &std::env::current_exe().unwrap().to_string_lossy(),
+            ),
+            ("FETCH_TRIES", "unused by cleanup"),
+        ],
     )
 }
 
@@ -175,6 +232,112 @@ fn adopt_validates_copies_and_preserves_resumable_partials() {
     clear(&d);
 }
 
+struct LockNotice(mpsc::Sender<()>, Vec<u8>);
+
+impl Write for LockNotice {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.1.extend_from_slice(data);
+        if self.1.ends_with(b"is running; waiting for it.\n") {
+            let _ = self.0.send(());
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn cleanup_waits_for_the_fetch_lock_before_checking_or_removing_companions() {
+    for partial_exists in [true, false] {
+        let d = scratch(if partial_exists {
+            "locked-part"
+        } else {
+            "locked-empty"
+        });
+        let archive = d.join("archive.tgz");
+        let part = d.join("archive.tgz.part");
+        let sum = d.join("archive.tgz.checksum");
+        let lock_path = d.join(".archive.tgz.lock");
+        let fetch_lock = fs::File::create(&lock_path).unwrap();
+        fetch_lock.lock().unwrap();
+
+        if partial_exists {
+            fs::write(&part, "in progress").unwrap();
+        }
+        let (started, waiting) = mpsc::channel();
+        let name = archive.to_string_lossy().into_owned();
+        let worker = std::thread::spawn(move || {
+            let mut err = LockNotice(started, Vec::new());
+            let ok = keep::done_with_keep(Some("false"), &[&name], &mut Vec::new(), &mut err);
+            (ok, String::from_utf8(err.1).unwrap())
+        });
+        let blocked = waiting.recv_timeout(Duration::from_secs(5)).is_ok();
+        let kept_while_locked = fs::read_to_string(&part).ok();
+        fs::write(&archive, "published archive").unwrap();
+        fs::write(&sum, "checked checksum").unwrap();
+        fetch_lock.unlock().unwrap();
+        let (ok, err) = worker.join().unwrap();
+        let removed_after_release = [&archive, &part, &sum].into_iter().all(|p| !p.exists());
+        let lock_retained = lock_path.is_file();
+        clear(&d);
+        assert!(blocked, "cleanup did not wait for the fetch: {err}");
+        assert_eq!(
+            kept_while_locked.as_deref(),
+            partial_exists.then_some("in progress")
+        );
+        assert!(ok && removed_after_release && lock_retained, "{err}");
+    }
+}
+
+#[test]
+fn bash_cleanup_accepts_literal_arguments_and_skips_a_missing_parent() {
+    let d = scratch("cleanup-args");
+    fs::write(d.join("--source.checksum"), "synthetic").unwrap();
+    let (code, out, err) = bash_cleanup(&["missing/archive", "--source"], &d, "false");
+    let removed = !d.join("--source.checksum").exists();
+    let parent_created = d.join("missing").exists();
+    clear(&d);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "  Deleted the raw download --source (SETUP_KEEP_DOWNLOADS=false).\n"
+    );
+    assert!(removed && !parent_created);
+}
+
+#[test]
+fn cleanup_leaves_companions_when_it_cannot_open_the_fetch_lock() {
+    let d = scratch("cleanup-lock-permission");
+    if is_root(&d) {
+        clear(&d);
+        return;
+    }
+    let lock = d.join(".archive.lock");
+    fs::File::create(&lock).unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+    let part = d.join("archive.part");
+    fs::write(&part, "in progress").unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let ok = keep::done_with_keep(
+        Some("false"),
+        &[&d.join("archive").to_string_lossy()],
+        &mut out,
+        &mut err,
+    );
+    let kept = fs::read_to_string(part).unwrap();
+    clear(&d);
+    assert!(!ok && out.is_empty(), "{out:?}");
+    assert!(
+        String::from_utf8(err)
+            .unwrap()
+            .contains("cannot lock the download")
+    );
+    assert_eq!(kept, "in progress");
+}
+
 /// done_with against common.sh's: kept by default; deleted with its .part
 /// and .checksum under SETUP_KEEP_DOWNLOADS=false, all three even when one
 /// cannot go; the same messages, errors and status, the last file's.
@@ -204,6 +367,8 @@ fn done_with_is_common_sh_s() {
                             for x in ["", ".part", ".checksum"] {
                                 fs::write(format!("{}{x}", f.display()), "x").unwrap();
                             }
+                        } else {
+                            fs::write(format!("{}.checksum", f.display()), "x").unwrap();
                         }
                         if stuck {
                             // A .part rm cannot finish: a file in a read-only folder.
@@ -223,10 +388,8 @@ fn done_with_is_common_sh_s() {
                             .collect();
                         let keep_v = if keep_all { "true" } else { "false" };
                         let (ok, said, errs) = if side == "bash" {
-                            let s = format!("{}\ndone_with \"$@\"", common_fn("done_with"));
                             let names: Vec<&str> = files.iter().map(String::as_str).collect();
-                            let (code, said, e) =
-                                bash(&s, &names, &d, &[("SETUP_KEEP_DOWNLOADS", keep_v)]);
+                            let (code, said, e) = bash_cleanup(&names, &d, keep_v);
                             (code == 0, said, e)
                         } else {
                             let r = run_for(&d.join("g"), &d.join("dl"), keep_all);
@@ -239,7 +402,15 @@ fn done_with_is_common_sh_s() {
                                 String::from_utf8(err).unwrap(),
                             )
                         };
-                        seen.push((ok, said, errs, tree(&d.join("dl"))));
+                        let remaining = tree(&d.join("dl"));
+                        if !keep_all && !present && !stuck {
+                            let mut locks: Vec<_> =
+                                order.iter().map(|f| format!(".{f}.lock ")).collect();
+                            locks.sort_unstable();
+                            assert!(ok, "{side}: {errs}");
+                            assert_eq!(remaining, locks, "{side}: {remaining:?}");
+                        }
+                        seen.push((ok, said, errs, remaining));
                     }
                     assert_eq!(
                         seen[1], seen[0],

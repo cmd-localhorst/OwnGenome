@@ -615,12 +615,7 @@ pub fn build(
         top.get("generated_utc").cloned().unwrap_or(Value::Null),
     );
     idx.insert("terms".to_owned(), Value::Object(out));
-    if hide {
-        idx.insert(
-            og_summary::secondary_findings::FIELD.into(),
-            Value::Bool(false),
-        );
-    }
+    og_summary::secondary_findings::mark_filtered_sidecar(&mut idx, summary);
     Ok(Value::Object(idx))
 }
 
@@ -885,14 +880,14 @@ pub fn cli_using(
             let (Some(summary), Some(dest)) = (o.get("--summary"), o.get("-o")) else {
                 return usage(err, "give --summary and -o");
             };
-            let s = match read_json(summary) {
+            let mut s = match read_json(summary) {
                 Ok(s) => s,
                 Err(why) => return fail(err, why),
             };
-            if let Err(why) = crate::render::check_visibility(
+            if let Err(why) = crate::render::apply_visibility(
                 summary,
                 o.get("--sample-dir").map(String::as_str),
-                &s,
+                &mut s,
             ) {
                 return fail(err, why);
             }

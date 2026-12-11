@@ -1231,6 +1231,20 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_skip_does_not_support_a_deletion_in_the_cdna_check() {
+        let ex = exons_of(&[(90, 102)], "skip-at-deletion");
+        let site = Site::new(99, "AC", "A");
+        let reads = [
+            read("skip1", 99, "1M1N1M12S", b"ATTTTTTTTTTTTT"),
+            read("skip2", 99, "1M1N1M12S", b"ATTTTTTTTTTTTT"),
+            read("deletion", 99, "1M1D1M", b"AT"),
+        ];
+        let counts = count_reads(reads.into_iter().map(Ok), &ex, "chrT", &site).unwrap();
+        assert_eq!(counts, c(1, 0, 0, 0));
+        assert_eq!(verdict(counts).0, "not_checked");
+    }
+
+    #[test]
     fn a_repeated_name_a_duplicate_and_a_secondary_alignment_do_not_count() {
         let g = genome(10_000);
         let seq = with_alt(&g, &g[1110..1210], 1110);

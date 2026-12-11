@@ -232,4 +232,125 @@ run_expect 0 cpic-unreadable-report "${SCRIPTS}/27-cpic-lookup.sh" sample1
 grep -q 'og pgx cpic-report' "$FAKE_DOCKER_LOG" \
   || fail "step 27 stopped before the parser on a report step36-outside cannot read"
 
+# A sample directory can retain a report from each execution mode. The
+# shell lookup and summary should agree when either layout is the newest.
+BASH_JSON="${G}/sample1/vcf/sample1.report.json"
+PHENO="${G}/sample1/cpic/sample1_phenotypes.tsv"
+REC="${G}/sample1/cpic/sample1_cpic_recommendations.txt"
+PGX_SUMMARY="${CASE_WORK}/pgx-summary.json"
+printf '{"genes":{"CYP2C19":{"sourceDiplotypes":[{"label":"*1/*1","phenotypes":["Normal Metabolizer"]}]}}}\n' > "$REPORT_JSON"
+printf '{"genes":{"CYP2C19":{"sourceDiplotypes":[{"label":"*1/*2","phenotypes":["Intermediate Metabolizer"]}]}}}\n' > "$BASH_JSON"
+touch -t 202601011200 "$REPORT_JSON"
+touch -t 202601011203 "$BASH_JSON"
+
+collect_pgx() {
+  "${OG:-${REPO_ROOT}/bin/og}" summary collect --sample sample1 --sample-dir "${G}/sample1" \
+    --only b --out "$PGX_SUMMARY"
+}
+
+mkdir -p "$(dirname "$PHENO")"
+printf 'Gene\tDiplotype\tPhenotype\tStatus\nCYP2C19\t*1/*1\tNormal Metabolizer\tnormal\n' > "$PHENO"
+touch -t 202601011201 "$PHENO"
+collect_pgx
+jq -e '.sections.pharmcat.source == "vcf/sample1.report.json"
+       and .sections.cpic.state == "unreadable"
+       and (.sections.cpic.note | contains("predates the selected PharmCAT report"))' "$PGX_SUMMARY" > /dev/null \
+  || fail "summary did not select the newer Bash report and discard CPIC from before it"
+summary="${G}/sample1/pypgx/sample1_pypgx_summary.tsv"
+mkdir -p "${summary%/*}"
+printf 'Gene\tDiplotype\tPhenotype\tDefining_variants\nCYP2C19\tIndeterminate\tIndeterminate (CYP2C19 rs4244285-A needs diplotype review)\trs4244285-A observed (1 copy)\n' > "$summary"
+# The documented order 32, 36, 07, 27 leaves the summary older than the
+# report. With step 32's BAM and VCF unchanged since, it is current: step 27
+# passes it, and with it the CYP2C19 review hold.
+BAM="${G}/sample1/aligned/sample1_sorted.bam"
+VCF="${G}/sample1/vcf/sample1.vcf.gz"
+touch -t 202601011100 "$BAM" "$VCF"
+touch -t 202601011202 "$summary"
+: > "$FAKE_DOCKER_LOG"
+run_expect 0 cpic-bash-newer "${SCRIPTS}/27-cpic-lookup.sh" sample1
+output_has cpic-bash-newer 'Input: .*vcf/sample1\.report\.json$'
+docker_log_has 'og pgx cpic-report .*--pypgx /genome/sample1/pypgx/sample1_pypgx_summary.tsv' \
+  "step 27 dropped a PyPGx summary made from unchanged inputs before the PharmCAT report"
+# A BAM or VCF newer than the summary makes it stale. Step 27 stops before
+# the parser and removes its earlier CYP2C19 result (here a normal one),
+# so no result is left without the summary's review hold.
+for input in "$VCF" "$BAM"; do
+  name="cpic-stale-pypgx-${input##*.}"
+  printf 'Gene\tDiplotype\tPhenotype\tStatus\nCYP2C19\t*1/*1\tNormal Metabolizer\tnormal\n' > "$PHENO"
+  printf 'CPIC recommendations\n' > "$REC"
+  touch -t 202601011203 "$input"
+  : > "$FAKE_DOCKER_LOG"
+  run_expect 1 "$name" "${SCRIPTS}/27-cpic-lookup.sh" sample1
+  output_has "$name" "PyPGx summary .* is older than its input ${input}"
+  output_has "$name" 'Run step 32 again'
+  if grep -q 'og pgx cpic-report' "$FAKE_DOCKER_LOG"; then
+    fail "step 27 ran the parser with a PyPGx summary older than ${input}"
+  fi
+  [ ! -e "$PHENO" ] && [ ! -e "$REC" ] \
+    || fail "step 27 left an earlier CYP2C19 result after refusing a PyPGx summary older than ${input}"
+  touch -t 202601011100 "$input"
+done
+touch -t 202601011204 "$summary"
+: > "$FAKE_DOCKER_LOG"
+run_expect 0 cpic-current-pypgx "${SCRIPTS}/27-cpic-lookup.sh" sample1
+docker_log_has 'og pgx cpic-report .*--pypgx /genome/sample1/pypgx/sample1_pypgx_summary.tsv' \
+  "step 27 dropped a current PyPGx summary"
+
+# A replaced VCF invalidates an older PharmCAT report even without step 36
+# and regardless of whether step 32 just refreshed the comparison inputs.
+COMPARISON="${summary%/*}/sample1_pharmcat_comparison.tsv"
+mv -f "$summary" "$summary.saved"
+touch -t 202601011206 "$VCF"
+for mode in absent refreshed; do
+  if [ "$mode" = refreshed ]; then
+    mv -f "$summary.saved" "$summary"
+    touch -t 202601011207 "$summary"
+  fi
+  name="cpic-stale-pharmcat-$mode"
+  printf 'earlier CPIC output\n' > "$PHENO"
+  printf 'earlier recommendations\n' > "$REC"
+  printf 'earlier comparison\n' > "$COMPARISON"
+  : > "$FAKE_DOCKER_LOG"
+  run_expect 1 "$name" "${SCRIPTS}/27-cpic-lookup.sh" sample1
+  output_has "$name" 'PharmCAT report .* is older than its input VCF'
+  output_has "$name" 'Run step 07 again before step 27'
+  if grep -q 'og pgx cpic-report' "$FAKE_DOCKER_LOG"; then
+    fail "step 27 ran the parser with a PharmCAT report from before the VCF"
+  fi
+  [ ! -e "$PHENO" ] && [ ! -e "$REC" ] && [ ! -e "$COMPARISON" ] \
+    || fail "step 27 left an earlier CPIC result or comparison after refusing stale PharmCAT"
+done
+touch -t 202601011208 "$BASH_JSON"
+: > "$FAKE_DOCKER_LOG"
+run_expect 0 cpic-fresh-pharmcat "${SCRIPTS}/27-cpic-lookup.sh" sample1
+docker_log_has 'og pgx cpic-report .*--pypgx /genome/sample1/pypgx/sample1_pypgx_summary.tsv' \
+  "step 27 did not resume with a fresh report and a current PyPGx summary"
+touch -t 202601011100 "$VCF"
+touch -t 202601011203 "$BASH_JSON"
+touch -t 202601011204 "$summary"
+
+printf 'Gene\tDiplotype\tPhenotype\tStatus\nCYP2C19\t*1/*2\tIntermediate Metabolizer\tnon-normal\n' > "$PHENO"
+printf 'CPIC recommendations\n' > "$REC"
+touch -t 202601011204 "$PHENO" "$REC"
+collect_pgx
+jq -e '.sections.cpic.data.genes[0].diplotype == "*1/*2"' "$PGX_SUMMARY" > /dev/null \
+  || fail "summary did not read CPIC from after the selected PharmCAT report"
+
+touch -t 202601011205 "$REPORT_JSON"
+collect_pgx
+jq -e '.sections.pharmcat.source == "pharmcat/sample1.report.json"
+       and .sections.cpic.state == "unreadable"' "$PGX_SUMMARY" > /dev/null \
+  || fail "summary did not select the newer Nextflow report after switching back"
+run_expect 0 cpic-nextflow-newer "${SCRIPTS}/27-cpic-lookup.sh" sample1
+output_has cpic-nextflow-newer 'Input: .*pharmcat/sample1\.report\.json$'
+
+touch -r "$REPORT_JSON" "$BASH_JSON"
+printf 'Gene\tDiplotype\tPhenotype\tStatus\nCYP2C19\t*1/*1\tNormal Metabolizer\tnormal\n' > "$PHENO"
+collect_pgx
+jq -e '.sections.pharmcat.state == "unreadable" and .sections.cpic.state == "unreadable"' \
+  "$PGX_SUMMARY" > /dev/null || fail "summary used reports that tie for newest but disagree"
+run_expect 1 cpic-tied-reports "${SCRIPTS}/27-cpic-lookup.sh" sample1
+output_has cpic-tied-reports 'Conflicting PharmCAT reports have the same newest modification time'
+[ ! -e "$PHENO" ] || fail "step 27 left an old phenotype table after refusing the tied reports"
+
 echo "Cyrius installs hash-locked with network and runs without; step 07 passes only non-empty outside calls."

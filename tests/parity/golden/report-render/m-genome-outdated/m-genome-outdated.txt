@@ -35,8 +35,8 @@
 ## Repeat Expansions (ExpansionHunter)
 ---
   Loci in output: 1
-  Stranger's result is older than ExpansionHunter's: rerun step 9b. No locus is marked as normal or expanded.
-  Every locus (key loci first): repeat count, Stranger status, notes
+  Stranger's result is older than ExpansionHunter's. Stranger grades are omitted. Rerun step 9b.
+  Every locus (key loci first): repeat count, interpretation, notes
     AR       22         -
   Repeat-expansion calls from short reads can be wrong at some loci, and a long expansion cannot be sized. Disease thresholds: docs/results/structural-and-repeats.md.
 

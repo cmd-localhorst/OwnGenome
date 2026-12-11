@@ -60,4 +60,12 @@ want="${G}/downloads/archaic-${V}"
 [ -s "${want}/Altai.chr22.vcf.gz" ] || fail "the fetch did not write ${want}/Altai.chr22.vcf.gz"
 [ "$(cat "${CASE_WORK}/read-from" 2>/dev/null)" = "$want" ] \
   || fail "the genotype read names $(cat "${CASE_WORK}/read-from" 2>/dev/null || echo nothing), not ${want}, the folder the fetch wrote"
+
+# A readable index alone cannot authenticate the cached sites VCF.
+printf 'corrupt sites\n' > "${want}/1kg_sites.vcf.gz"
+printf 'readable index\n' > "${want}/1kg_sites.vcf.gz.tbi"
+run_expect 1 wrong-sites "${COPY}/scripts/setup.sh" --archaic "$G"
+output_has wrong-sites '\[WARN\] Could not download the 1000 Genomes sites file'
+grep -qxF 'corrupt sites' "${want}/1kg_sites.vcf.gz" || fail 'setup replaced the mismatched cache file'
+[ ! -e "${want}/1kg_sites.vcf.gz.tbi" ] || fail 'setup kept the stale sites index'
 echo "PASS setup.sh --archaic reads the archaic genotypes from the folder their fetch wrote"

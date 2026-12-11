@@ -125,6 +125,8 @@ gzip -dc "${G}/${GVCF}" | awk -F'\t' -v pos="$PL_POS" '
   END { if (!done) { print "no chr19 record after the planted position" > "/dev/stderr"; exit 1 } }' \
   > "${G}/${P2}/vcf/planted.vcf"
 in_genome "$BCFTOOLS_IMAGE" bash -c "bcftools view -Oz -o '${P2}/vcf/${P2}.g.vcf.gz' '${P2}/vcf/planted.vcf' && bcftools index -t '${P2}/vcf/${P2}.g.vcf.gz'"
+check "the planted gVCF has a validated companion pair" \
+  fixture_variant_mate "$P2" "Variant calls extracted from the fixture carrying the planted homozygous ALT"
 check_eq "the planted gVCF has the hom-alt record" \
   "$(bcf query -r "chr19:${PL_POS}" -f '[%GT]\n' "${P2}/vcf/${P2}.g.vcf.gz" 2>/dev/null | head -n 1)" 1/1
 run_step 42-traits.sh "$P2"
@@ -151,6 +153,8 @@ for weak in gq lowqual; do
   check_eq "floor (${weak}): the copy differs from the planted gVCF in one line" \
     "$(diff "${G}/${P2}/vcf/planted.vcf" "${G}/${P3}/vcf/planted.vcf" | grep -c '^>' || true)" 1
   in_genome "$BCFTOOLS_IMAGE" bash -c "bcftools view -Oz -o '${P3}/vcf/${P3}.g.vcf.gz' '${P3}/vcf/planted.vcf' && bcftools index -t '${P3}/vcf/${P3}.g.vcf.gz'"
+  check "floor (${weak}): the edited gVCF has a validated companion pair" \
+    fixture_variant_mate "$P3" "Variant calls extracted after planting the ${weak} evidence"
   run_step 42-traits.sh "$P3"
   check_step_exit 42-traits.sh
   OUT3="${G}/${P3}/traits/${P3}_traits.tsv"

@@ -41,6 +41,7 @@ impl Fixture {
         fs::write(
             &engine,
             "#!/bin/sh\nif [ \"$1\" = image ] && [ \"$2\" = inspect ]; then exit 0; fi\n\
+             if [ \"$1\" = ps ]; then exit 0; fi\n\
              [ \"$1\" = run ] || exit 2\nprintf '%s\\n' \"$$\" > \"$OG_ANNOTATION_WRITER\"\n\
              exec sleep 60\n",
         )

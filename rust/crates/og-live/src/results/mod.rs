@@ -395,6 +395,7 @@ fn card(section: &Sec, chapter: &str, summary: &Summary, files: Option<&BTreeSet
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) enum Level {
     Act,
     Medicine,
@@ -496,11 +497,7 @@ fn normal_chrom(chrom: &str) -> Option<String> {
 /// "semidominant" as a word ("semi-dominant" reads as "dominant"), such as
 /// "Autosomal dominant nonsyndromic hearing loss 3A".
 pub(crate) fn names_dominant_condition(condition: &Value) -> bool {
-    str_val(condition)
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| {
-            word.eq_ignore_ascii_case("dominant") || word.eq_ignore_ascii_case("semidominant")
-        })
+    og_summary::collect::clinvar::names_dominant_condition(str_val(condition))
 }
 
 /// Normalized `(chrom_no_chr, pos, ref, alt)` key for variant-level findings.
@@ -648,6 +645,8 @@ pub(crate) struct Finding {
     carrier_context: Option<String>,
     /// ClinVar names a dominant condition for this allele.
     dominant_condition: bool,
+    /// A CPSR source remains behind the Act gate at any reporting level.
+    close_with_act: bool,
     /// The ids its sources gave it before it took the id of its variant or
     /// event: a link to one of them opens this finding.
     aliases: Vec<String>,
@@ -678,6 +677,7 @@ impl Finding {
             merge_only: false,
             carrier_context: None,
             dominant_condition: false,
+            close_with_act: false,
             aliases: Vec::new(),
         }
     }
@@ -756,6 +756,10 @@ impl Finding {
         self
     }
 
+    pub(crate) fn closes_with_act(&self) -> bool {
+        self.level == Level::Act || self.close_with_act
+    }
+
     fn json(&self, cards: &[Obj], found: &[Finding]) -> Value {
         let card = cards
             .iter()
@@ -797,10 +801,13 @@ impl Finding {
                 ),
             ),
         ]);
-        if !self.aliases.is_empty()
-            && let Value::Object(o) = &mut out
-        {
-            o.insert("aliases".into(), strings(&self.aliases));
+        if let Value::Object(o) = &mut out {
+            if !self.aliases.is_empty() {
+                o.insert("aliases".into(), strings(&self.aliases));
+            }
+            if self.close_with_act && self.level != Level::Act {
+                o.insert("close_with_act".into(), Value::Bool(true));
+            }
         }
         out
     }
@@ -1003,9 +1010,21 @@ fn has_evidence_label(target: &[Value], label: &str) -> bool {
         .any(|item| evidence_label_value(item).is_some_and(|(k, _)| k == label))
 }
 
-/// Fold a secondary source's evidence into the finding that shows the same
-/// variant or event, each value under a label that names its source.
+/// Fold a secondary source's evidence and genes into the finding that
+/// shows the same variant or event.
 fn merge_secondary(winner: &mut Finding, other: Finding) {
+    winner.close_with_act |= other.close_with_act;
+    for gene in str_val(&winner.gene)
+        .split(',')
+        .chain(str_val(&other.gene).split(','))
+        .chain(other.genes.iter().map(String::as_str))
+        .map(str::trim)
+        .filter(|gene| !gene.is_empty())
+    {
+        if !winner.genes.iter().any(|known| known == gene) {
+            winner.genes.push(gene.to_owned());
+        }
+    }
     match other.card {
         "carrier-list" => {
             if let Some(ctx) = &other.carrier_context {
@@ -1018,6 +1037,9 @@ fn merge_secondary(winner: &mut Finding, other: Finding) {
                             push_evidence_unique(&mut winner.evidence, k, v)
                         }
                         "Call" => push_evidence_unique(&mut winner.evidence, "Carrier call", v),
+                        "Interpretation" => {
+                            push_evidence_unique(&mut winner.evidence, "Carrier interpretation", v)
+                        }
                         "ClinVar condition" => push_evidence_unique(&mut winner.evidence, k, v),
                         _ => {}
                     }
@@ -1177,11 +1199,10 @@ fn merged_af(members: &[Finding], shown: &Finding) -> Value {
 }
 
 /// One finding for the sources that read one variant or event, under the id
-/// of that variant or event. A ClinVar row does not set the level when the
-/// carrier list reads the same allele: the list is that record read with the
-/// gene's inheritance, and ClinVar's own level stands for "inheritance not
-/// known". A row that may only merge (a dominant gene's single carrier row)
-/// never sets it, and alone it shows nothing.
+/// of that variant or event. The carrier list can set the level for a
+/// ClinVar row only when it reads the same allele in every gene the row
+/// names. A row that may only merge (a dominant gene's single carrier row)
+/// never sets the level, and alone it shows nothing.
 ///
 /// One rule picks the source that presents it: the highest level among the
 /// sources whose card the page shows now (by the run's step states), then
@@ -1195,14 +1216,25 @@ fn resolve_group(
     steps: Option<&LiveSteps>,
     mut members: Vec<Finding>,
     covered: &mut HashSet<&'static str>,
+    canonical_ids: bool,
 ) -> Option<Finding> {
     // A ClinVar condition of the allele that is dominant is not the
     // carrier list's recessive reading, so ClinVar keeps its level then.
-    let inheritance_read = members
+    let carrier_genes: HashSet<_> = members
         .iter()
-        .any(|f| f.card == "carrier-list" && !f.merge_only)
-        && !members.iter().any(|f| f.dominant_condition);
-    let sets_level = |f: &Finding| !(f.merge_only || (inheritance_read && f.card == "clinvar"));
+        .filter(|f| f.card == "carrier-list" && !f.merge_only)
+        .map(|f| str_val(&f.gene))
+        .filter(|gene| !gene.is_empty())
+        .collect();
+    let has_dominant_condition = members.iter().any(|f| f.dominant_condition);
+    let sets_level = |f: &Finding| {
+        !f.merge_only
+            && (f.card != "clinvar"
+                || has_dominant_condition
+                || !str_val(&f.gene)
+                    .split(',')
+                    .all(|gene| carrier_genes.contains(gene.trim())))
+    };
     let shows = |f: &Finding| steps.is_none_or(|st| card_shows(summary, f.card, st));
     let eligible: Vec<usize> = (0..members.len())
         .filter(|&i| sets_level(&members[i]))
@@ -1228,7 +1260,11 @@ fn resolve_group(
         .into_iter()
         .filter(|&i| members[i].level == level)
         .min_by_key(|&i| (card_rank(summary, members[i].card), i))?;
-    let id = members[pick].key.as_ref().map(key_id);
+    let id = if canonical_ids {
+        members[pick].key.as_ref().map(key_id)
+    } else {
+        None
+    };
     let viewer = canonical_viewer(&members);
     let af = merged_af(&members, &members[pick]);
     let mut aliases: Vec<String> = Vec::new();
@@ -1274,6 +1310,15 @@ fn finding_rows_with_cards(
     summary: &Summary,
     steps: Option<&LiveSteps>,
 ) -> (Vec<Finding>, HashSet<&'static str>) {
+    group_findings(summary, steps, source_findings(summary, true), true)
+}
+
+fn group_findings(
+    summary: &Summary,
+    steps: Option<&LiveSteps>,
+    rows: impl IntoIterator<Item = Finding>,
+    canonical_ids: bool,
+) -> (Vec<Finding>, HashSet<&'static str>) {
     // Group the findings that read one variant or event, in the order the
     // first of each was found.
     enum Slot {
@@ -1283,7 +1328,8 @@ fn finding_rows_with_cards(
     let mut slots = Vec::new();
     let mut groups: Vec<Vec<Finding>> = Vec::new();
     let mut group_of: HashMap<Key, usize> = HashMap::new();
-    for f in source_findings(summary, true) {
+    let mut covered_cards = HashSet::new();
+    for f in rows {
         match f.key.clone() {
             Some(key) => {
                 if let Some(&g) = group_of.get(&key) {
@@ -1293,6 +1339,9 @@ fn finding_rows_with_cards(
                     slots.push(Slot::Group(groups.len()));
                     groups.push(vec![f]);
                 }
+            }
+            None if f.merge_only => {
+                covered_cards.insert(f.card);
             }
             None => slots.push(Slot::Plain(Box::new(f))),
         }
@@ -1318,7 +1367,6 @@ fn finding_rows_with_cards(
         }
     }
 
-    let mut covered_cards: HashSet<&'static str> = HashSet::new();
     let mut groups: Vec<Option<Vec<Finding>>> = groups.into_iter().map(Some).collect();
     for &(g, i) in &absorbed {
         if let (Some(members), Slot::Plain(target)) = (groups[g].take(), &mut slots[i]) {
@@ -1338,9 +1386,9 @@ fn finding_rows_with_cards(
         let (f, keyed) = match slot {
             Slot::Plain(f) => (Some(*f), false),
             Slot::Group(g) => (
-                groups[g]
-                    .take()
-                    .and_then(|members| resolve_group(summary, steps, members, &mut covered_cards)),
+                groups[g].take().and_then(|members| {
+                    resolve_group(summary, steps, members, &mut covered_cards, canonical_ids)
+                }),
                 true,
             ),
         };
@@ -1750,6 +1798,13 @@ pub struct FindingView {
     pub viewer: Option<String>,
 }
 
+impl FindingView {
+    /// CPSR sensitivity is independent of the finding's clinical level.
+    pub fn closes_with_act(&self) -> bool {
+        self.level == "act" || self.section == "cpsr"
+    }
+}
+
 /// Read source findings with their original IDs so a reader can filter each
 /// row before deduplicating or relating results. ClinVar and Exomiser rows
 /// include entries beyond the page's limits. Exomiser titles omit rank. The
@@ -1757,56 +1812,85 @@ pub struct FindingView {
 /// An unreadable summary returns an error.
 pub fn findings(summary: &Value) -> Result<Vec<FindingView>, String> {
     let summary = parsed(summary)?;
-    let cards: Vec<_> = CHAPTERS
+    let cards = finding_cards(&summary);
+    Ok(source_findings(&summary, false)
+        .iter()
+        .map(|f| finding_view(f, &cards))
+        .collect())
+}
+
+/// Apply a reader's visibility policy before grouping by exact allele or
+/// event. The policy can inspect all raw sources, but only rows it allows
+/// contribute to the displayed finding, its level and its evidence.
+/// Keep the winning source's ID for readers using the source IDs.
+pub fn grouped_findings<T>(
+    summary: &Value,
+    policy: impl FnOnce(&[FindingView]) -> T,
+    allows: impl Fn(&FindingView, &T) -> bool,
+) -> Result<(T, Vec<FindingView>), String> {
+    let summary = parsed(summary)?;
+    let cards = finding_cards(&summary);
+    let sources = source_findings(&summary, false);
+    let views: Vec<_> = sources.iter().map(|f| finding_view(f, &cards)).collect();
+    let policy = policy(&views);
+    let visible = sources
+        .into_iter()
+        .zip(views)
+        .filter_map(|(f, view)| allows(&view, &policy).then_some(f));
+    let grouped = group_findings(&summary, None, visible, false).0;
+    let findings = grouped.iter().map(|f| finding_view(f, &cards)).collect();
+    Ok((policy, findings))
+}
+
+fn finding_cards(summary: &Summary) -> Vec<Obj> {
+    CHAPTERS
         .iter()
         .flat_map(|chapter| {
             chapter
                 .sections
                 .iter()
-                .map(|sec| card(sec, chapter.id, &summary, None))
+                .map(|sec| card(sec, chapter.id, summary, None))
+        })
+        .collect()
+}
+
+fn finding_view(f: &Finding, cards: &[Obj]) -> FindingView {
+    let caveat = cards
+        .iter()
+        .find(|c| c.get("id").is_some_and(|v| str_val(v) == f.card))
+        .and_then(|c| c.get("caveat"))
+        .map(|v| list(v).iter().map(text).collect())
+        .unwrap_or_default();
+    let gene = match &f.gene {
+        Value::Null => None,
+        v => Some(text(v)).filter(|g| !g.is_empty()),
+    };
+    let evidence = f
+        .evidence
+        .iter()
+        .map(|pair| {
+            let pair = list(pair);
+            (
+                pair.first().map(text).unwrap_or_default(),
+                pair.get(1).map(text).unwrap_or_default(),
+            )
         })
         .collect();
-    Ok(source_findings(&summary, false)
-        .into_iter()
-        .map(|f| {
-            let caveat = cards
-                .iter()
-                .find(|c| c.get("id").is_some_and(|v| str_val(v) == f.card))
-                .and_then(|c| c.get("caveat"))
-                .map(|v| list(v).iter().map(text).collect())
-                .unwrap_or_default();
-            let gene = match &f.gene {
-                Value::Null => None,
-                v => Some(text(v)).filter(|g| !g.is_empty()),
-            };
-            let evidence = f
-                .evidence
-                .iter()
-                .map(|pair| {
-                    let pair = list(pair);
-                    (
-                        pair.first().map(text).unwrap_or_default(),
-                        pair.get(1).map(text).unwrap_or_default(),
-                    )
-                })
-                .collect();
-            FindingView {
-                level: f.level.name(),
-                level_words: f.level.words(),
-                section: f.card,
-                plan: f.level.plan(),
-                id: f.id,
-                title: f.title,
-                text: f.text,
-                gene,
-                genes: f.genes,
-                detail: f.detail,
-                evidence,
-                caveat,
-                viewer: f.viewer,
-            }
-        })
-        .collect())
+    FindingView {
+        level: f.level.name(),
+        level_words: f.level.words(),
+        section: f.card,
+        plan: f.level.plan(),
+        id: f.id.clone(),
+        title: f.title.clone(),
+        text: f.text.clone(),
+        gene,
+        genes: f.genes.clone(),
+        detail: f.detail.clone(),
+        evidence,
+        caveat,
+        viewer: f.viewer.clone(),
+    }
 }
 
 #[derive(Default)]
@@ -1859,7 +1943,7 @@ fn args(argv: &[String]) -> Result<Args, String> {
     Ok(args)
 }
 
-/// Dispatch the live results verb. The summary may be read from stdin with `-`.
+/// Dispatch the live results verb. With `-`, read a filtered summary from stdin.
 pub fn cli(argv: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     if argv
         .iter()
@@ -1883,17 +1967,17 @@ pub fn cli(argv: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         }
         .map_err(|e| e.to_string())?;
         let root = pycompat::json::loads(&text).map_err(|e| e.to_string())?;
+        // Stdin has no sample directory that can authorize secondary AnnotSV rows.
+        let mut hide_secondary = args.summary == "-";
         if args.summary != "-" && !args.tag_search {
             let dir = std::path::Path::new(&args.summary)
                 .parent()
                 .unwrap_or(std::path::Path::new("."));
-            if !og_summary::secondary_findings::enabled(dir).map_err(|e| e.to_string())?
-                && !og_summary::secondary_findings::filtered(&root)
-            {
-                return Err(
-                    "secondary findings are off. Generate a filtered summary first.".into(),
-                );
-            }
+            hide_secondary =
+                !og_summary::secondary_findings::enabled(dir).map_err(|e| e.to_string())?;
+        }
+        if hide_secondary && !args.tag_search && !og_summary::secondary_findings::filtered(&root) {
+            return Err("secondary findings are off. Generate a filtered summary first.".into());
         }
         let result = if args.tag_search {
             let root = pycompat::json::loads(&text).map_err(|e| e.to_string())?;
@@ -1902,7 +1986,11 @@ pub fn cli(argv: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             veil::tag_search(&mut terms, &veil::spans(&finding_rows(&summary)))?;
             terms
         } else {
-            let root = og_summary::callability::load_summary(&text).map_err(|e| e.to_string())?;
+            let mut root =
+                og_summary::callability::load_summary(&text).map_err(|e| e.to_string())?;
+            if hide_secondary {
+                og_summary::collect::group_c::prune_saved_annotsv(&mut root);
+            }
             let summary = parsed(&root)?;
             if args.spans {
                 veil::spans_json(&finding_rows(&summary))
@@ -2058,5 +2146,36 @@ mod step_tests {
         assert!(names_dominant_condition(&Value::Str(
             "Semi-dominant X".into()
         )));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merged_clinvar_finding_retains_the_carrier_interpretation() {
+        let condition = "Synthetic ClinVar condition";
+        let explanation = "result unclear; confirm with clinical testing";
+        let mut clinvar = Finding::new(Level::Review, "clinvar", &["clinvar"], "ClinVar", "")
+            .evidence("ClinVar condition", &s(condition));
+        let carrier = Finding::new(Level::Carrier, "carrier-list", &["carrier"], "Carrier", "")
+            .evidence("Interpretation", &s(explanation));
+
+        merge_secondary(&mut clinvar, carrier);
+
+        assert_eq!(clinvar.level, Level::Review);
+        assert!(
+            clinvar
+                .evidence
+                .iter()
+                .filter_map(evidence_label_value)
+                .eq([
+                    ("ClinVar condition", condition),
+                    ("Carrier interpretation", explanation),
+                ]),
+            "{:?}",
+            clinvar.evidence
+        );
     }
 }

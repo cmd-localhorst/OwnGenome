@@ -136,7 +136,15 @@ of the blood cells): step 51 (MoChA) did not assess this sample";
 /// folder. An error is a run status or a manifest that is there and cannot
 /// be read.
 pub fn collect(input: &Input) -> Result<Value, String> {
-    let folder = Folder::open(input)?;
+    collect_folder(input, Folder::open(input)?)
+}
+
+/// Collect for Live, restricting sample inputs to the resolved sample folder.
+pub fn collect_within(input: &Input) -> Result<Value, String> {
+    collect_folder(input, Folder::open_within(input)?)
+}
+
+fn collect_folder(input: &Input, folder: Folder) -> Result<Value, String> {
     let vcf = folder
         .index
         .first(&[format!(
@@ -176,13 +184,7 @@ pub fn collect(input: &Input) -> Result<Value, String> {
         .filter(|v| !v.is_empty())
         .map(str::to_owned);
     let declared_sex = declared(input, &folder, qc_declared(&a));
-    post_c(
-        input,
-        &folder.index,
-        &mut c,
-        &others(&b),
-        declared_sex.as_deref(),
-    );
+    post_c(input, &folder, &mut c, &others(&b), declared_sex.as_deref());
     let cyp2d6 = group_b::cyp2d6(input, &folder.index, &b);
     let mut sections = in_order(a.into_iter().chain(b).chain(c).collect());
     let selected = super::sections::selected_no_result(
@@ -236,10 +238,12 @@ pub fn collect(input: &Input) -> Result<Value, String> {
         m.insert("scope".into(), scope);
     }
     let dir = Path::new(&input.sample_dir);
-    if let Some(r) = delta::read_recheck(&dir.join("recheck").join("state.json")) {
+    if let Some(r) = delta::read_recheck_where(&dir.join("recheck/state.json"), |path| {
+        folder.index.allows(path)
+    }) {
         m.insert("recheck".into(), Value::Object(r));
     }
-    if let Some(n) = new_since(dir, &v)
+    if let Some(n) = new_since(dir, &v, &folder.index)
         && let Value::Object(m) = &mut v
     {
         m.insert("new_since".into(), n);
@@ -459,15 +463,19 @@ fn at<'a>(v: Option<&'a Value>, key: &str) -> Option<&'a Value> {
 /// run), or `None` without one. A previous run whose summary or manifest
 /// cannot be read, or whose summary is not shaped as a summary, counts as
 /// none.
-fn new_since(dir: &Path, cur: &Value) -> Option<Value> {
-    let prev_dir = delta::newest_history(dir)?;
+fn new_since(dir: &Path, cur: &Value, index: &scan::FolderIndex) -> Option<Value> {
+    let prev_dir = delta::newest_history_where(dir, |path| index.allows(path))?;
     let bytes = std::fs::read(prev_dir.join("summary.json")).ok()?;
     let prev = pycompat::json::loads(std::str::from_utf8(&bytes).ok()?).ok()?;
     if crate::secondary_findings::filtered(&prev) != crate::secondary_findings::filtered(cur) {
         return None;
     }
-    let prev_manifest = files::read_manifest(Some(&prev_dir.join("run_manifest.tsv"))).ok()?;
-    let manifest = files::read_manifest(Some(&dir.join("run_manifest.tsv"))).ok()?;
+    let manifest_at = |dir: &Path| {
+        let path = dir.join("run_manifest.tsv");
+        files::read_manifest(index.allows(&path).then_some(path.as_path())).ok()
+    };
+    let prev_manifest = manifest_at(&prev_dir)?;
+    let manifest = manifest_at(dir)?;
     let changes = delta::compare(&prev, &prev_manifest, cur, &manifest).ok()?;
     let previous = match &prev {
         Value::Object(m) => m.get("generated_utc").cloned().unwrap_or(Value::Null),

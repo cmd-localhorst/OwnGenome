@@ -59,6 +59,8 @@ With `run-all.sh`: `TOOLS=...,consumer_export` (it is opt-in, so a default run l
 | a confident reference call (`GT 0/0`, a block or a record at the site): `GQ` 20 or more, or no `GQ`, and `FILTER` `PASS`, `.` or `RefCall` | the reference base twice, for example `AA` |
 | a weak reference call: `GQ` under 20, or another `FILTER` such as `LowQual` | `--` |
 | a variant record at the site, `PASS` | its two bases in alphabetical order, for example `AG` |
+| compatible split SNV records at the same position, with all copies called | their combined alternate-allele dosages, for example `CG` for `A>C 1/0` and `A>G 0/1` |
+| conflicting records at one position, or a call with a missing copy (`1/.`) | `--` |
 | a variant record that did not pass its filter, with a non-reference allele | `--` |
 | a no-call (`./.`), no record, or a record that starts before the site and is not a block | `--` |
 | inside the bases of a called deletion or a longer allele | `--` |
@@ -67,7 +69,7 @@ The quality floor holds for reference answers only, the same floor step 42 (trai
 
 Then the chip's ploidy rules. With `male`, a chrX or chrY site outside the pseudoautosomal regions (`assets/par_grch38.bed`) gets one letter, and a heterozygous call there is `--`. With `female`, chrY sites are `--`. Without a sex each site keeps the ploidy of its call. A chrM site always gets one letter, and a heteroplasmic call (two bases) is `--`. A site whose strand is `-` in the table gets the complementary bases. A call of three or more alleles at a site stops the step, unless the site is on a female's chrY: a chip file holds one or two letters.
 
-Before it writes, the step checks the reference base of every gVCF record that starts at a site against the table. When more than 1% of them (and more than 10) differ, the gVCF is not on GRCh38 or the table is wrong, and the step stops without writing a file.
+The exporter refuses gVCFs with chromosome lengths that disagree with GRCh38. To call a site inside a reference block that starts before the site, it requires a matching contig length in the gVCF header. Before it writes, the step checks the reference base of every gVCF record that starts at a site against the table. When more than 1% of them (and more than 10) differ, the gVCF is not on GRCh38 or the table is wrong, and the step stops without writing a file.
 
 ## Output
 

@@ -77,7 +77,7 @@ workflow UPSTREAM {
     //
     // Sex check: every BAM of a whole genome waits for it
     //
-    ch_bam      = ch_all_bam      // an exome's BAMs go on here unchecked
+    ch_bam      = ch_all_bam      // an exome skips indexcov
     ch_indexcov = Channel.empty()
     if (params.model_type != 'WES') {
         INDEXCOV(ch_all_bam)
@@ -120,7 +120,8 @@ workflow UPSTREAM {
         .map { _id, meta, bam, bai, _call -> [meta, bam, bai] }
     ch_capture_bed = Channel.value(params.capture_bed ? file(params.capture_bed, checkIfExists: true) : [])
 
-    DEEPVARIANT(ch_call, ch_reference, ch_reference_fai, ch_par_bed, ch_capture_bed)
+    ch_input_validator = Channel.value(file("${projectDir}/scripts/lib/input-validation.sh", checkIfExists: true))
+    DEEPVARIANT(ch_call, ch_reference, ch_reference_fai, ch_par_bed, ch_capture_bed, ch_input_validator)
     ch_versions = ch_versions.mix(DEEPVARIANT.out.versions)
 
     emit:

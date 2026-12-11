@@ -27,18 +27,17 @@
 ---
   [FAILED: note of clinical <&>]
 
-  Secondary-findings genes (ACMG SF v3.3, 84 genes): 2 ClinVar P/LP, 1 rare HIGH impact (listed apart: 1 weak call(s), 1 with no GQ, DP or AD to judge the call), 2 class 4/5 SV(s), 4 not reported by the gene's rule
-    BRCA1    chr17:43057100 C>T  unknown  ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-    GLA      chrX:101398000 C>T  unknown  ClinVar Pathogenic; two variants found, phase not determined; confirm with clinical testing
-    MUTYH    chr1:45332000 G>A  het  stop_gained; two variants found, phase not determined; confirm with clinical testing
-    MYBPC3   chr11:47332000 G>A  unknown  splice_donor_variant,intron_variant; no GQ, DP or AD to judge the call, not counted as rare; two variants found, phase not determined; confirm with clinical testing
-    MSH2     chr2:47414000 A>AT  unknown  frameshift_variant; weak call (alt reads 0.07 of the depth on a heterozygote): check the reads; A deletion of the 3' end of EPCAM silences MSH2 and counts as an MSH2 finding.; two variants found, phase not determined; confirm with clinical testing
-    MSH2     DEL chr2:47386000-47388000  .  AnnotSV class 4, caller support not known (step 22's consensus cannot tell); through EPCAM exons 8 and 9, the 3' end (ENST00000263735); A deletion of the 3' end of EPCAM silences MSH2 and counts as an MSH2 finding.
-    BRCA1    DUP chr17:43000000-43100000  .  AnnotSV class 4, caller support not known (step 22's consensus cannot tell)
-    MUTYH chr1:45331556 C>T unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing
-    HFE chr6:26092913 G>A unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing
-    BTD chr3:15645186 G>C unknown (ClinVar): not reported, two variants found, phase not determined; confirm with clinical testing
-    HFE chr6:26093000 C>T unknown (HIGH impact): not reported, two variants found, phase not determined; confirm with clinical testing
+  Secondary-findings genes (ACMG SF v3.3, 84 genes): 0 ClinVar P/LP, 1 findings need review, 1 rare HIGH-impact predictions for review (listed apart: 2 weak call(s), 1 of unknown frequency, 1 with neither genotype quality nor read depth), 0 class 4/5 SV(s), 6 listed separately for review
+    BRCA1    chr17:43057100 C>T  unknown  ClinVar Pathogenic; result unclear; confirm with clinical testing
+    MUTYH    chr1:45332000 G>A  het  VEP prediction for review: stop_gained
+    MSH2     chr2:47414000 A>AT  het  VEP prediction for review: frameshift_variant; weak call (alt reads 0.07 of the depth on a heterozygote): check the reads
+    HFE      chr6:26093000 C>T  hom  VEP prediction for review: stop_gained; frequency unknown, not counted as rare; weak call (GQ 12 < 20; DP 5 < 8; alt reads 0.57 of the depth on a homozygous call): check the reads
+    MUTYH chr1:45331556 C>T unknown (ClinVar): not reported, result unclear; confirm with clinical testing
+    HFE chr6:26092913 G>A unknown (ClinVar): not reported, result unclear; confirm with clinical testing
+    BTD chr3:15645186 G>C unknown (ClinVar): not reported, p.Asp444His (p.Asp424His on NM_001370658.1), partial biotinidase deficiency: hypomorph allele; No genotype quality or read depth. Confirm with clinical testing
+    GLA chrX:101398000 C>T unknown (ClinVar): not reported, No genotype quality or read depth. Confirm with clinical testing
+    MYBPC3 chr11:47332000 G>A het (HIGH impact): not reported, No genotype quality or read depth. Confirm with clinical testing
+    MSH2 DEL chr2:47386000-47388000 . (AnnotSV): not reported, Population evidence for a comparable structural variant is incomplete. Review the breakpoints and coding effect.
     A list to review with a clinician, not a diagnosis. Each gene's ACMG SF v3.3 reporting rule (assets/acmg_sf.tsv) is applied: one variant in a dominant gene; two in a recessive gene such as MUTYH, BTD or ATP7B, even when their phase is unknown; HFE only as homozygous p.C282Y. A variant the rule does not report is listed apart with the reason. A rare HIGH-impact record is not a ClinVar classification.
 
 ## Cancer Predisposition Screening (CPSR)

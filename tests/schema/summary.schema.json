@@ -74,8 +74,8 @@
    "type": "object",
    "required": ["version", "outcome", "witness"],
    "properties": {
-    "version": {"enum": [1, 2, 3, 4]},
-    "outcome": {"enum": ["hom", "trans", "unphased", "unclear"]},
+    "version": {"enum": [1, 2, 3, 4, 5, 6, 7]},
+    "outcome": {"enum": ["hom", "hemi", "trans", "unphased", "unclear"]},
     "witness": {"type": "array", "items": {"type": "string"}, "maxItems": 2}
    }
   },
@@ -109,6 +109,7 @@
       "het",
       "hom",
       "hemizygous",
+      "hemi",
       "unknown"
      ]
     },
@@ -1253,6 +1254,9 @@
              "one_allele_type": {
               "type": "boolean"
              },
+             "conflicting_t1k_rows": {
+              "type": "boolean"
+             },
              "label": {
               "type": "string"
              }
@@ -1502,6 +1506,10 @@
           "no_status": {
            "type": "integer",
            "minimum": 0
+          },
+          "withheld_by_source": {
+           "type": "boolean",
+           "description": "Always true from the current collector, which withholds the grades STRchive does not support (DMD, DIP2B, NIPA1, GOLGA8A) per record. In a summary without it, or with another value, the reports withhold those four loci by name."
           },
           "loci": {
            "type": "array",
@@ -2165,6 +2173,13 @@
               "type": "boolean"
              },
              "clinical_common": {
+              "enum": [
+               "yes",
+               "no",
+               "unknown"
+              ]
+             },
+             "clinical_common_exact": {
               "enum": [
                "yes",
                "no",

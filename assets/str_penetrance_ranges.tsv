@@ -5,8 +5,7 @@
 # a range with the keys penetrance (min-max), penetrance_label and penetrance_citation of its locus in summary.json.
 # It is not embedded in the binary: an assets folder without this file labels nothing and says no error, and a
 # broken table (a bad row, no row, or a min above its max) makes the expansions section unreadable.
-# Step 24 mounts the whole assets/ folder. The Nextflow HTML_REPORT stages only the tables main.nf lists, and this
-# file is not one of them yet, so a Nextflow run labels nothing.
+# Step 24 mounts the assets/ folder. The Nextflow HTML_REPORT stages this file through main.nf.
 # The intermediate ranges (between normal and disease-causing) are a separate table, bin/str_intermediate_ranges.tsv.
 # locus: the ExpansionHunter locus id (REPID). min, max: the range, in repeat units, both ends included.
 # label: what the summary says beside a count in the range. citation: the GeneReviews chapter that defines the range.

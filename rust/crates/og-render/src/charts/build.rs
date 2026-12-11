@@ -10,7 +10,7 @@ use pycompat::value::py_repr;
 use super::{Kind, Mark, MarkKind, NotDrawn, ROH_MIN_MB, Spec, Tone, chrom_len, draw};
 use crate::model::{Malformed, Summary, get, need, py, py_eq, truthy};
 use crate::notes;
-use crate::sections::clinvar::{HITS_ANCHOR, HITS_SHOWN};
+use crate::sections::clinvar::{D, HITS_ANCHOR, HITS_SHOWN, call_quality_counts};
 use crate::sections::{ancestry_fine, prs};
 
 /// The specs of the five charts, in report order (ClinVar, genome, mito,
@@ -263,15 +263,18 @@ fn clinvar(s: &Summary) -> Result<Option<Spec>, Malformed> {
             };
         marks.push(m);
     }
-    if let Some(v) = get(c, "low_confidence", path)? {
-        let n = py_int(v, &format!("{path}.low_confidence"))?;
-        let mut first = None;
-        for (i, h) in hits.iter().enumerate() {
-            if low_conf(h)? {
-                first = Some(i);
-                break;
-            }
+    let (held, below) = call_quality_counts(&D::new(c, path))?;
+    let mut first_below = None;
+    let mut first_held = None;
+    for (i, h) in hits.iter().enumerate() {
+        if get(h, "call_evidence", &hp)?.is_some_and(truthy) {
+            first_held.get_or_insert(i);
+        } else if low_conf(h)? {
+            first_below.get_or_insert(i);
         }
+    }
+    if let Some(v) = below {
+        let n = py_int(&v, &format!("{path}.low_confidence"))?;
         let f = get(c, "call_floor", path)?
             .filter(|v| truthy(v))
             .unwrap_or(&empty);
@@ -285,12 +288,27 @@ fn clinvar(s: &Summary) -> Result<Option<Spec>, Malformed> {
             Value::Int(n),
         );
         m.tone = Tone::Muted;
-        m.anchor = Some(first.map_or("clinvar", hit_anchor).to_owned());
+        m.anchor = Some(first_below.map_or("clinvar", hit_anchor).to_owned());
         m.detail = format!(
             "{n} call{} with GQ below {} or DP below {}: listed in the hits, not counted in the stars",
             plural(n),
             floor("GQ")?,
             floor("DP")?
+        );
+        marks.push(m);
+    }
+    if held > 0 {
+        let n = held as i128;
+        let mut m = Mark::new(
+            "needs-confirmation".into(),
+            "Needs confirmation, not counted".into(),
+            Value::Int(n),
+        );
+        m.tone = Tone::Muted;
+        m.anchor = Some(first_held.map_or("clinvar", hit_anchor).to_owned());
+        m.detail = format!(
+            "Clinical confirmation required for {n} call{}: listed in the hits, not counted in the stars",
+            plural(n)
         );
         marks.push(m);
     }

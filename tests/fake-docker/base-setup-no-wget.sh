@@ -4,6 +4,8 @@
 # shellcheck source=../../scripts/ci/fake-docker/lib.sh
 . "${REPO_ROOT:?}/scripts/ci/fake-docker/lib.sh"
 
+use_output_hook
+
 G="${CASE_WORK}/genome"
 mkdir -p "$G"
 hide_commands wget

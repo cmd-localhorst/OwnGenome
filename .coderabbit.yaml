@@ -16,6 +16,7 @@ reviews:
       - "DO NOT REVIEW"
   path_filters:
     - "!dist/**"
+    - "!tests/parity/golden/**"
   tools:
     gitleaks:
       enabled: true

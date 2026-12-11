@@ -19,7 +19,6 @@
 . "$(dirname "$0")/lib.sh"
 
 G="$GENOME_DIR"
-GVCF="${G}/${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz"
 check "case 21 wrote a gVCF" vcf_ok "${SAMPLE}/vcf/${SAMPLE}.g.vcf.gz"
 SLICE="${REPO}/tests/fixtures/consumer_export/sites.tsv.gz"
 SITES="${G}/reference/consumer/23andme_v5_sites_dbsnp${CONSUMER_DBSNP_BUILD}.tsv.gz"
@@ -36,8 +35,9 @@ E=HG002CMT
 # --- 1. step 40 on a copy of the gVCF ------------------------------------------
 rm -rf "${G:?}/${E}"
 mkdir -p "${G}/${E}/vcf"
-cp "$GVCF" "${G}/${E}/vcf/${E}.g.vcf.gz"
-cp "${GVCF}.tbi" "${G}/${E}/vcf/${E}.g.vcf.gz.tbi"
+for f in vcf.gz vcf.gz.tbi g.vcf.gz g.vcf.gz.tbi g.vcf.gz.pair.tsv; do
+  cp "${G}/${SAMPLE}/vcf/${SAMPLE}.${f}" "${G}/${E}/vcf/${E}.${f}"
+done
 run_step 40-export-consumer.sh "$E" male
 check_step_exit 40-export-consumer.sh
 ZIP="${G}/${E}/consumer_export/${E}_23andme_v5.zip"

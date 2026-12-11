@@ -25,9 +25,11 @@ cat > "${WORK}/bin/docker" <<'FAKE'
 dir=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "--directory" ]; then dir=$2; fi
+  last=$1
   shift
 done
 [ -n "$dir" ] || { echo "fake docker: no --directory" >&2; exit 1; }
+[ "$last" = "${EXPECT_BAM:-/genome/S1/aligned/S1_sorted.bam}" ] || { echo "fake docker: wrong BAM: $last" >&2; exit 1; }
 host="${GENOME_DIR}${dir#/genome}"
 mkdir -p "$host"
 printf '%b' "$FAKE_PED" > "${host}/$(basename "$host")-indexcov.ped"
@@ -79,6 +81,16 @@ if [ "$RC" -eq 0 ] && grep -q 'Sex check: OK' <<<"$OUT"; then
   pass "declared male vs inferred male passes"
 else
   fail "declared male vs inferred male: rc=${RC}"
+fi
+
+mkdir -p "${GD}/S1/aligned_longread"
+: > "${GD}/S1/aligned_longread/S1_sorted.bam"
+: > "${GD}/S1/aligned_longread/S1_sorted.bam.bai"
+ALIGN_DIR=aligned_longread EXPECT_BAM=/genome/S1/aligned_longread/S1_sorted.bam run_case "${HEADER}${MALE_ROW}" male
+if [ "$RC" -eq 0 ] && grep -q 'Sex check: OK' <<<"$OUT"; then
+  pass "ALIGN_DIR sends the long-read BAM to indexcov"
+else
+  fail "ALIGN_DIR did not select the long-read BAM: rc=${RC}, output: ${OUT}"
 fi
 
 set +e

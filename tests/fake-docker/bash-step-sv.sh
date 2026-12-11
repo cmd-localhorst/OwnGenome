@@ -65,6 +65,8 @@ case "$args" in
   *" gridss "*|*"gridss.sh "*|*"/gridss "*)
     w=$(sed -n 's/.* --workingdir \([^ ]*\) .*/\1/p' <<<"$args")
     if [ -n "$w" ]; then mkdir -p "$(host_path "$w")"; : > "$(host_path "$w")/intermediate.bam"; fi ;;
+  *" bcftools query -l "*"_sv.bcf "*)
+    printf '%s\n' sample1 ;;
   *" bcftools stats "*)
     printf 'SN\t0\tnumber of records:\t1\n' ;;
   *" bcftools view -e "*)

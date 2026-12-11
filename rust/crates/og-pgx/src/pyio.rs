@@ -3,6 +3,7 @@
 //! file or directory: 'x.tsv'`), because the recommendations quote it.
 
 use pycompat::json::{self, Value};
+use std::borrow::Cow;
 use std::fmt;
 use std::io;
 
@@ -91,11 +92,16 @@ fn decode_error(bytes: &[u8], e: &std::str::Utf8Error) -> PyErr {
 pub fn read_text(path: &str) -> Result<String, PyErr> {
     let bytes = std::fs::read(path).map_err(|e| os_error(&e, path))?;
     let text = std::str::from_utf8(&bytes).map_err(|e| decode_error(&bytes, &e))?;
-    Ok(if text.contains('\r') {
-        text.replace("\r\n", "\n").replace('\r', "\n")
+    Ok(universal_newlines(text).into_owned())
+}
+
+/// Apply Python's universal newline rules to a text snapshot.
+pub(crate) fn universal_newlines(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
-        text.to_owned()
-    })
+        Cow::Borrowed(text)
+    }
 }
 
 /// The lines of `text`, each with its `\n`, as iterating a Python file

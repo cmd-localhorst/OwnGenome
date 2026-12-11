@@ -106,8 +106,8 @@ align_version() {
   awk -v k="$1" '/^"/ {inblock = ($0 ~ /[":]ALIGN_MINIMAP2":$/); next}
     inblock && $1 == k ":" {print $2; exit}' "$VERS" 2>/dev/null
 }
-MM_WANT=${MINIMAP2_IMAGE##*:}; MM_WANT=${MM_WANT%%--*}
-ST_WANT=${SAMTOOLS_IMAGE##*:}; ST_WANT=${ST_WANT%%--*}
+MM_WANT=${MINIMAP2_IMAGE%@*}; MM_WANT=${MM_WANT##*:}; MM_WANT=${MM_WANT%%--*}
+ST_WANT=${SAMTOOLS_IMAGE%@*}; ST_WANT=${ST_WANT##*:}; ST_WANT=${ST_WANT%%--*}
 MM_GOT=$(align_version minimap2)
 check "ALIGN_MINIMAP2 ran minimap2 ${MM_WANT} (got '${MM_GOT}')" has "^${MM_WANT//./\\.}(-r[0-9]+)?\$" "$MM_GOT"
 check_eq "ALIGN_MINIMAP2 ran samtools" "$(align_version samtools)" "$ST_WANT"

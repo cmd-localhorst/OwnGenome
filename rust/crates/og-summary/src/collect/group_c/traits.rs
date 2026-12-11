@@ -113,7 +113,27 @@ fn genotype_rules(c: &Ctx<'_>) -> Result<Value, String> {
             .fold(Obj::new(), |o, k| o.set(k, s(&cell(k))));
         if cell("rule") == apol1::G2_RULE {
             let g2 = apol1::read(c);
-            let both = apol1::combine(&cell("result"), &cell("status"), &g2);
+            let result = cell("result");
+            let status = cell("status");
+            let both = apol1::combine(&result, &status, &g2);
+            if g2.copies.is_none() && status == "called" {
+                let label = apol1::g1_copies(&result, &status)
+                    .map_or_else(|| "G1 unresolved".to_owned(), apol1::g1_label);
+                o.put("result", s(&label));
+            }
+            // Normalize the interpretation in step 42 tables from before
+            // the population-specific evidence for one risk copy was added.
+            o.put(
+                "reading",
+                s(&cell("reading").replace(", which did not raise the risk in Genovese 2010", "")),
+            );
+            o.put(
+                "note",
+                s(&cell("note").replace(
+                    ", and one copy did not raise the risk (a recessive pattern)",
+                    "",
+                )),
+            );
             let mut v = g2.json();
             v.put("result", s(&both.0));
             v.put("reading", s(&both.1));
@@ -392,9 +412,10 @@ pub mod apol1 {
         if !gvcf && !seen {
             return g2(
                 "no_call_record",
-                Some(0),
+                None,
                 ".".into(),
-                "G2 (rs71785313): no G2 deletion among the VCF's calls.".into(),
+                "G2 (rs71785313) is unresolved because the variant-only VCF has no record over the deletion span."
+                    .into(),
             );
         }
         g2(
@@ -440,10 +461,13 @@ pub mod apol1 {
 
     /// The records over the G2 span, using tabix when a `.tbi` is there,
     /// otherwise streaming up to the end of the window.
-    fn window(path: &str) -> Result<Vec<Vec<String>>, String> {
+    fn window(
+        path: &str,
+        index: &crate::collect::scan::FolderIndex,
+    ) -> Result<Vec<Vec<String>>, String> {
         let tbi = format!("{path}.tbi");
         let mut out = Vec::new();
-        if std::path::Path::new(&tbi).exists() {
+        if index.allows(&tbi) && std::path::Path::new(&tbi).exists() {
             let mut rd = og_io::tabix::Reader::with_index(path, &tbi).map_err(|e| e.to_string())?;
             for line in rd.query(CHROM, (SPAN.0 - 1) as u64, SPAN.1 as u64) {
                 let line = line.map_err(|e| e.to_string())?;
@@ -473,10 +497,10 @@ pub mod apol1 {
             (format!("vcf/{}.vcf.gz", c.sample), false),
         ] {
             let p = c.path(&name);
-            if !crate::is_file(&p) {
+            if !c.index.is_file(&p) {
                 continue;
             }
-            return match window(&p) {
+            return match window(&p, c.index) {
                 Err(e) => G2 {
                     status: "not_read",
                     copies: None,
@@ -501,21 +525,27 @@ pub mod apol1 {
         }
     }
 
+    pub(super) fn g1_copies(result: &str, status: &str) -> Option<i64> {
+        match (result, status) {
+            ("G0/G0", "called") => Some(0),
+            ("G0/G1", "called") => Some(1),
+            ("G1/G1", "called") => Some(2),
+            _ => None,
+        }
+    }
+
+    pub(super) fn g1_label(copies: i64) -> String {
+        format!(
+            "{copies} G1 {}",
+            if copies == 1 { "copy" } else { "copies" }
+        )
+    }
+
     /// The G1 + G2 result and its reading, from step 42's APOL1 line
     /// (`result`, `status`) and the G2 reading.
     pub fn combine(result: &str, status: &str, g2: &G2) -> (String, String) {
-        let g1: Option<i64> = if status == "called" {
-            match result {
-                "G0/G0" => Some(0),
-                "G0/G1" => Some(1),
-                "G1/G1" => Some(2),
-                _ => None,
-            }
-        } else {
-            None
-        };
         let two = |label: &str| format!("Two APOL1 risk copies ({label}): {TWO_COPIES}");
-        let Some(g1) = g1 else {
+        let Some(g1) = g1_copies(result, status) else {
             if g2.status == "called" && g2.copies == Some(2) {
                 return (
                     "G2/G2".into(),
@@ -529,7 +559,13 @@ pub mod apol1 {
             );
         };
         let Some(c) = g2.copies else {
-            return (".".into(), "The G1 result above stands on its own.".into());
+            return (
+                ".".into(),
+                format!(
+                    "{} detected. The combined APOL1 genotype is unresolved.",
+                    g1_label(g1)
+                ),
+            );
         };
         if g1 + c > 2 {
             return (
@@ -539,22 +575,18 @@ pub mod apol1 {
                 ),
             );
         }
-        let mut label = std::iter::repeat_n("G0", (2 - g1 - c) as usize)
+        let label = std::iter::repeat_n("G0", (2 - g1 - c) as usize)
             .chain(std::iter::repeat_n("G1", g1 as usize))
             .chain(std::iter::repeat_n("G2", c as usize))
             .collect::<Vec<_>>()
             .join("/");
-        let mut reading = match g1 + c {
+        let reading = match g1 + c {
             2 => two(&label),
             1 => format!(
-                "One APOL1 risk copy ({label}): one copy did not raise the risk in Genovese 2010 (a recessive pattern)."
+                "One APOL1 risk copy ({label}). In a cohort from Ghana and Nigeria, one risk copy was associated with modestly higher odds of chronic kidney disease (adjusted odds ratio 1.18, PMID 39465900)."
             ),
-            _ => "No G1 and no G2 copy: no APOL1 kidney risk copy.".into(),
+            _ => "No G1 and no G2 risk copies were detected.".into(),
         };
-        if g2.status == "no_call_record" {
-            label += " (no G2 call)";
-            reading += " No G2 deletion was called, but this VCF has no reference blocks, so a G2 copy at a position with no reads would not show.";
-        }
         (label, reading)
     }
 
@@ -605,7 +637,7 @@ pub mod apol1 {
                 writeln!(f, "chr22\t{}\t.\tA\tT\t.\tPASS\t.", SPAN.1 + i).unwrap();
             }
             f.flush().unwrap();
-            let records = window(&path).unwrap();
+            let records = window(&path, &crate::collect::scan::FolderIndex::default()).unwrap();
             assert_eq!(records.len(), 2);
             assert_eq!(records, vec![block, call]);
         }
@@ -663,7 +695,7 @@ pub mod apol1 {
         #[test]
         fn vcf_without_record_is_no_call_record() {
             let g = read_g2(&[], false);
-            assert_eq!(g.status, "no_call_record");
+            assert_eq!((g.status, g.copies), ("no_call_record", None));
             let g = read_g2(&[], true);
             assert_eq!(g.status, "not_covered");
         }
@@ -721,14 +753,14 @@ pub mod apol1 {
         }
 
         #[test]
-        fn a_reference_block_keeps_its_gq_and_no_record_reads_zero() {
+        fn a_reference_block_keeps_its_gq_and_no_record_is_unresolved() {
             let g = read_g2(&[block(36_266_100)], true);
             assert_eq!(
                 (g.status, g.copies, g.gq.as_str()),
                 ("called", Some(0), "50")
             );
             let g = read_g2(&[], false);
-            assert_eq!((g.status, g.copies), ("no_call_record", Some(0)));
+            assert_eq!((g.status, g.copies), ("no_call_record", None));
             let g = read_g2(&[], true);
             assert_eq!((g.status, g.copies), ("not_covered", None));
             let g = read_g2(&[block(36_266_000)], true);
@@ -869,17 +901,32 @@ pub mod apol1 {
             };
             let (got, reading) = combine("G0/G1", "called", &unread);
             assert_eq!(got, ".");
-            assert!(reading.contains("stands on its own") && !reading.contains("G2 x."));
+            assert!(reading.contains("1 G1 copy detected"));
+            assert!(reading.contains("combined APOL1 genotype is unresolved"));
+            assert!(!reading.contains("G2 x."));
         }
 
         #[test]
-        fn combine_counts_both() {
+        fn apol1_withholds_combined_call_until_g2_is_observed() {
             let g2 = read_g2(&[rec(POS, REF, ALT, "0/1", ".")], false);
             assert_eq!(combine("G0/G1", "called", &g2).0, "G1/G2");
-            let none = read_g2(&[], false);
-            let (label, reading) = combine("G0/G0", "called", &none);
-            assert_eq!(label, "G0/G0 (no G2 call)");
-            assert!(reading.contains("no reference blocks"));
+
+            for absent in [read_g2(&[], false), read_g2(&[], true)] {
+                for (g1, count) in [("G0/G0", 0), ("G0/G1", 1), ("G1/G1", 2)] {
+                    let (label, reading) = combine(g1, "called", &absent);
+                    assert_eq!(absent.copies, None);
+                    assert_eq!(label, ".");
+                    assert!(reading.contains(&g1_label(count)));
+                    assert!(reading.contains("combined APOL1 genotype is unresolved"));
+                }
+            }
+
+            let reference = read_g2(&[block(36_266_100)], true);
+            assert_eq!(reference.copies, Some(0));
+            assert_eq!(combine("G0/G0", "called", &reference).0, "G0/G0");
+            let (label, reading) = combine("G0/G1", "called", &reference);
+            assert_eq!(label, "G0/G1");
+            assert!(reading.contains("adjusted odds ratio 1.18"));
         }
     }
 }

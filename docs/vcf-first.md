@@ -16,7 +16,7 @@ Everything that reads the aligned reads has nothing to work on, so it does not r
 Before any analysis, `VCF_PRECHECK` reads each VCF once. It stops the run, naming the sample and the fix, when:
 
 - **the file holds more than one sample.** One samplesheet row is one person, and a joint-called family VCF has a genotype column per person, so the steps would mix them. The message gives the sample count, the first five names and the command that keeps one person's column: `bcftools view -s <name> -a -c 1 -Oz -o <name>.vcf.gz <file>`, then `bcftools index -t <name>.vcf.gz`. Give each person their own row.
-- **no contig is named the chr way.** The pipeline needs GRCh38 names: `chr1` to `chr22`, `chrX`, `chrY`, `chrM`. A file named `1`, `2`, `MT` (Ensembl style) would give an empty mitochondrial haplogroup and a wrong ROH summary, both without an error. Step 2 below renames them.
+- **contig aliases collide.** Nextflow normalizes primary aliases, including `1`, `X` and `MT`. A file with two names for the same chromosome, such as `chr1` and `1`, stops at precheck.
 - **the file is a gVCF and `pharmcat` is selected.** PharmCAT refuses a gVCF. A gVCF also lists the stretches where you match the reference ("reference blocks": ALT `<*>`, `<NON_REF>` or `.` with an `END`). PharmCAT also refuses any file whose name contains `.g.vcf` or `.genomic.vcf`, even a plain one, so the check stops on the name too. Step 3 below removes the blocks.
 - **the `##contig` lengths are not GRCh38's.** A `##contig` line for chr1 to chr22, chrX or chrY (or 1 to 22, X, Y) gives a length GRCh38 does not have, for example `chr1 length 249250621 (GRCh38: 248956422)`: that file is GRCh37 (hg19), and every position would be read on the wrong build. Renaming the contigs does not fix it. Get a GRCh38 VCF from your provider, or start from the FASTQ: [Genome Build](vendor-guide.md#genome-build-grch37-hg19-vs-grch38-hg38).
 - **the header gives no contig lengths and the REF bases are not the reference's.** Without a length for chr1 to chr22, chrX or chrY the header cannot show the build, so the check compares the REF bases of the file's first 1000 records with the reference, as `validate-setup.sh` does. More than 5% different stops the run, with the count and the rate: the file is on another build. The same fix applies.
@@ -28,7 +28,7 @@ What the check cannot catch:
 - **The build, when the REF bases cannot be compared.** Without `##contig` lengths the build is read from the REF bases of the first 1000 records, less any on a contig the reference lacks. When none is left, or `bcftools norm` fails, nothing is compared and the run goes on; the task log of `VCF_PRECHECK` says so. Check the build yourself then: [Genome Build](vendor-guide.md#genome-build-grch37-hg19-vs-grch38-hg38).
 - **Unplaced scaffolds.** Records on contigs outside the 25 main ones (`GL000195.1`, `KI270706.1`) keep their names after the rename. The ClinVar screen leaves out records on contigs that ClinVar or the reference lacks and says how many. Nothing else reads them.
 
-`run-all.sh` starts this pipeline, so it runs the check too. The numbered scripts need the same chr-named, variants-only file and do not run it: fix the file first.
+`run-all.sh` starts this pipeline, so it runs the check too. The chr-named variant-only file below works for standalone scripts that accept a VCF alone. Steps 40, 42, 43 and 44 require a [validated companion gVCF](nextflow.md#contig-names-and-gvcf-input).
 
 ## Setup
 
@@ -59,9 +59,11 @@ bcftools query -f '%ALT\n' "$IN" | grep -cE '^(<\*>|<NON_REF>|\.)$' || true
 bcftools view --no-version -h "$IN" | grep -vE '^(##(fileformat|FILTER|INFO|FORMAT|ALT|contig)=|#CHROM)' || true
 ```
 
-The first line lists the contigs that hold records. `chr1 chr2 ...` is what the pipeline needs, and `1 2 ...` needs step 2. The second counts reference-only records, and anything above 0 means a gVCF that needs step 3. The third prints the header lines step 4 removes. Those often hold your name, your sample id, a file name or the provider's command lines.
+The first line lists the contigs that hold records. Nextflow accepts `chr1 chr2 ...` and normalizes primary aliases such as `1 2 ...` in an indexed working copy. If both names for a chromosome appear, precheck stops. The second counts reference-only records, and anything above 0 means a gVCF that needs step 3. The third prints the header lines step 4 removes. Those often hold your name, your sample id, a file name or the provider's command lines.
 
-## 2. Rename the contigs (Ensembl names only)
+## 2. Rename contigs manually (optional)
+
+For a separate tool that needs canonical names, you can make your own copy. Check that the proposed map will leave a single name per chromosome.
 
 ```bash
 for c in $(seq 1 22) X Y; do echo "$c chr$c"; done > chr_map.txt
@@ -71,7 +73,7 @@ bcftools index -t "$LABEL.chr.vcf.gz"
 IN="$LABEL.chr.vcf.gz"
 ```
 
-This is the command the pipeline prints when it stops on contig names. The map covers the 25 main contigs. Scaffolds keep their Ensembl names, which no GRCh38 reference here has. The ClinVar screen leaves them out, and nothing else reads them, so dropping them is fine too.
+The map covers the 25 primary chromosomes. Scaffolds keep their Ensembl names, which no GRCh38 reference here has. The ClinVar screen leaves them out, and nothing else reads them, so dropping them is fine too.
 
 ## 3. Remove the reference blocks (gVCF only)
 

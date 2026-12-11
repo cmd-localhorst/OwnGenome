@@ -50,6 +50,8 @@
 #   plan writes GENOME_DIR/<family>/family_plan.tsv from what the members have, and step 38 (38-family.sh) and step 39
 #   (39-couple.sh) run when it says so, or are recorded as skipped with the reason (waiting: a member has no gVCF, or for step 39 no ClinVar hits, yet).
 #   The other members are never run here: run run-all.sh for each, and the last one runs the family steps.
+#   Set GLNEXUS_PRESET for step 38 to DeepVariantWES for verified exome or targeted capture gVCFs, or
+#   DeepVariantWGS for verified WGS gVCFs. The model of this sample cannot tell what the other members used.
 #   A step without its data or BAM is skipped. A report-only tool whose task fails is skipped, and its step is marked
 #   failed (logs/run_status.tsv). Results are published by hard link when work/ and GENOME_DIR share a filesystem,
 #   you passed no -w, -c or --publish_dir_mode, and you run as root or Linux's fs.protected_hardlinks is 0. Every
@@ -174,6 +176,57 @@ for option in "$@"; do
   fi
 done
 case "$NF_OUTDIR" in /*) ;; *) NF_OUTDIR="$S/nextflow/$NF_OUTDIR" ;; esac
+SF_EXPLICIT=${CPSR_SECONDARY_FINDINGS:-}
+invalid_secondary_findings() {
+  echo "ERROR: CPSR_SECONDARY_FINDINGS must be true or false, got '$1'" >&2
+  exit 2
+}
+expect_sf=false
+for a in "$@"; do
+  if $expect_sf; then
+    SF_EXPLICIT=$a
+    expect_sf=false
+  else
+    case "$a" in
+      --cpsr_secondary_findings) expect_sf=true; continue ;;
+      --cpsr_secondary_findings=*) SF_EXPLICIT=${a#*=} ;;
+      *) continue ;;
+    esac
+  fi
+  [[ "$SF_EXPLICIT" =~ ^(true|false)$ ]] || invalid_secondary_findings "$SF_EXPLICIT"
+done
+! $expect_sf || invalid_secondary_findings ""
+# A second launch for this sample shares its launch directory and preference,
+# even with another --outdir. Wait before reading or changing that state.
+mkdir -p "$S"
+[ -w "$S" ] || { echo "ERROR: Cannot write to sample directory $S" >&2; exit 1; }
+RUN_LOCK="$S/.run-all.lock"
+lock_acquire "$RUN_LOCK"
+STATUS_STAGE="" CUSTOM_PUBLICATION="" started=false
+# As run-all.sh ends, however it ends: a step still 'planned' did not finish, and the time is recorded
+# (og run state reads both). A planned row gives way to the step's result, so each step keeps one row.
+# The function is the EXIT handler.
+# shellcheck disable=SC2329
+finish_status() {
+  local rc=$? finished
+  if ! $started; then
+    [ -z "$STATUS_STAGE" ] || rm -rf "$STATUS_STAGE" || true
+    lock_release "$RUN_LOCK"
+    return
+  fi
+  live_post "$SAMPLE" "{\"event\":\"pgp_run_finished\",\"exit\":${rc},\"utcTime\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"runId\":\"$OWNGENOME_RUN_ID\"}"
+  awk -F'\t' -v OFS='\t' 'NR == FNR { if ($1 == "step" && $3 != "planned") ended[$2] = 1; next }
+    $1 == "step" && $3 == "planned" { if ($2 in ended) next; $3 = "not finished" } { print }' "$STATUS" "$STATUS" \
+    > "${STATUS}.tmp" && mv "${STATUS}.tmp" "$STATUS" || true
+  finished=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+  printf 'meta\tfinished_utc\t%s\n' "$finished" >> "$STATUS" && publish_progress || true
+  if [ -n "$CUSTOM_PUBLICATION" ]; then
+    bash "$SCRIPT_DIR/publish-run.sh" finish "$CUSTOM_PUBLICATION" "$OWNGENOME_RUN_ID" "$finished" --snapshot-only || true
+  fi
+  rm -rf "$STATUS_STAGE" || true
+  lock_release "$RUN_LOCK"
+}
+trap finish_status EXIT
 if [ "$NF_OUTDIR" != "$G" ]; then require_complete_pipeline_outputs "$G" "$SAMPLE" || exit 1; fi
 resume=(-resume)
 recovery=""
@@ -223,18 +276,27 @@ for f in "${input_files[@]}"; do
   [ -f "$f" ] || { echo "ERROR: INPUT=${input_mode} requires ${f}." >&2; exit 2; }
 done
 on() { [[ "${!1:-}" =~ ^(true|1)$ ]]; }
-SF_EXPLICIT=${CPSR_SECONDARY_FINDINGS:-}
-prev=""
-for a in "$@"; do
-  case "$prev:$a" in
-    --cpsr_secondary_findings:*) SF_EXPLICIT=$a ;;
-    *:--cpsr_secondary_findings=*) SF_EXPLICIT=${a#*=} ;;
-  esac
-  prev=$a
-done
+SF_DIR="$NF_OUTDIR/$SAMPLE"
+SF_PRIMARY_REV="" SF_OUTDIR_REV=""
+if [ "$SF_EXPLICIT" = true ]; then
+  SF_PRIMARY_REV=$(secondary_findings_revision "$S")
+  SF_OUTDIR_REV=$(secondary_findings_revision "$SF_DIR")
+fi
 SF=$(secondary_findings_setting "$S" "$SF_EXPLICIT")
-[[ "$SF" =~ ^(true|false)$ ]] || { echo "ERROR: CPSR_SECONDARY_FINDINGS must be true or false, got '${SF}'" >&2; exit 2; }
-save_secondary_findings_setting "$S" "$SF" "$SF_EXPLICIT"
+# Nextflow reads the output folder; reports and live publication read the
+# primary sample folder. An inherited opt-out wins if those choices differ.
+if [ -z "$SF_EXPLICIT" ] && [ "$SF" = true ] && [ ! "$SF_DIR" -ef "$S" ]; then
+  SF=$(secondary_findings_setting "$SF_DIR" "")
+fi
+[[ "$SF" =~ ^(true|false)$ ]] || invalid_secondary_findings "$SF"
+if [ "$SF" = false ]; then
+  # Withdraw consent before startup checks, even if the launch cannot run.
+  save_secondary_findings_setting "$S" false "$SF_EXPLICIT"
+  if [ ! "$SF_DIR" -ef "$S" ]; then
+    mkdir -p "$SF_DIR"
+    save_secondary_findings_setting "$SF_DIR" false "$SF_EXPLICIT"
+  fi
+fi
 # The ClinVar files are shared by every sample of GENOME_DIR. bin/og recheck --refresh-clinvar holds this
 # lock while it replaces them; the run holds it shared on fd 7 until it ends, so a run waits for a refresh going on
 # and a refresh refuses while a run goes on. Without flock (macOS: brew install flock) nothing waits here.
@@ -246,6 +308,7 @@ if [ -d "${G}/clinvar" ] && command -v flock >/dev/null 2>&1; then
     flock -s -n 7 || { echo "Waiting for the ClinVar refresh that holds ${CVLOCK} to end ..."; flock -s 7; }
   fi
 fi
+require_clinvar_ready "$G" || exit 1
 java_major=$(java -version 2>&1 | awk -F'"' '/version "/ {split($2, v, "."); print (v[1] == 1 ? v[2] : v[1]); exit}') || true
 if ! command -v nextflow >/dev/null 2>&1 || [[ ! "${java_major:-}" =~ ^[0-9]+$ ]] || [ "$java_major" -lt 17 ]; then
   printf '%s\n' "ERROR: run-all.sh starts the Nextflow pipeline and needs Java 17 or later (found: ${java_major:-none}) and Nextflow ($(command -v nextflow || echo 'not on PATH'))." \
@@ -297,26 +360,21 @@ write_run_manifest() {
 write_run_manifest || echo "WARNING: could not write ${S}/run_manifest.tsv"
 STATUS_STAGE=$(mktemp -d "$LOG_DIR/.run-status.XXXXXXXX")
 STATUS="$STATUS_STAGE/run_status.tsv"
-started=false
 publish_progress() {
   bash "$SCRIPT_DIR/publish-run.sh" progress "$S" "$OWNGENOME_RUN_ID" "$STATUS"
 }
-printf '# run-all.sh: when this run started and how each step ended\nmeta\tstarted_epoch\t%s\nmeta\tstarted_utc\t%s\nmeta\tdeclared_sex\t%s\nmeta\tcommand\t%s\nmeta\tswitches\t%s\n' \
-  "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" "$SEX" "$RERUN_CMD" "${SWITCHES[*]}" > "$STATUS"
-[ "$SF" != false ] || printf 'meta\tcpsr_secondary_findings\tfalse\n' >> "$STATUS"
-# As run-all.sh ends, however it ends: a step still 'planned' did not finish, and the time is recorded
-# (og run state reads both). A planned row gives way to the step's result, so each step keeps one row.
-finish_status() {
-  local rc=$?
-  if ! $started; then rm -rf "$STATUS_STAGE"; return; fi
-  live_post "$SAMPLE" "{\"event\":\"pgp_run_finished\",\"exit\":${rc},\"utcTime\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"runId\":\"$OWNGENOME_RUN_ID\"}"
-  awk -F'\t' -v OFS='\t' 'NR == FNR { if ($1 == "step" && $3 != "planned") ended[$2] = 1; next }
-    $1 == "step" && $3 == "planned" { if ($2 in ended) next; $3 = "not finished" } { print }' "$STATUS" "$STATUS" \
-    > "${STATUS}.tmp" && mv "${STATUS}.tmp" "$STATUS" || true
-  printf 'meta\tfinished_utc\t%s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$STATUS" && publish_progress || true
-  rm -rf "$STATUS_STAGE"
-}
-trap finish_status EXIT
+printf '# run-all.sh: when this run started and how each step ended\nmeta\tstarted_epoch\t%s\nmeta\tstarted_utc\t%s\nmeta\tdeclared_sex\t%s\nmeta\tswitches\t%s\n' \
+  "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" "$SEX" "${SWITCHES[*]}" > "$STATUS"
+if [ "$SF_EXPLICIT" = true ]; then
+  # The command itself can grant consent to readers of the fallback status.
+  # Keep a legacy opt-out in that status until the opt-in can be committed.
+  if [ "$(secondary_findings_setting "$S" "")" = false ]; then
+    printf 'meta\tcpsr_secondary_findings\tfalse\n' >> "$STATUS"
+  fi
+else
+  printf 'meta\tcommand\t%s\n' "$RERUN_CMD" >> "$STATUS"
+  [ "$SF" != false ] || printf 'meta\tcpsr_secondary_findings\tfalse\n' >> "$STATUS"
+fi
 NF=() SEL=() RUNS=() KNOWN="" OPTIN=()  # every step of a default run: it runs, or it is skipped with the reason
 declare -A TOOL_OF=()                   # step number -> its --tools name, for the steps that run
 need() { local f; for f in "$@"; do [ -e "$f" ] || { echo "data not installed: ${f#"$G"/}"; return; }; done; }
@@ -409,14 +467,14 @@ if [ -n "$f1" ]; then
   echo "Starting from FASTQ: aligning and calling"
 elif [ -n "$fb" ] && [ -n "$fv" ]; then
   echo "Starting from the existing BAM and VCF: alignment and calling are reused"
-  if [ -z "$recovery" ] && [ -f "$GV" ] && [ -f "${GV}.tbi" ]; then
+  if [ -z "$recovery" ] && [ -f "$GV" ] && [ -f "${GV}.tbi" ] && [ -s "${GV}.pair.tsv" ]; then
     original_gvcf=$GV original_gvcf_index=${GV}.tbi
   fi
   if [ -n "$original_gvcf" ]; then
     GCOL=",gvcf,gvcf_index" GROW=",$original_gvcf,$original_gvcf_index"
     echo "NOTE: PharmCAT and PRS read its gVCF ($original_gvcf)."
   else
-    echo "NOTE: starting from the existing VCF, with no gVCF with its index beside it (${GV}). PharmCAT and PRS read its variant sites only. Set INPUT=bam to call again and write a gVCF."
+    echo "NOTE: starting from the existing VCF, without a companion gVCF with recorded provenance (${GV}). PharmCAT and PRS read its variant sites only. Set INPUT=bam to call again and write a gVCF."
   fi
 elif [ -n "$fb" ]; then
   echo "Starting from the existing BAM: calling variants"
@@ -452,8 +510,12 @@ plan "23 Clinical filter" clinical_filter "${VEPW:+needs VEP, ${VEPW}}" || true
 plan "31 slivar" slivar "${VEPW:+needs VEP, ${VEPW}}" || true
 plan "17 CPSR" cpsr "$(need "${G}/vep_cache/homo_sapiens/${PCGR_VEP_CACHE_RELEASE}_GRCh38/info.txt" "${G}/pcgr_data/${PCGR_DATA_BUNDLE}/data")" \
   && NF+=(--pcgr_data "${G}/pcgr_data/${PCGR_DATA_BUNDLE}" --vep_cache_cpsr "${G}/vep_cache")
-[ "$SF" = true ] \
-  || { NF+=(--cpsr_secondary_findings false); echo "    (CPSR_SECONDARY_FINDINGS=false: CPSR reports the cancer genes only)"; }
+if [ "$SF" = false ] || [ -n "$SF_EXPLICIT" ]; then
+  NF+=(--cpsr_secondary_findings "$SF")
+fi
+if [ "$SF" = false ]; then
+  echo "    (CPSR_SECONDARY_FINDINGS=false: CPSR reports the cancer genes only)"
+fi
 plan "18 CNVpytor" cnvpytor "$(need "${G}/reference/cnvpytor/gc_hg38.pytor")" && NF+=(--cnvpytor_resources "${G}/reference/cnvpytor")
 plan "05 AnnotSV" annotsv "$(need "${G}/annotsv_annotations/Annotations_Human/Genes/GRCh38")" && NF+=(--annotsv_annotations "${G}/annotsv_annotations")
 plan "32 pypgx" pypgx "$(need "${G}/reference/pypgx-bundle")" && NF+=(--pypgx_bundle "${G}/reference/pypgx-bundle")
@@ -582,17 +644,26 @@ if [ "${#EVMISS[@]}" -gt 0 ]; then
   # Nothing ran: the last run's status stays as it was (or there is none), and no run-finished event goes out.
   exit 2
 fi
-# Switch identity before the staged progress is committed.
-OWNGENOME_RUN_ID=$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')
-export OWNGENOME_RUN_ID
-bash "$SCRIPT_DIR/publish-run.sh" start "$S" "$OWNGENOME_RUN_ID"
-started=true
-publish_progress
 arg --cytoband "$(data_file cytoband || true)"; ! GEX=$(data_file gencode_exons) || NF+=(--gencode_exons "$GEX"); arg --delly_exclude "$(data_file delly_exclude || true)"; arg --manta_call_regions "${MANTA_CALL_REGIONS:-}"
 # Step 20's annotation of the chrM calls (MITO_VARIANTS_ANNOTATE): ClinVar with its index, and gnomAD's chrM sites.
 MC="${G}/clinvar/clinvar_chr.vcf.gz"; if [ -s "$MC" ] && [ -s "${MC}.tbi" ]; then NF+=(--mito_clinvar "$MC"); fi; arg --gnomad_mito "${G}/gnomad_mito/${GNOMAD_MITO_URL##*/}"
 # Step 11's allele-frequency panel (ROH), with its .tbi: without both, bcftools roh uses 0.4 at every site.
-RAF="${G}/roh_af/${ROH_AF_PANEL_URL##*/}"; if [ -s "$RAF" ] && [ -s "${RAF}.tbi" ]; then NF+=(--roh_af_panel "$RAF"); fi
+RAF="${G}/roh_af/${ROH_AF_PANEL_URL##*/}"
+ROH_LOCK_DIR=""
+ROH_OVERRIDE=false
+for a in "${NFO[@]}"; do
+  case "$a" in --roh_af_panel|--roh_af_panel=*) ROH_OVERRIDE=true ;; esac
+done
+if [[ " ${SEL[*]} " == *" roh "* ]] && ! "$ROH_OVERRIDE" && [ -d "${RAF%/*}" ]; then
+  exec 9<"${RAF%/*}"
+  og_setup lock-roh "${RAF%/*}" <&9 >&2
+  if [ -s "$RAF" ] && [ -s "${RAF}.tbi" ]; then
+    ROH_LOCK_DIR=$(cd "${RAF%/*}" && pwd -P)
+    NF+=(--roh_af_panel "$RAF")
+  else
+    exec 9<&-
+  fi
+fi
 [ -z "${INTERVALS:-}" ] || NF+=(--intervals "$INTERVALS")
 # The CPUs and RAM the tasks get: the host's, or the container engine's when docker info reports less. Docker Desktop
 # and colima run the containers in a VM, often smaller than the host; Nextflow books the host's RAM by default, and
@@ -665,15 +736,80 @@ else
 fi
 live_step() { live_post "$SAMPLE" "{\"event\":\"pgp_step\",\"step\":\"$1\",\"state\":\"$2\",\"utcTime\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"runId\":\"$OWNGENOME_RUN_ID\"}"; }
 echo "[Nextflow ${NXF_VER}] launch directory ${S}/nextflow: .nextflow.log, and every task's files under work/"
-FT="${S}/nextflow/failed_tasks.tsv" PT="${S}/nextflow/process_status.tsv"; rm -f "$FT" "$PT"  # main.nf writes both as the run ends
+# Stage both opt-in writes before replacing either preference. Publish to the
+# primary sample last and restore the output copy if that final write fails.
+commit_secondary_findings_opt_in() {
+  local primary_dir output_dir LC_ALL=C
+  mkdir -p "$SF_DIR" || return 1
+  primary_dir=$(cd "$S" && pwd -P) || return 1
+  output_dir=$(cd "$SF_DIR" && pwd -P) || return 1
+  # Another launcher can use the same two directories in reverse order.
+  if [ "$primary_dir" -ef "$output_dir" ]; then
+    with_secondary_findings_lock "$primary_dir" write_secondary_findings_opt_in
+  elif [[ "$primary_dir" < "$output_dir" ]]; then
+    with_secondary_findings_lock "$primary_dir" with_secondary_findings_lock "$output_dir" write_secondary_findings_opt_in
+  else
+    with_secondary_findings_lock "$output_dir" with_secondary_findings_lock "$primary_dir" write_secondary_findings_opt_in
+  fi
+}
+
+# shellcheck disable=SC2329  # callback under the preference locks
+write_secondary_findings_opt_in() (
+  local name=.owngenome-secondary-findings primary custom="" previous=false primary_rev output_rev
+  primary_rev=$(secondary_findings_revision "$S") || return 1
+  output_rev=$(secondary_findings_revision "$SF_DIR") || return 1
+  # A replacement with the same bytes can still be a newer opt-out.
+  if [ "$primary_rev" != "$SF_PRIMARY_REV" ] || [ "$output_rev" != "$SF_OUTDIR_REV" ]; then
+    return 3
+  fi
+  primary=$(mktemp -d "$S/$name.XXXXXXXX") || return 1
+  trap 'rm -rf "$primary"; [ -z "$custom" ] || rm -rf "$custom"' EXIT
+  printf 'true\n' > "$primary/next" && chmod 644 "$primary/next" || return 1
+  if [ ! "$SF_DIR" -ef "$S" ]; then
+    custom=$(mktemp -d "$SF_DIR/$name.XXXXXXXX") || return 1
+    if [[ -e "$SF_DIR/$name" || -L "$SF_DIR/$name" ]]; then
+      [ -f "$SF_DIR/$name" ] && cp -pP "$SF_DIR/$name" "$custom/previous" || return 1
+      previous=true
+    fi
+    printf 'true\n' > "$custom/next" && chmod 644 "$custom/next" || return 1
+  fi
+  [ ! -d "$S/$name" ] || return 1
+  if [ -n "$custom" ]; then
+    mv -f "$custom/next" "$SF_DIR/$name" || return 1
+  fi
+  if ! mv -f "$primary/next" "$S/$name"; then
+    if [ -n "$custom" ]; then
+      if "$previous"; then
+        mv -f "$custom/previous" "$SF_DIR/$name" || echo "ERROR: Cannot restore $SF_DIR/$name" >&2
+      else
+        rm -f "$SF_DIR/$name" || echo "ERROR: Cannot remove $SF_DIR/$name" >&2
+      fi
+    fi
+    return 1
+  fi
+)
 # Every step that will run, before it starts: 'planned' until its result row (og run state shows the run as it goes).
 for n in "${RUNS[@]}" "${OPTIN[@]}"; do n=${n%%-*}; [[ "$n" != [0-9]* ]] || printf 'step\t%s\tplanned\n' "$n" >> "$STATUS"; done
+OWNGENOME_RUN_ID=$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')
+export OWNGENOME_RUN_ID
+bash "$SCRIPT_DIR/publish-run.sh" start "$S" "$OWNGENOME_RUN_ID"
+started=true
+# Nextflow can overwrite linked attachments in a custom output directory.
+# Retire its previous report before the driver can publish any new files.
+if [ ! "$SF_DIR" -ef "$S" ]; then
+  mkdir -p "$SF_DIR"
+  bash "$SCRIPT_DIR/publish-run.sh" start "$SF_DIR" "$OWNGENOME_RUN_ID"
+  CUSTOM_PUBLICATION=$SF_DIR
+fi
 publish_progress
+FT="${S}/nextflow/failed_tasks.tsv" PT="${S}/nextflow/process_status.tsv"; rm -f "$FT" "$PT"  # main.nf writes both as the run ends
 # An earlier run's OwnHealth file goes before any result changes, so a run cut short never leaves it beside new results.
 rm -f "${S}/facts/${SAMPLE}_genome_facts.json"
 # Until the driver logs its resolved --max_time, use the default task time plus the margin.
-rc=0; run_nextflow "${S}/nextflow" "$((172800 + STALL_GRACE_SECONDS))" "$NF_OUTDIR" "$SAMPLE" "$STALL_GRACE_SECONDS" run "${PGP_ROOT}/main.nf" -profile docker "${resume[@]}" -w "$WD" --input "$SHEET" --reference "$REF_FASTA" \
+rc=0
+OWNGENOME_ROH_LOCK_DIR="$ROH_LOCK_DIR" OWNGENOME_DEFER_SECONDARY_FINDINGS=true run_nextflow "${S}/nextflow" "$((172800 + STALL_GRACE_SECONDS))" "$NF_OUTDIR" "$SAMPLE" "$STALL_GRACE_SECONDS" run "${PGP_ROOT}/main.nf" -profile docker "${resume[@]}" -w "$WD" --input "$SHEET" --reference "$REF_FASTA" \
   --outdir "$G" --tools "$(IFS=,; echo "${SEL[*]}")" "${NF[@]}" ${NFO[@]+"${NFO[@]}"} || rc=$?
+if [ -n "$ROH_LOCK_DIR" ]; then exec 9<&-; fi
 if "$NEXTFLOW_OUTPUTS_UNSAFE"; then exit "$rc"; fi
 if [ "$rc" -eq 0 ] && [ -n "$recovery" ]; then
   if ! pipeline_finished_without_failures "${S}/nextflow"; then
@@ -722,6 +858,21 @@ for n in "${RUNS[@]}"; do
   [ "$t" != stranger ] || [ -z "${BAD[expansion_hunter]:-}" ] || r="skipped (expansion_hunter failed)"
   printf 'step\t%s\t%s\n' "$n" "$r" >> "$STATUS"
 done
+# Start and task failures leave both saved choices intact. Publish the opt-in
+# only after Nextflow has completed without a failed or ignored selected task,
+# so the reports of this successful pipeline can use the new choice.
+if [ "$SF_EXPLICIT" = true ] && [ "$rc" -eq 0 ] && [ "$failed" -eq 0 ]; then
+  accepted_status="$STATUS_STAGE/accepted.tsv"
+  awk -F '\t' '$1 != "meta" || $2 != "cpsr_secondary_findings"' "$STATUS" > "$accepted_status"
+  printf 'meta\tcommand\t%s\n' "$RERUN_CMD" >> "$accepted_status"
+  opt_in_rc=0
+  commit_secondary_findings_opt_in || opt_in_rc=$?
+  case "$opt_in_rc" in
+    0) STATUS=$accepted_status ;;
+    3) echo "Secondary findings: kept the preference saved during the run." ;;
+    *) echo "ERROR: Could not save the secondary-findings opt-in." >&2; exit 1 ;;
+  esac
+fi
 # The reports are written after a failed pipeline too: they show what finished and mark older results stale.
 [ "$rc" -eq 0 ] || { echo "ERROR: the pipeline failed (exit ${rc}): see above and ${S}/nextflow/.nextflow.log. Fix the cause and run the same command; -resume reruns only what did not finish. Writing the reports of what finished." >&2; OPTIN=(); }
 # Steps 38 and 39 for the sample's family, after the pipeline and the opt-in scripts and before the reports (so they
@@ -730,7 +881,7 @@ done
 family_steps() {
   [ -n "$FAM" ] && [ "$rc" -eq 0 ] || return 0
   HG=() HC=()
-  for f in "$G"/*/vcf/*.g.vcf.gz; do m=${f#"$G"/}; m=${m%%/*}; [ "$f" != "${G}/${m}/vcf/${m}.g.vcf.gz" ] || [ ! -f "${f}.tbi" ] || HG+=("$m"); done
+  for f in "$G"/*/vcf/*.g.vcf.gz; do m=${f#"$G"/}; m=${m%%/*}; [ "$f" != "${G}/${m}/vcf/${m}.g.vcf.gz" ] || [ ! -f "${f}.tbi" ] || [ ! -s "${f}.pair.tsv" ] || HG+=("$m"); done
   for f in "$G"/*/clinvar/*_clinvar_hits.vcf; do m=${f#"$G"/}; m=${m%%/*}; [ "$f" != "${G}/${m}/clinvar/${m}_clinvar_hits.vcf" ] || [ ! -f "$f" ] || HC+=("$m"); done
   IBD=no; [ "$AF" = none ] || { [ -s "${AF}/panel/DONE" ] && [ -d "${AF}/maps" ] && IBD=yes; } || true
   FP="${G}/${FAM}/family_plan.tsv"; mkdir -p "${G}/${FAM}"

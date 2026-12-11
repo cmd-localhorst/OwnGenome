@@ -227,7 +227,7 @@ pub(crate) fn overview(summary: &Summary, doc: &Value) -> Value {
             closed.push_str(text);
         }
     }
-    obj([
+    let mut overview = obj([
         ("attention", val(doc, "attention").clone()),
         ("levels", val(doc, "levels").clone()),
         ("screened", Value::Bool(screened(summary))),
@@ -242,5 +242,20 @@ pub(crate) fn overview(summary: &Summary, doc: &Value) -> Value {
         ),
         ("lead", s(&lead)),
         ("lead_closed", s(&closed)),
-    ])
+    ]);
+    let findings = list(val(doc, "findings"));
+    if findings
+        .iter()
+        .any(|f| val(f, "close_with_act") == &Value::Bool(true))
+        && let Value::Object(fields) = &mut overview
+    {
+        let total = findings
+            .iter()
+            .filter(|f| {
+                string(f, "level") == "act" || val(f, "close_with_act") == &Value::Bool(true)
+            })
+            .count();
+        fields.insert("act_gate_count".into(), Value::Int(total as i128));
+    }
+    overview
 }

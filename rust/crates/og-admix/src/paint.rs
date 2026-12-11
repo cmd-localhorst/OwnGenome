@@ -9,7 +9,10 @@
 //! left to right and right to left, its per-site predictive probabilities
 //! give the local evidence ell_a(m) of each group. Each group's copying
 //! keeps running whatever the ancestry is, so a switch of copied haplotype
-//! inside a group never costs an ancestry switch.
+//! inside a group never costs an ancestry switch. Every group is measured
+//! on subsets of reference haplotypes of about the size of the smallest
+//! group, dealt by their alleles, so a group does not win by having more
+//! references and the order of the panel changes nothing.
 //!
 //! Level 2 ([`split::ancestry_fb`]): an ancestry HMM over the A groups.
 //! Ancestry events come at rate T per Morgan and draw the new ancestry
@@ -60,6 +63,33 @@ pub const START_EPSILON: f64 = 0.01;
 pub const DEFAULT_ROUNDS: usize = 5;
 /// EM stops early when no parameter moves by more than this share.
 pub const TOLERANCE: f64 = 1e-4;
+/// The least recombination rate the painting reads between two
+/// neighbouring sites, cM per Mb ([`painting_cm`]): a tenth of the
+/// genome's mean rate, about 1.2 cM per Mb.
+pub const MIN_CM_PER_MB: f64 = 0.1;
+
+/// The genetic positions the painting runs on: the map's cM `cm` at the
+/// sites `pos` (bp, rising), with every step between neighbouring sites at
+/// least [`MIN_CM_PER_MB`] times its length. Where the map is flat (around
+/// a centromere, in a cold spot) neither level could switch: one copied
+/// haplotype would have to match the whole stretch, and that one match
+/// would decide the ancestry of all its bases. On the ancestry bench this
+/// painted chr9's 26 Mb around the centromere wrong as one block, in
+/// genomes of one group only. Choosing the floor on the bench's tuning
+/// seeds, 0.05 to 0.2 scored within 0.01 of each other in every scenario.
+pub fn painting_cm(cm: &[f64], pos: &[u32]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(cm.len());
+    for (i, &c) in cm.iter().enumerate() {
+        out.push(match i {
+            0 => c,
+            _ => {
+                let floor = MIN_CM_PER_MB * f64::from(pos[i].saturating_sub(pos[i - 1])) / 1e6;
+                out[i - 1] + (c - cm[i - 1]).max(floor)
+            }
+        });
+    }
+    out
+}
 
 /// The model's parameters.
 #[derive(Debug, Clone, PartialEq)]
@@ -399,4 +429,22 @@ pub fn write_params(out: &mut dyn Write, painting: &Painting, names: &[String]) 
     text.push_str(&format!("loglik\t.\t{}\n", painting.loglik));
     out.write_all(text.as_bytes())
         .map_err(|e| Error(format!("cannot write the painting parameters: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_painting_map_floors_each_step_and_keeps_steeper_ones() {
+        // Flat over 2 Mb, then 3 cM over 1 Mb, then flat again over 10 kb.
+        let cm = [5.0, 5.0, 5.0, 8.0, 8.0];
+        let pos = [1_000_000, 2_000_000, 3_000_000, 4_000_000, 4_010_000];
+        let got = painting_cm(&cm, &pos);
+        let want = [5.0, 5.1, 5.2, 8.2, 8.201];
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-12, "{got:?}, expected {want:?}");
+        }
+        assert!(painting_cm(&[], &[]).is_empty());
+    }
 }

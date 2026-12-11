@@ -502,7 +502,7 @@ maps=()
 while [ $# -gt 0 ]; do
   case $1 in
     --rm) shift ;;
-    --network | --hostname | --user | -e) shift 2 ;;
+    --network | --hostname | --user | --name | -e) shift 2 ;;
     -v) maps+=("$2"); shift 2 ;;
     -*) echo "fake engine: unknown option $1" >&2; exit 125 ;;
     *) break ;;
@@ -592,7 +592,21 @@ fn tree(dir: &Path, mask: &[(&Path, &str)]) -> Vec<String> {
 }
 
 fn masked(s: &str, mask: &[(&Path, &str)]) -> String {
+    const CONTAINER_PROBE: &str = "ps --all --quiet --filter name=og-setup-";
+    if let Some(name) = s.strip_prefix(CONTAINER_PROBE)
+        && name.split('-').count() == 3
+        && name
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return format!("{CONTAINER_PROBE}NAME");
+    }
     let mut s = s.to_owned();
+    if let Some(start) = s.find(" --name og-setup-") {
+        let end = start + " --name og-setup-".len();
+        let end = s[end..].find(' ').map_or(s.len(), |space| end + space);
+        s.replace_range(start..end, "");
+    }
     for (p, name) in mask {
         s = s.replace(&*p.to_string_lossy(), name);
     }
@@ -990,10 +1004,10 @@ fn a_bwa_index_is_built_and_found() {
     let _ = fs::remove_dir_all(&d);
 }
 
-/// og moves the index's `.sa` last: when a move before it fails, the
-/// reference has no `.sa`, so the index does not look complete.
+/// The new index appears complete only after .sa is published. If an
+/// index path is a directory, refuse the rebuild before removing old files.
 #[test]
-fn the_bwa_index_publishes_sa_last() {
+fn the_bwa_index_publishes_sa_last_and_refuses_directory_targets() {
     assert_eq!(tools::BWA_PUBLISH_ORDER.last(), Some(&"sa"));
     let mut sorted = tools::BWA_PUBLISH_ORDER;
     sorted.sort_unstable();
@@ -1003,50 +1017,25 @@ fn the_bwa_index_publishes_sa_last() {
         sorted, exts,
         "the publish order moves the five files, each once"
     );
-    // A folder no one may write where .pac goes: mv moves the file into
-    // it, and that fails. Both sides stop there, and the reference has no
-    // .sa, so the index does not look complete.
-    let uid = Command::new("id").arg("-u").output().unwrap();
-    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
-        eprintln!("skipped: root writes into a folder of mode 500");
-        return;
-    }
     let d = scratch("bwa-order");
-    let mut sides = Vec::new();
-    for who in ["first", "og"] {
-        let s = Side::new(&d, who, false);
-        let reference = s.g.join("reference/GRCh38_no_alt_analysis_set.fasta");
-        let with = |e: &str| PathBuf::from(format!("{}.{e}", reference.display()));
-        fs::create_dir_all(with("pac")).unwrap();
-        fs::set_permissions(with("pac"), fs::Permissions::from_mode(0o500)).unwrap();
-        let (got, _) = run_on(who, &root(), "--bwa-index", &s, &[]);
-        fs::set_permissions(with("pac"), fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(got.0, 1, "{who}: {got:?}");
-        for e in ["amb", "ann", "bwt"] {
-            assert!(with(e).is_file(), "{who}: .{e} was not moved before .pac");
-        }
+    let s = Side::new(&d, "blocked", false);
+    let reference = s.g.join("reference/GRCh38_no_alt_analysis_set.fasta");
+    let with = |ext: &str| PathBuf::from(format!("{}.{ext}", reference.display()));
+    fs::create_dir_all(with("pac")).unwrap();
+    fs::write(with("pac").join("keep"), "user data").unwrap();
+    fs::write(with("sa"), "original sa").unwrap();
+    let (got, calls) = run_on("blocked", &root(), "--bwa-index", &s, &[]);
+    assert_eq!(got.0, 1, "{got:?}");
+    assert!(got.2.contains(".pac is a directory"), "{got:?}");
+    assert!(no_container_ran(&calls), "{calls:?}");
+    for ext in ["amb", "ann", "bwt"] {
         assert!(
-            !with("sa").exists(),
-            "{who}: .sa was published before a move that failed"
+            !with(ext).exists(),
+            "{ext} was published despite a blocked path"
         );
-        sides.push(got);
     }
-    let strip = |s: &str| -> String {
-        s.lines()
-            .map(|l| match l.find(".bwa-index.") {
-                Some(i) => format!("{}STAGE{}", &l[..i + 11], &l[(i + 17).min(l.len())..]),
-                None => l.to_owned(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    assert_eq!(sides[0].0, sides[1].0);
-    assert_eq!(sides[0].1, sides[1].1, "what each said, first fixture");
-    assert_eq!(
-        strip(&sides[0].2),
-        strip(&sides[1].2),
-        "mv's message, first fixture"
-    );
+    assert_eq!(fs::read(with("sa")).unwrap(), b"original sa");
+    assert_eq!(fs::read(with("pac").join("keep")).unwrap(), b"user data");
     let _ = fs::remove_dir_all(&d);
 }
 

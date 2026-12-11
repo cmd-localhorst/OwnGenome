@@ -93,7 +93,7 @@ fn a_negative_genotype_index_is_no_call() {
 }
 
 #[test]
-fn gene_coverage_requires_an_index_that_names_an_allele() {
+fn gene_coverage_requires_every_index_to_name_an_allele() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rv_gt_coverage_lookup");
     fs::create_dir_all(&dir).unwrap();
     let gvcf = dir.join("g.vcf");
@@ -111,7 +111,7 @@ fn gene_coverage_requires_an_index_that_names_an_allele() {
     let out = lookup(gvcf.to_str().unwrap(), &["GENEA"]);
 
     assert!(
-        out.contains("12 of 611 bases have a genotype call"),
+        out.contains("0 of 611 bases have a usable genotype call"),
         "{out}"
     );
     fs::remove_dir_all(&dir).unwrap();

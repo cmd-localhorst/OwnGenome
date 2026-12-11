@@ -18,6 +18,8 @@
 //!   the outputs the collector reads.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -561,7 +563,7 @@ fn step_35s_cyp21a2_block_the_summary_the_report_and_the_couple_screen() {
     );
     let vcf = w.put(
         "none.vcf",
-        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n",
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\n",
     );
     let carrier = repo("assets/carrier_genes.tsv");
     let couple = |name: &str,
@@ -608,9 +610,15 @@ fn step_35s_cyp21a2_block_the_summary_the_report_and_the_couple_screen() {
         &carrier,
     );
     let r = r.unwrap_or_else(|| panic!("{rc} {md}"));
+    // A deletion from step 35's table is not a confirmed allele for the
+    // two-heterozygote model: the row asks for review instead of a chance.
     assert_eq!(
-        (r["result"].as_str(), r["offspring_risk"].as_str()),
-        ("shared", "1 in 4 per pregnancy")
+        (
+            r["result"].as_str(),
+            r["offspring_risk"].as_str(),
+            r["genotype_model"].as_str()
+        ),
+        ("shared", "condition-specific review", ".")
     );
     assert!(r["findings_a"].contains("chimeric deletion"), "{r:?}");
     let (_, r, _) = couple("conversion", &arg("A", "conversion"), &carrier);
@@ -929,46 +937,49 @@ fn the_lpa_section_in_both_reports() {
     assert_eq!(s(at(sec, &["data", "flag"])), "high");
     assert!(
         s(at(sec, &["data", "flag_text"]))
-            .contains("1 risk allele at rs10455872 and rs3798220 and a low KIV-2 repeat count"),
+            .contains("1 G copy at rs10455872 and a low total KIV-2 repeat count"),
         "{sec:?}"
     );
     for want in [
-        "## Lp(a): LPA KIV-2 Repeat Count and Risk Variants",
+        "## Lp(a): LPA KIV-2 Repeat Count and LPA Markers",
         "KIV-2 repeats (both chromosomes): 20.0",
         &format!("{R1}: A/G (1 risk allele)"),
-        &format!("{R2}: T/T (0 risk alleles)"),
+        &format!("{R2}: T/T. The association of rs3798220 C"),
         ADVICE,
     ] {
         assert!(txt.contains(want), "the text section: {want}");
     }
     assert!(
         html.contains("<h2>Lp(a): LPA KIV-2 Repeat Count</h2>")
-            && html.contains("Genetic sign of high Lp(a)")
+            && html.contains("Genetic findings associated with higher Lp(a)")
     );
     assert!(html.contains(&e(ADVICE)));
     let (v, txt, html) = lpa_sample(&w, "typ", 38.0, 30.0, &[(R1, "A/A"), (R2, "T|T")]);
     assert_eq!(s(at(&v, &["sections", "lpa", "data", "flag"])), ".");
     assert!(
-        txt.contains("No genetic sign of a high Lp(a)")
-            && !html.contains("Genetic sign of high Lp(a)")
+        txt.contains("A blood test measures your Lp(a) level.")
+            && !html.contains("Genetic findings associated with higher Lp(a)")
     );
     let (_, txt, _) = lpa_sample(&w, "nov", 38.0, 30.0, &[]);
     assert!(
         txt.contains("rs10455872 and rs3798220: not read (step 42, the traits panel, did not run)"),
         "{txt}"
     );
-    let (_, txt, _) = lpa_sample(&w, "thin", 38.0, 3.0, &[(R1, "."), (R2, "C/C")]);
+    let (v, txt, html) = lpa_sample(&w, "thin", 38.0, 3.0, &[(R1, "."), (R2, "C/C")]);
+    assert_eq!(s(at(&v, &["sections", "lpa", "data", "flag"])), ".");
+    assert!(!html.contains("Genetic findings associated with higher Lp(a)"));
     for want in [
         "KIV-2 repeats: too little depth",
         &format!("{R1}: . (not read)"),
-        &format!("{R2}: C/C (2 risk alleles)"),
+        &format!("{R2}: C/C. The association of rs3798220 C"),
     ] {
         assert!(txt.contains(want), "{want}");
     }
     let (v, txt, _) = lpa_sample(&w, "thin0", 38.0, 3.0, &[]);
     assert_eq!(s(at(&v, &["sections", "lpa", "data", "flag"])), ".");
     assert!(
-        txt.contains("Not determined") && !txt.contains("No genetic sign"),
+        txt.contains("KIV-2 repeats: too little depth")
+            && txt.contains("A blood test measures your Lp(a) level."),
         "never a negative result"
     );
     let none = w.dir("none/S");
@@ -1131,6 +1142,22 @@ fn each_multi_snp_rule_prints_its_trait_and_result_in_the_html_report() {
             .find(|r| r["rule"] == rid)
             .unwrap();
         assert_eq!(line["result"], want, "{rid}");
+        if rid == "APOL1" {
+            let (_, html) = reports(&summary(&d));
+            assert!(
+                html.contains("2 G1 copies detected. The combined APOL1 genotype is unresolved."),
+                "two G1 copies with no G2 coverage remain visible as unresolved"
+            );
+            w.dir("S/vcf");
+            let file = std::fs::File::create(w.path("S/vcf/S.g.vcf.gz")).unwrap();
+            let mut gvcf = og_io::bgzf::Writer::new(file, NonZeroUsize::MIN).unwrap();
+            gvcf.write_all(
+                b"##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n\
+                  chr22\t36265990\t.\tA\t<NON_REF>\t50\tPASS\tEND=36266010\tGT:GQ:DP\t0/0:50:22\n",
+            )
+            .unwrap();
+            gvcf.finish().unwrap();
+        }
         let (_, html) = reports(&summary(&d));
         assert!(
             html.contains(&e(line["trait"])) && html.contains(&e(want)),

@@ -213,7 +213,8 @@
      }
     ],
     "no_status": 0,
-    "not_graded": {}
+    "not_graded": {},
+    "withheld_by_source": true
    }
   },
   "telomere": {
@@ -326,6 +327,7 @@
     "confirmed": [],
     "deletions_note": "no deletion table (mito/<id>_chrM_deletions.tsv): step 20 ran before it looked for large deletions, eKLIPse wrote no table (see the step's log), or the Nextflow MITO_DELETIONS task failed (see the Nextflow log)",
     "copies_note": "no copy-number table (mito/<id>_mtdna_copies.tsv): step 20 ran before it counted mtDNA copies, or the Nextflow MITO_DELETIONS task failed (see the Nextflow log)",
+    "contamination_note": "Haplocheck has not checked these chrM calls (no mito/<id>_haplocheck.txt; run step 12 after step 20). The origin of disease-associated variants is unresolved.",
     "pass": 0,
     "heteroplasmic": 0,
     "heteroplasmic_sites": [],

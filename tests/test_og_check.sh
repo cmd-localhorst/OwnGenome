@@ -53,7 +53,11 @@ plant_mac() {  # plant_mac HASH: the macOS pair, stamped with HASH
 }
 
 committed_hash() {
-  printf '%s\n' "$(g rev-parse HEAD:rust)" "$(g rev-parse HEAD:assets/imprinted_regions.tsv HEAD:assets/acmg_sf.tsv HEAD:assets/cpsr_acmg_primary.txt)" | g hash-object --stdin
+  local assets
+  assets=$(g rev-parse HEAD:assets/imprinted_regions.tsv HEAD:assets/acmg_sf.tsv \
+    HEAD:assets/acmg_sf_extra_spans.tsv HEAD:assets/carrier_genes.tsv \
+    HEAD:assets/cpsr_acmg_primary.txt HEAD:assets/ownhealth/sensitive_genes.tsv HEAD:bin/cn_loci.tsv) || return 1
+  printf '%s\n' "$(g rev-parse HEAD:rust)" "$assets" | g hash-object --stdin
 }
 h0=$(bash "$OG" tree-hash)
 [ "$h0" = "$(committed_hash)" ] && ok "source hash covers rust/ and the embedded table" || bad "source hash omits an input"
@@ -67,8 +71,11 @@ out=$(bash "$OG" built); [ "$out" = "not built" ] && ok "built without binaries:
 plant "$h0"
 cp "${C}/assets/imprinted_regions.tsv" "${T}/imprinted.saved"
 printf '\n# edited source\n' >> "${C}/assets/imprinted_regions.tsv"
-ha=$(bash "$OG" tree-hash)
-[ "$ha" != "$h0" ] && ok "an embedded table edit changes the source hash" || bad "embedded table edit did not change the hash"
+if ha=$(bash "$OG" tree-hash) && [ -n "$ha" ] && [ "$ha" != "$h0" ]; then
+  ok "an embedded table edit changes the source hash"
+else
+  bad "embedded table edit did not change the hash"
+fi
 out=$(bash "$OG" check); rc=$?
 expect "an embedded table edit makes the binary stale" "$rc" 1 "$out" "ERROR: og is stale:*"
 cp "${T}/imprinted.saved" "${C}/assets/imprinted_regions.tsv"
@@ -77,10 +84,11 @@ out=$(bash "$OG" check); rc=$?
 expect "binaries of this rust/: OK" "$rc" 0 "$out" "OK: og is built for x86_64, aarch64*${h0}*"
 out=$(bash "$OG" built); [ "$out" = "$h0" ] && ok "built prints the one hash" || bad "built printed '${out}'"
 
-for extra_asset in assets/acmg_sf.tsv assets/cpsr_acmg_primary.txt; do
+for extra_asset in assets/acmg_sf.tsv assets/acmg_sf_extra_spans.tsv assets/carrier_genes.tsv \
+  assets/cpsr_acmg_primary.txt assets/ownhealth/sensitive_genes.tsv bin/cn_loci.tsv; do
   cp "${C}/${extra_asset}" "${T}/extra.saved"
   printf '\n# edited source\n' >> "${C}/${extra_asset}"
-  if [ "$(bash "$OG" tree-hash)" != "$h0" ]; then
+  if he=$(bash "$OG" tree-hash) && [ -n "$he" ] && [ "$he" != "$h0" ]; then
     ok "editing ${extra_asset} changes the source hash"
   else
     bad "editing ${extra_asset} did not change the hash"
@@ -126,8 +134,11 @@ out=$(bash "$OG" check); rc=$?
 expect "a file git ignores (rust/target) does not make it stale" "$rc" 0 "$out" "OK:*"
 
 echo "// edited" >> "${C}/rust/og/src/main.rs"
-h1=$(bash "$OG" tree-hash)
-[ "$h1" != "$h0" ] && ok "an uncommitted edit changes the tree hash" || bad "tree hash did not change after an edit"
+if h1=$(bash "$OG" tree-hash) && [ -n "$h1" ] && [ "$h1" != "$h0" ]; then
+  ok "an uncommitted edit changes the tree hash"
+else
+  bad "tree hash did not change after an edit"
+fi
 out=$(bash "$OG" check); rc=$?
 expect "uncommitted edit to rust/: stale, refused" "$rc" 1 "$out" "ERROR: og is stale:*${h0}*${h1}*run scripts/setup.sh --og"
 g add rust/og/src/main.rs && g commit -qm edit
@@ -283,6 +294,18 @@ EOF
 chmod 755 "${T}/fake/embed-sf-engine"
 out=$(PATH="${T}/fake:${PATH}" CONTAINER_ENGINE=embed-sf-engine bash "$OG" build 2>&1); rc=$?
 expect "the builder mounts the secondary-findings assets" "$rc" 99 "$out" "*EMBEDDED_SF_MOUNTS_OK*"
+# The couple screen compiles in the CYP21A2 row of bin/cn_loci.tsv. Its path
+# /src/crates/og-couple/../../../bin resolves to /bin in the builder.
+cat > "${T}/fake/embed-cn-engine" <<'EOF'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case $arg in *"/bin/cn_loci.tsv:/bin/cn_loci.tsv:ro") echo EMBEDDED_CN_MOUNT_OK; exit 99 ;; esac
+done
+echo EMBEDDED_CN_MOUNT_MISSING; exit 98
+EOF
+chmod 755 "${T}/fake/embed-cn-engine"
+out=$(PATH="${T}/fake:${PATH}" CONTAINER_ENGINE=embed-cn-engine bash "$OG" build 2>&1); rc=$?
+expect "the builder mounts the copy-number catalog" "$rc" 99 "$out" "*EMBEDDED_CN_MOUNT_OK*"
 
 # Outside git the hash cannot be checked: a note, never a silent OK.
 N="${T}/nogit"

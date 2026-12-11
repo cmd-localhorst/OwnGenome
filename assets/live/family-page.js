@@ -13,7 +13,7 @@
   var U = window.PGPUI;
   if (!U) { return; }
   var el = U.el, add = U.add, root = document.documentElement;
-  var RESULT = { shared: 'Both carry', x_linked: 'X-linked', one_partner: 'One partner' };
+  var RESULT = { shared: 'Both have findings', x_linked: 'X-linked', one_partner: 'One partner' };
   var STALE = ' (older than its input)';
 
   // A chapter: its roman number in brass, its title in the serif.
@@ -33,17 +33,16 @@
     var i = (f.state.members || []).map(function (m) { return m.sample; }).indexOf(sample);
     return i >= 0 ? PCOL[i % PCOL.length] : null;
   }
-  // The four equally likely children of two carriers of one recessive gene: 1 affected, 2 carriers, 1 neither.
-  // Drawn only when the screen's own chance is 1 in 4: another chance (a partner with two copies) has
-  // another split, and the row's words say it.
-  function fourChildren(risk) {
-    if (!/^\s*1 in 4\b/.test(risk || '')) { return null; }
+  function fourChildren(model) {
+    if (model !== 'ar_het_cross') { return null; }
     var box = el('div', { 'class': 'kids4' });
-    var g = el('div', { 'class': 'grid4', role: 'img', 'aria-label': 'Each pregnancy: 1 in 4 affected, 2 in 4 carriers, 1 in 4 neither' });
-    add(g, el('span', { 'class': 'aff', title: 'affected' }), el('span', { title: 'carrier' }), el('span', { title: 'carrier' }),
-      el('span', { 'class': 'non', title: 'neither' }));
-    add(box, g, add(el('div', { 'class': 'kt' }), el('b', {}, '1 in 4'), ' per pregnancy affected', el('br', {}),
-      '2 in 4 carriers, not affected; 1 in 4 neither'));
+    var label = 'If each parent has one confirmed change for this condition, each pregnancy has a 1 in 4 chance ' +
+      'of inheriting both changes, 2 in 4 of inheriting one, and 1 in 4 of inheriting neither.';
+    var g = el('div', { 'class': 'grid4', role: 'img', 'aria-label': label });
+    add(g, el('span', { 'class': 'aff', title: 'both changes' }),
+      el('span', { title: 'one change' }), el('span', { title: 'one change' }),
+      el('span', { 'class': 'non', title: 'neither change' }));
+    add(box, g, el('div', { 'class': 'kt' }, label));
     return box;
   }
   // The family's lead: what the screen, the relationship check and the children say, in plain words.
@@ -54,9 +53,9 @@
     (st.couples || []).forEach(function (c) {
       if (c.closed) { out.push([c.a + ' and ' + c.b + '’s carrier screen stays closed in chapter III. ', false]); return; }
       if (!c.screened) { out.push([c.a + ' and ' + c.b + ' are not screened as a couple yet. ', false]); return; }
-      if (c.shared) { out.push([c.a + ' and ' + c.b + ' both carry a change in ' + c.shared + ' gene' + (c.shared > 1 ? 's' : '') + ': chapter III gives the chance per pregnancy for each. ', true]); }
-      else { out.push([c.a + ' and ' + c.b + ' share no carrier gene in what the screen sees; ', false], ['it does not see everything. ', false]); }
-      if (c.x_linked) { out.push([c.x_linked + ' X-linked finding' + (c.x_linked > 1 ? 's' : '') + ' bear on sons. ', true]); }
+      if (c.shared) { out.push([c.a + ' and ' + c.b + ' have findings in the same ' + c.shared + ' gene' + (c.shared > 1 ? 's' : '') + '. Chapter III explains each finding. ', true]); }
+      else { out.push([c.a + ' and ' + c.b + ' have no shared autosomal findings in the gene table. ', false]); }
+      if (c.x_linked) { out.push([c.x_linked + ' X-linked finding' + (c.x_linked > 1 ? 's' : '') + ' in chapter III. ', true]); }
     });
     var flags = (f.relationships || []).filter(function (r) { return r.verdict === 'mismatch' || r.verdict === 'warn'; }).length;
     var rels = f.relationships || [];
@@ -194,26 +193,28 @@
       var rows = (f.couples || {})[c.a + ' ' + c.b] || [];
       var one = rows.filter(function (r) { return r.result === 'one_partner'; }).length;
       // A count of zero is not a clean result: the screen sees only what it lists as assessed.
-      p.textContent = c.a + ' and ' + c.b + ': ' + c.shared + ' gene(s) where both carry a finding, ' + c.x_linked +
-        ' X-linked, ' + one + ' where one partner carries a finding, unless the other partner carries something the ' +
-        'screen does not see. ';
+      p.textContent = c.a + ' and ' + c.b + ': ' + c.shared + ' shared-gene findings, ' + c.x_linked +
+        ' X-linked, ' + one + ' with findings in one partner. ';
       if (c.report) { add(p, el('a', { href: c.report }, 'What the screen does not see')); }
       add(s, p);
       rows.filter(function (r) { return r.result === 'shared'; }).forEach(function (r) {
         var box = el('div', { 'class': 'mini', 'data-shared': r.gene });
         add(box, el('h3', { 'class': 'h3' }, (r.condition || r.gene) + ' (' + r.gene + ')'));
-        var four = fourChildren(r.offspring_risk);
-        // A chance other than 1 in 4 means a partner with two changed copies: not the carrier pattern.
-        add(box, el('p', { 'class': 'soft' }, four ? 'Both carry a change in ' + r.gene + '. Carriers are not affected; a child who inherits both changes is.'
-          : 'Both carry a change in ' + r.gene + ', and at least one of them has two changed copies, which is not the carrier pattern. A child who inherits a changed copy from each parent is affected.'));
-        add(box, four || el('p', {}, 'Chance per pregnancy, as the screen gives it: ' + (r.offspring_risk || 'not given') + '.'));
+        var four = fourChildren(r.genotype_model);
+        if (four) { add(box, four); }
+        if (r.genotype_model) {
+          add(box, el('p', { 'class': 'soft' }, r.explanation));
+        } else {
+          add(box, el('p', { 'class': 'soft' }, 'Rerun step 39 for a condition-specific assessment.'));
+        }
         add(s, box);
       });
       add(s, U.table({ columns: ['Result', 'Gene', 'Condition', 'Chance for a child', c.a, c.b, 'Why'],
         rows: rows.map(function (r) {
           var aFirst = r.partner_a === c.a;
-          return [RESULT[r.result] || r.result, r.gene, r.condition, r.offspring_risk,
-            aFirst ? r.findings_a : r.findings_b, aFirst ? r.findings_b : r.findings_a, r.explanation];
+          return [RESULT[r.result] || r.result, r.gene, r.condition, r.genotype_model ? r.offspring_risk : 'Assessment needs update',
+            aFirst ? r.findings_a : r.findings_b, aFirst ? r.findings_b : r.findings_a,
+            r.genotype_model ? r.explanation : 'Rerun step 39 for a condition-specific assessment.'];
         }) }, 12));
     });
     return s;

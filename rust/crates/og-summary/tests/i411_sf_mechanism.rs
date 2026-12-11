@@ -1,11 +1,10 @@
-//! A predicted loss-of-function call counts as a secondary finding only in
-//! genes where loss of function causes the disease, and TTN and LMNA keep
-//! their Table 1 limits.
+//! Predicted loss-of-function calls and unresolved TTN or LMNA rule
+//! conditions stay visible for review without becoming secondary findings.
 //!
 //! The ACMG SF tier used to count a rare VEP HIGH-impact record in every
 //! gene of the list, so a PCSK9 stop-gain (PCSK9 causes familial
 //! hypercholesterolemia by gain of function) read as a finding. A call with
-//! no GQ, DP or AD counted as a sound rare call. TTN's "truncating variants
+//! neither GQ nor DP counted as a sound rare call. TTN's "truncating variants
 //! only" and LMNA's "missense only with cardiac evidence" were notes, not
 //! rules. These cases run the tier on a synthetic clinical VCF, read from a
 //! file as the collector reads it, with the shipped `assets/acmg_sf.tsv`.
@@ -103,6 +102,10 @@ fn hit(at: (&str, i128), gene: &str) -> Vec<String> {
 
 /// The tier from step 06 `hits` and the clinical VCF (`None`: no VCF).
 fn tier(hits: Vec<Vec<String>>, records: Option<&[String]>) -> Value {
+    tier_with_assets(ASSETS, hits, records)
+}
+
+fn tier_with_assets(assets: &str, hits: Vec<Vec<String>>, records: Option<&[String]>) -> Value {
     let h: Result<HitRecords, String> = Ok((Floor::default(), hits));
     let c = records.map(clinical);
     let d = DeletionInputs {
@@ -110,7 +113,7 @@ fn tier(hits: Vec<Vec<String>>, records: Option<&[String]>) -> Value {
         step35: Ok(None),
     };
     acmg_sf(&Inputs {
-        assets: ASSETS,
+        assets,
         hits: Some(&h),
         clinical: c.as_ref(),
         deletions: &d,
@@ -186,9 +189,34 @@ fn a_brca2_stop_gain_is_one() {
     assert_eq!(int(&v, "high_impact_unverified"), None);
 }
 
+/// ClinVar VCV000052919 is an ENIGMA VUS despite its predicted stop gain.
 #[test]
-fn a_call_with_no_gq_dp_or_ad_is_unverified() {
-    for call in [("GT", "0/1"), ("GT:GQ:DP:AD", "0/1:.:.:.")] {
+fn a_brca2_terminal_stop_with_a_clinvar_vus_is_review_only() {
+    let site = ("chr13", 32_398_438);
+    let predicted =
+        record(site, "stop_gained", "HIGH", "BRCA2", "", OK).replacen("\tC\tT\t", "\tG\tT\t", 1);
+    let mut vus = hit(site, "BRCA2");
+    vus[2] = "52919".into();
+    vus[3] = "G".into();
+    vus[7] = "GENEINFO=BRCA2:675;CLNSIG=Uncertain_significance;CLNREVSTAT=reviewed_by_expert_panel;CLNDN=BRCA2-related_cancer_predisposition".into();
+    let v = tier(vec![vus, hit(BRCA2, "BRCA2")], Some(&[predicted]));
+    let positive = of(&v, "clinvar_hits", "BRCA2");
+    assert_eq!(positive.len(), 1, "{v:?}");
+    assert_eq!(s(positive[0], "variant"), "chr13:32340300 C>T");
+    let review = of(&v, "high_impact", "BRCA2");
+    assert_eq!(review.len(), 1, "{v:?}");
+    assert_eq!(s(review[0], "variant"), "chr13:32398438 G>T");
+    assert!(!review[0].contains_key("rule"));
+    assert!(!review[0].contains_key("clinical_assessment"));
+}
+
+#[test]
+fn high_impact_calls_without_gq_or_dp_need_clinical_confirmation() {
+    for call in [
+        ("GT", "0/1"),
+        ("GT:GQ:DP:AD", "0/1:.:.:."),
+        ("GT:AD", "0/1:15,15"),
+    ] {
         let v = tier(
             Vec::new(),
             Some(&[record(
@@ -200,8 +228,10 @@ fn a_call_with_no_gq_dp_or_ad_is_unverified() {
                 call,
             )]),
         );
-        let rep = of(&v, "high_impact", "BRCA2");
+        assert!(of(&v, "high_impact", "BRCA2").is_empty(), "{call:?}: {v:?}");
+        let rep = of(&v, "not_reported", "BRCA2");
         assert_eq!(rep.len(), 1, "{call:?}: {v:?}");
+        assert!(s(rep[0], "reason").contains("No genotype quality or read depth"));
         assert_eq!(
             rep[0].get("call_unverified"),
             Some(&Value::Bool(true)),
@@ -264,31 +294,25 @@ fn ttn_counts_a_truncating_variant_in_its_exons_with_high_psi_only() {
     // Outside the exons with high PSI a ClinVar hit is no finding either.
     let v = tier(vec![hit(TTN_LOW, "TTN")], Some(&[stop(TTN_LOW, "TTN")]));
     assert!(of(&v, "clinvar_hits", "TTN").is_empty(), "{v:?}");
-    // A hit the clinical VCF does not hold (its record written another
-    // way, or not kept) is not known to be missense: reported, with the
-    // condition to check. So is one with no clinical VCF at all.
-    let v = tier(vec![hit(TTN_A, "TTN")], Some(&[]));
-    let rep = of(&v, "clinvar_hits", "TTN");
-    assert_eq!(rep.len(), 1, "{v:?}");
-    let c = s(rep[0], "rule_condition");
-    assert!(
-        c.contains("holds no record") && c.contains("not known here"),
-        "{c}"
-    );
-    assert!(of(&v, "not_reported", "TTN").is_empty(), "{v:?}");
-    let v = tier(vec![hit(TTN_A, "TTN")], None);
-    let rep = of(&v, "clinvar_hits", "TTN");
-    assert_eq!(rep.len(), 1, "{v:?}");
-    assert!(s(rep[0], "rule_condition").contains("not known here"));
+    // A hit with unknown consequence remains reviewable in either mode.
+    for clinical in [None, Some(&[][..])] {
+        let v = tier(vec![hit(TTN_A, "TTN")], clinical);
+        assert!(of(&v, "clinvar_hits", "TTN").is_empty(), "{v:?}");
+        let review = of(&v, "not_reported", "TTN");
+        assert_eq!(review.len(), 1, "{v:?}");
+        assert!(s(review[0], "rule_condition").contains("not known here"));
+    }
 }
 
 #[test]
-fn an_lmna_variant_that_may_be_missense_carries_the_case_evidence_condition() {
-    let v = tier(vec![hit(LMNA, "LMNA")], Some(&[]));
-    let rep = of(&v, "clinvar_hits", "LMNA");
-    assert_eq!(rep.len(), 1, "{v:?}");
-    let c = s(rep[0], "rule_condition");
-    assert!(c.contains("footnote e") && c.contains("cardiac"), "{c}");
+fn an_lmna_variant_without_cardiac_case_evidence_stays_at_review() {
+    let missense = record(LMNA, "missense_variant", "MODERATE", "LMNA", "0.0001", OK);
+    let v = tier(vec![hit(LMNA, "LMNA")], Some(&[missense]));
+    assert!(of(&v, "clinvar_hits", "LMNA").is_empty(), "{v:?}");
+    let review = of(&v, "not_reported", "LMNA");
+    assert_eq!(review.len(), 1, "{v:?}");
+    let condition = s(review[0], "rule_condition");
+    assert!(condition.contains("footnote e") && condition.contains("cardiac"));
     // A truncating one is reported as it is.
     let v = tier(vec![hit(LMNA, "LMNA")], Some(&[stop(LMNA, "LMNA")]));
     for list in ["clinvar_hits", "high_impact"] {
@@ -307,29 +331,8 @@ fn tgfbr2_counts_a_truncating_call_with_a_mark() {
 }
 
 #[test]
-fn a_pair_that_needs_a_call_of_unknown_frequency_says_so() {
-    let without_vep = tier(vec![hit(MUTYH_A, "MUTYH")], None);
-    assert!(of(&without_vep, "clinvar_hits", "MUTYH").is_empty());
-    assert_eq!(
-        s(of(&without_vep, "not_reported", "MUTYH")[0], "genotype"),
-        "het"
-    );
-    let unknown = record(MUTYH_B, "frameshift_variant", "HIGH", "MUTYH", "", OK);
-    let v = tier(vec![hit(MUTYH_A, "MUTYH")], Some(&[unknown]));
-    let cv = of(&v, "clinvar_hits", "MUTYH");
-    assert_eq!(cv.len(), 1, "{v:?}");
-
-    assert!(s(cv[0], "interpretation").starts_with("two variants found"));
-    let hi = of(&v, "high_impact", "MUTYH");
-    assert_eq!(hi[0].get("frequency_unknown"), Some(&Value::Bool(true)));
-    assert!(s(hi[0], "interpretation").starts_with("two variants found"));
-    // A sound rare call needs no note.
-    let v = tier(vec![hit(MUTYH_A, "MUTYH")], Some(&[stop(MUTYH_B, "MUTYH")]));
-    assert!(!of(&v, "clinvar_hits", "MUTYH")[0].contains_key("pair_note"));
-}
-
-#[test]
-fn a_weak_call_never_completes_a_recessive_pair() {
+fn a_vep_prediction_cannot_supply_a_second_pathogenic_allele() {
+    let sound = stop(MUTYH_B, "MUTYH");
     let weak = record(
         MUTYH_B,
         "stop_gained",
@@ -338,13 +341,23 @@ fn a_weak_call_never_completes_a_recessive_pair() {
         "0.0001",
         ("GT:GQ:DP:AD", "0/1:8:30:15,15"),
     );
-    let v = tier(vec![hit(MUTYH_A, "MUTYH")], Some(&[weak]));
-    let cv = of(&v, "clinvar_hits", "MUTYH");
-    assert_eq!(cv.len(), 1);
-    assert!(s(cv[0], "interpretation").starts_with("two variants found"));
-    let apart = of(&v, "not_reported", "MUTYH");
-    assert_eq!(apart.len(), 1);
-    assert!(s(apart[0], "reason").starts_with("two variants found"));
+    let unknown = record(MUTYH_B, "frameshift_variant", "HIGH", "MUTYH", "", OK);
+    for (predicted, weak, unknown) in [
+        (sound, false, false),
+        (weak, true, false),
+        (unknown, false, true),
+    ] {
+        let v = tier(vec![hit(MUTYH_A, "MUTYH")], Some(&[predicted]));
+        assert!(of(&v, "clinvar_hits", "MUTYH").is_empty(), "{v:?}");
+        let review = of(&v, "high_impact", "MUTYH");
+        assert_eq!(review.len(), 1, "{v:?}");
+        assert_eq!(review[0].get("weak_call"), Some(&Value::Bool(weak)));
+        assert_eq!(
+            review[0].get("frequency_unknown"),
+            Some(&Value::Bool(unknown))
+        );
+        assert!(!review[0].contains_key("clinical_assessment"));
+    }
 }
 
 /// Truncating variants are a main cause of arrhythmogenic right ventricular
@@ -370,4 +383,96 @@ fn the_hand_rows_decide_where_the_score_says_too_little() {
     let v = tier(Vec::new(), Some(&[stop(("chr2", 219_420_000), "DES")]));
     assert!(of(&v, "high_impact", "DES").is_empty(), "{v:?}");
     assert_eq!(of(&v, "not_reported", "DES").len(), 1, "{v:?}");
+}
+
+#[test]
+fn a_held_lmna_call_keeps_its_rule_condition_and_its_hold() {
+    // A GT-only call (no GQ, no DP) is held for confirmation; the gene rule
+    // still names the cardiac evidence it needs.
+    let missense = record(LMNA, "missense_variant", "MODERATE", "LMNA", "0.0001", OK);
+    let mut held = hit(LMNA, "LMNA");
+    held[8] = "GT".to_owned();
+    held[9] = "0/1".to_owned();
+    let v = tier(vec![held], Some(&[missense]));
+    assert!(of(&v, "clinvar_hits", "LMNA").is_empty(), "{v:?}");
+    let review = of(&v, "not_reported", "LMNA");
+    assert_eq!(review.len(), 1, "{v:?}");
+    assert!(review[0].contains_key("call_evidence"), "{v:?}");
+    assert!(s(review[0], "rule_condition").contains("cardiac"), "{v:?}");
+}
+
+fn held_hit(at: (&str, i128), gene: &str) -> Vec<String> {
+    let mut held = hit(at, gene);
+    held[8] = "GT".into();
+    held[9] = "0/1".into();
+    held
+}
+
+#[test]
+fn held_ttn_outside_high_psi_regions_cannot_hide_a_supported_finding() {
+    let gene = "TTN";
+    let v = tier(
+        vec![hit(TTN_A, gene), held_hit(TTN_LOW, gene)],
+        Some(&[stop(TTN_A, gene)]),
+    );
+    assert_eq!(of(&v, "clinvar_hits", gene).len(), 1, "{v:?}");
+    let apart = of(&v, "not_reported", gene);
+    assert_eq!(apart.len(), 1, "{v:?}");
+    assert!(apart[0].contains_key("call_evidence"));
+    assert!(s(apart[0], "reason").contains("outside"));
+}
+
+#[test]
+fn only_a_gene_rule_eligible_held_call_can_interrupt_recessive_review() {
+    // Use the shipped TTN region rule in a synthetic recessive panel to
+    // exercise eligibility independently of the actual dominant TTN rule.
+    let dir = std::env::temp_dir().join(format!(
+        "og-i411-sf-gate-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = std::fs::read_to_string(format!("{ASSETS}/acmg_sf.tsv")).unwrap();
+    let recessive = table.replacen(
+        "TTN\tHGNC:12403\tAD\tany\t",
+        "TTN\tHGNC:12403\tAR\tbiallelic\t",
+        1,
+    );
+    assert_ne!(table, recessive);
+    std::fs::write(dir.join("acmg_sf.tsv"), recessive).unwrap();
+
+    let gene = "TTN";
+    let cases = [
+        (TTN_LOW, false, "outside"),
+        (TTN_M, false, "not known here"),
+        (TTN_M, true, "No genotype quality or read depth"),
+    ];
+    let results = cases.map(|(site, truncating, reason)| {
+        let supported = [TTN_A, ("chr2", TTN_A.1 + 100)];
+        let mut records = supported.map(|at| stop(at, gene)).to_vec();
+        if truncating {
+            records.push(stop(site, gene));
+        }
+        let mut hits = supported.map(|at| hit(at, gene)).to_vec();
+        hits.push(held_hit(site, gene));
+        let v = tier_with_assets(dir.to_str().unwrap(), hits, Some(&records));
+        (truncating, reason, v)
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    for (eligible, held_reason, v) in results {
+        let reported = of(&v, "clinvar_hits", gene);
+        let apart = of(&v, "not_reported", gene);
+        assert_eq!(reported.len(), if eligible { 0 } else { 2 }, "{v:?}");
+        assert_eq!(apart.len(), if eligible { 3 } else { 1 }, "{v:?}");
+        let held = apart
+            .iter()
+            .find(|row| row.contains_key("call_evidence"))
+            .unwrap();
+        assert!(s(held, "reason").contains(held_reason), "{held:?}");
+        if eligible {
+            assert_eq!(s(apart[0], "reason"), og_summary::collect::phase::UNCLEAR);
+            assert_eq!(s(apart[1], "reason"), og_summary::collect::phase::UNCLEAR);
+        }
+    }
 }

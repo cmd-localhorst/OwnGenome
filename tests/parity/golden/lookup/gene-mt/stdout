@@ -1,5 +1,5 @@
 == MT-RNR1: chrM:70-1000 (GRCh38; GENCODE_50_(MT-RNR1))
-  gVCF: 1 of 931 bases have a genotype call (0.1%); a variant can only be missing from the list below where there is no call
+  gVCF: 1 of 931 bases have a usable genotype call (0.1%)
   variants called in the gene (annotated VCF):
   - chrM:73 A>G G/G (homozygous; rs3003; depth 900, QUAL 60)
       gene: MT-RNR1

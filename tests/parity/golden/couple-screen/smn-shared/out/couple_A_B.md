@@ -4,18 +4,18 @@ A (female) and B (male), partners in the pedigree. The screen covers 3292 genes 
 
 This is a screen, not a diagnosis, and not medical advice. Before acting on a result, or on its absence, see a genetic counsellor: a clinical carrier test confirms a finding, and the counsellor can say what a negative screen leaves out for your ancestry.
 
-## Shared risk: both partners carry a change in the same gene
+## Shared findings in non-X-linked genes
 
-- **SMN1** (Spinal muscular atrophy; ACMG,ACOG): 1 in 4 per pregnancy
+- **SMN1** (Condition-specific review; ACMG,ACOG): condition-specific review
   - A: SMN1 1 copy (Parascopy: 1 (quality 45, filter PASS))
   - B: SMN1 1 copy (Parascopy: 1 (quality 45, filter PASS))
-  - Both partners carry a change in SMN1, linked to Spinal muscular atrophy (autosomal recessive). A child who inherits the change of each parent can have the condition: 1 in 4 per pregnancy.
+  - Review the SMN1 findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
 ## X-linked findings
 
 No change in an X-linked gene of the list.
 
-## Genes where only one partner carries a change
+## Genes with findings in one partner
 
 None.
 
@@ -46,4 +46,4 @@ Deletions shorter than 50 bp are left to the small-variant caller. Common deleti
 - With AnnotSV's benign set, a deletion that matches a common one there (1% or more, 50% reciprocal overlap) is not counted: a rare pathogenic deletion at the same place as a common one is missed.
 - Low-level mosaicism, and whether two changes of one person in one gene sit on the same copy.
 
-A screen that finds no shared gene lowers the chance of a child with one of these conditions; it does not remove it.
+A result without shared findings leaves residual risk for the screened conditions.

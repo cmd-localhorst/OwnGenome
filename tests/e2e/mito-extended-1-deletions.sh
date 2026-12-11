@@ -25,6 +25,21 @@ dk() { docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "${E2E_WORK}:${E2E
 retry() { local i; for i in 1 2 3 4; do "$@" && return 0; [ "$i" -lt 4 ] && { echo "  try ${i} of 4 failed; again in $((i * 15)) s"; sleep $((i * 15)); }; done; return 1; }
 COMMIT=3606cb2edac983d2623ddc667b49206c3d01373c
 
+# The preprocessing used by both haplogroup entry points removes the failed
+# alternate before haplogrep and haplocheck, while keeping both passing ALTs.
+{
+  printf '##fileformat=VCFv4.2\n##contig=<ID=chrM,length=16569>\n'
+  printf '##INFO=<ID=AS_FilterStatus,Number=A,Type=String,Description="GATK allele filter">\n'
+  printf '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+  printf 'chrM\t3243\t.\tA\tC,G\t50\tPASS\tAS_FilterStatus=SITE|base_qual\n'
+  printf 'chrM\t8344\t.\tA\tC,G\t50\tPASS\tAS_FilterStatus=SITE|SITE\n'
+} > "${T}/allele_filters.vcf"
+MITO_ALTS=$(awk -f "${REPO}/scripts/lib/mito-pass-alleles.awk" "${T}/allele_filters.vcf" \
+  | docker run --rm -i "$BCFTOOLS_IMAGE" bash -o pipefail -c \
+      'bcftools norm -m-any -Ou | bcftools query -i "INFO/OG_MITO_PASS=1" -f "%POS:%ALT\n"' \
+  | LC_ALL=C sort)
+check_eq "haplogroup VCF keeps only the passing ALTs" "$MITO_ALTS" "$(printf '3243:C\n8344:C\n8344:G')"
+
 # --- 1. the image ---------------------------------------------------------------------
 DIGEST=${EKLIPSE_IMAGE##*@}
 check "EKLIPSE_IMAGE is pinned by digest (${DIGEST})" has '^sha256:[0-9a-f]{64}$' "$DIGEST"

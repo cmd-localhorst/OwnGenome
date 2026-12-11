@@ -12,7 +12,7 @@ Define where the pipeline should find input data and save output data.
 |---|---|---|
 | `--input` | none | Path to comma-separated samplesheet: sample, then fastq_1,fastq_2 (aligned and called), or bam,bam_index (called), or vcf,vcf_index (a VCF with one sample) with an optional bam,bam_index; sex (male or female) is required on every row that is called and when expansion_hunter is enabled. A row can also give cram,crai instead of the BAM, and gvcf,gvcf_index beside the VCF; every column: [Samplesheet Format](nextflow.md#samplesheet-format). |
 | `--outdir` | `./results` | The output directory where results will be saved. |
-| `--allow_unfiltered` | `false` | Accept a VCF that has no FILTER=PASS record by treating FILTER '.' as PASS. Without it such a VCF stops the run, because every PASS-only step would report zero hits. |
+| `--allow_unfiltered` | `false` | Treat FILTER `.` as PASS in a working copy of a VCF with no PASS records. Unfiltered `chip-to-vcf.sh` exports get an automatic PASS copy for clinical filter and slivar. Nextflow PGx on these exports requires this option. |
 | `--publish_dir_mode` | `copy` | Method used to save pipeline results to output directory. One of: `symlink`, `rellink`, `link`, `copy`, `copyNoFollow`, `move`. |
 
 ## Reads to VCF
@@ -102,6 +102,7 @@ Paths to clinical and population genetics reference data.
 | `--exomiser_data` | none | Exomiser's data folder, which `scripts/setup.sh --exomiser-data` installs as reference/exomiser-&lt;release&gt; (its &lt;release&gt;_hg38 and &lt;release&gt;_phenotype folders). Required with --hpo. |
 | `--pedigree` | none | Opt-in: run the family workflow (steps 38 and 39) on the samples of the samplesheet this file names: a pedigree (assets/pedigree.example.tsv), or a families file with a leading family column (assets/families.example.tsv). A families file that holds more than one family needs --family_name, and only that family runs. The family that runs needs two or more of those samples, each with a gVCF, and --somalier_sites. |
 | `--family_name` | none | With --pedigree: the family to run when the file is a families file (a pedigree with a leading family column, assets/families.example.tsv) that holds more than one family, and the family's folder under --outdir. Without it the folder is family/. |
+| `--glnexus_preset` | none | GLnexus preset for the family joint call. Required when any family member has a supplied gVCF or the run uses --intervals. Use DeepVariantWES for exome or targeted capture inputs and DeepVariantWGS for WGS inputs. Otherwise the preset follows --model_type. |
 | `--exomiser_proband` | none | The sample the --hpo terms describe. Needed when the samplesheet has more than one sample. |
 | `--exomiser_assembly` | `hg38` | The assembly of the Exomiser data. Keep hg38: hg19 is there for Exomiser's cut-down test release, which CI runs. One of: `hg38`, `hg19`. |
 | `--medications` | none | Opt-in: a plain text list of the drugs taken, one per line (the generic name first; '#' starts a comment). With cpic, a strong or moderate CYP2D6 inhibitor on it gives CYP2D6 a phenoconverted phenotype by CPIC's activity-score rule beside the genotype one, and a CYP2C19 inhibitor gets a note (assets/pgx_inhibitors.tsv). Never set by default. |

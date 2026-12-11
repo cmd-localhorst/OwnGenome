@@ -4,29 +4,29 @@ A (female) and B (male), partners in the pedigree. The screen covers 3292 genes 
 
 This is a screen, not a diagnosis, and not medical advice. Before acting on a result, or on its absence, see a genetic counsellor: a clinical carrier test confirms a finding, and the counsellor can say what a negative screen leaves out for your ancestry.
 
-## Shared risk: both partners carry a change in the same gene
+## Shared findings in non-X-linked genes
 
-- **CYP21A2** (Congenital adrenal hyperplasia due to 21-hydroxylase deficiency; ACMG): 1 in 4 per pregnancy
-  - A: deletion chr6:32039310-32041309 (2.0 kb) het, 1 exon of the gene (Delly)
+- **CYP21A2** (Condition-specific review; ACMG): condition-specific review
+  - A: deletion chr6:32039310-32041309 (2.0 kb) het, 1 exon of the gene (Delly candidate)
   - B: chr6:32040309 A>G het, Pathogenic, 2 stars, ClinVar 90000
-  - Both partners carry a change in CYP21A2, linked to Congenital adrenal hyperplasia due to 21-hydroxylase deficiency (autosomal recessive). A child who inherits the change of each parent can have the condition: 1 in 4 per pregnancy.
-- **NAGA** (Schindler disease; ACMG): 1 in 4 per pregnancy
+  - Review the CYP21A2 findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
+- **NAGA** (Condition-specific review; ACMG): condition-specific review
   - A: chr22:42051896 A>G het, Pathogenic, 2 stars, ClinVar 90000
   - B: chr22:42051903 A>G het, Pathogenic, 2 stars, ClinVar 90007
-  - Both partners carry a change in NAGA, linked to Schindler disease (autosomal recessive). A child who inherits the change of each parent can have the condition: 1 in 4 per pregnancy.
+  - Review the NAGA findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
 ## X-linked findings
 
 No change in an X-linked gene of the list.
 
-## Genes where only one partner carries a change
+## Genes with findings in one partner
 
-- **TNXB** (Ehlers-Danlos-like syndrome due to tenascin-X deficiency; ACMG): none shared
+- **TNXB** (Condition-specific review; ACMG): condition-specific review
   - B: chr6:32098243 A>G het, Pathogenic, 2 stars, ClinVar 900018
-  - Only B carries a change in TNXB (Ehlers-Danlos-like syndrome due to tenascin-X deficiency, autosomal recessive). A child can be a carrier like B, not affected, unless A carries a change this screen does not see.
-- **UGT1A1** (Crigler-Najjar syndrome type 1; and 1 other; Orphanet): none shared
+  - Review the TNXB findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
+- **UGT1A1** (Condition-specific review; Orphanet): condition-specific review
   - B: chr2:233766787 A>G het, Pathogenic, 2 stars, ClinVar 90000
-  - Only B carries a change in UGT1A1 (Crigler-Najjar syndrome type 1; and 1 other, autosomal recessive). A child can be a carrier like B, not affected, unless A carries a change this screen does not see.
+  - Review the UGT1A1 findings for disease-specific classification, inheritance and allele compatibility before estimating reproductive risk.
 
 ## What was assessed
 
@@ -57,4 +57,4 @@ Deletions shorter than 50 bp are left to the small-variant caller. Common deleti
 - With AnnotSV's benign set, a deletion that matches a common one there (1% or more, 50% reciprocal overlap) is not counted: a rare pathogenic deletion at the same place as a common one is missed.
 - Low-level mosaicism, and whether two changes of one person in one gene sit on the same copy.
 
-A screen that finds no shared gene lowers the chance of a child with one of these conditions; it does not remove it.
+A result without shared findings leaves residual risk for the screened conditions.

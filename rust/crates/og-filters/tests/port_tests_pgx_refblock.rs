@@ -414,3 +414,46 @@ fn edges_that_fill_nothing_and_inputs_that_are_refused() {
         "a gVCF without its #CHROM line: exit 2: {rc} {e}"
     );
 }
+
+#[test]
+fn a_rejected_cyp2c19_alternate_stays_missing_under_a_reference_block() {
+    // CYP2C19 rs4986893 defines *3. The reference block overlaps it, and
+    // a nearby PASS allele provides an unchanged-output control.
+    let header: String = gvcf()
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with('#'))
+        .collect();
+    let block = "chr10\t94780652\t.\tG\t<*>\t0\t.\tEND=94780653\tGT:GQ:MIN_DP\t0/0:45:24\n";
+    let failed = "chr10\t94780653\trs4986893\tG\tA,<*>\t30\tLowQual\t.\tGT:GQ:DP\t0/1:35:24\n";
+    let low = "chr10\t94781859\trs4244285\tG\tA,<*>\t30\tPASS\t.\tGT:GQ:DP\t0/1:19:24\n";
+    let pass = "chr10\t94785699\t.\tC\tT,<*>\t30\tPASS\t.\tGT:GQ:DP\t0|1:45:24\n";
+    let line = |record: &str| record.replace(",<*>", "");
+
+    let with_blocks = format!("{header}{block}{failed}{low}{pass}");
+    let after_expansion = records(&ok(&with_blocks, &[]));
+    assert_eq!(
+        after_expansion,
+        records(&format!(
+            "chr10\t94780652\t.\tN\t.\t0\t.\t.\tGT:GQ:MIN_DP\t0/0:45:24\n{}",
+            line(pass)
+        )),
+        "neither a failed ALT nor its overlapping reference call is passed"
+    );
+
+    let duplicate_ref = "chr10\t94780653\t.\tG\t.\t0\tPASS\t.\tGT\t0/0\n";
+    let unfiltered = "chr10\t94785700\t.\tC\tT\t.\t.\t.\tGT\t0/1\n";
+    let no_gvcf = format!(
+        "{header}{duplicate_ref}{}{}{}{unfiltered}",
+        line(failed),
+        line(low),
+        line(pass)
+    );
+    let (rc, out, err) = run(&no_gvcf, &["--input-kind", "vcf"], Some(&no_gvcf));
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!(
+        records(&out),
+        records(&format!("{}{unfiltered}", line(pass))),
+        "regular VCFs keep PASS and unfiltered vendor ALT calls without GQ"
+    );
+    assert!(!out.contains("PGX_REFBLOCK"));
+}

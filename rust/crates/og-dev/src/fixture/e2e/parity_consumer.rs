@@ -33,7 +33,12 @@ pub(super) fn run(args: &[String]) -> Result<(), Fail> {
 
     writeln!(vcf, "##fileformat=VCFv4.2")?;
     for (contig, _, _) in CONTIGS {
-        writeln!(vcf, "##contig=<ID={contig}>")?;
+        let length = crate::demo::CHROMS
+            .iter()
+            .find_map(|&(name, length)| (name == contig).then_some(length))
+            .or_else(|| (contig == "chrM").then_some(16_569))
+            .expect("the GRCh38 length of each fixture contig");
+        writeln!(vcf, "##contig=<ID={contig},length={length}>")?;
     }
     writeln!(
         vcf,

@@ -861,6 +861,136 @@ fn cli_configuration_serves_the_journal_and_finding_pages() {
 }
 
 #[test]
+fn opted_out_live_results_hide_unnamed_annotsv_overlaps() {
+    let w = Work::new("annotsv-sf-span");
+    let root = make_root(&w);
+    let run = root.join(RUN);
+    store(
+        &w,
+        RUN,
+        &[
+            CLINVAR_DONE,
+            STEP06_OK,
+            r#"{"event":"pgp_step","step":"05","state":"ok","utcTime":"2026-01-02T10:06:40Z"}"#,
+        ],
+    );
+
+    // Invented calls on chr19. LDLR starts at 11089418 (GRCh38, 1-based).
+    // AnnotSV uses the base before the event for SV_start.
+    write(
+        &run.join(format!("annotsv/{RUN}_sv_class4_5_checked.tsv")),
+        concat!(
+            "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tCaller\tGene_name\tExon_edge\tPopulation_AF\tCommon\n",
+            "OVERLAP\t19\t11088300\t11089418\tDEL\t4\tmanta\t\tno\t\tno\n",
+            "DOT\tchr19\t11088301\t11089419\tDEL\t4\tmanta\t.\tno\t\tno\n",
+            "NEARBY\tchr19\t11088302\t11089417\tDEL\t4\tmanta\t\tno\t\tno\n",
+            "NAMED_SECONDARY\t19\t11087000\t11088300\tDEL\t4\tmanta\tBRCA1;ldlr\tno\t\tno\n",
+            "NAMED_PRIMARY\t19\t11088303\t11089420\tDEL\t4\tmanta\tBRCA1\tno\t\tno\n",
+        ),
+    );
+
+    let mut cfg = config(&w);
+    cfg.results = Some(og_live::plugins::ResultsFns {
+        build: og_live::results::build_with_steps,
+        overview: og_live::results::overview,
+    });
+    let srv = start(cfg);
+    let results = |show_secondary| {
+        write(
+            &run.join(".owngenome-secondary-findings"),
+            if show_secondary { "true\n" } else { "false\n" },
+        );
+        let response = get(srv.port(), &format!("/runs/{RUN}/results.json"));
+        assert_eq!(response.status, 200);
+        response.text()
+    };
+    let rows = [
+        ("19:11088300-11089418", false),
+        ("chr19:11088301-11089419", false),
+        ("chr19:11088302-11089417", true),
+        ("19:11087000-11088300", false),
+        ("19:11088303-11089420", true),
+    ];
+    let shown = results(true);
+    let hidden = results(false);
+    for (span, remains_visible) in rows {
+        assert!(
+            shown.contains(span),
+            "opted-in call missing at {span}: {shown}"
+        );
+        assert_eq!(
+            hidden.contains(span),
+            remains_visible,
+            "wrong opted-out visibility at {span}"
+        );
+    }
+}
+
+#[test]
+fn opted_out_live_results_guard_legacy_annotsv_summary() {
+    let w = Work::new("annotsv-sf-span-saved");
+    let run = make_root(&w).join(RUN);
+    store(
+        &w,
+        RUN,
+        &[
+            CLINVAR_DONE,
+            STEP06_OK,
+            r#"{"event":"pgp_step","step":"05","state":"ok","utcTime":"2026-01-02T10:06:40Z"}"#,
+        ],
+    );
+    write(
+        &run.join(format!("annotsv/{RUN}_sv_class4_5_checked.tsv")),
+        concat!(
+            "ID\tSV_chrom\tSV_start\tSV_end\tSV_type\tACMG_class\tCaller\tGene_name\tExon_edge\tPopulation_AF\tCommon\n",
+            "OVERLAP\t19\t11088300\t11089418\tDEL\t4\tmanta\t\tno\t\tno\n",
+            "NEARBY\tchr19\t11088302\t11089417\tDEL\t4\tmanta\t\tno\t\tno\n",
+            "NAMED_PRIMARY\t19\t11088303\t11089420\tDEL\t4\tmanta\tBRCA1\tno\t\tno\n",
+        ),
+    );
+    let preference = run.join(".owngenome-secondary-findings");
+    write(&preference, "true\n");
+    let summary = og_summary::collect::post::collect(&og_summary::collect::Input {
+        sample: RUN.to_owned(),
+        sample_dir: run.to_str().unwrap().to_owned(),
+        declared_sex: None,
+        assets: repo().join("assets").to_str().unwrap().to_owned(),
+        group: og_summary::collect::Group::All,
+        tables: repo().join("bin").to_str().unwrap().to_owned(),
+    })
+    .unwrap();
+    let Value::Object(mut summary) = summary else {
+        panic!("collector did not return a summary object");
+    };
+    // This is what an older collector wrote for an opted-out run: a
+    // summary marked filtered, with an unnamed overlapping SV still in it.
+    summary.insert("secondary_findings".into(), Value::Bool(false));
+    write(
+        &run.join("summary.json"),
+        &state::dumps(&Value::Object(summary)),
+    );
+    fs::remove_file(run.join(format!("annotsv/{RUN}_sv_class4_5_checked.tsv"))).unwrap();
+    write(&preference, "false\n");
+
+    let mut cfg = config(&w);
+    cfg.results = Some(og_live::plugins::ResultsFns {
+        build: og_live::results::build_with_steps,
+        overview: og_live::results::overview,
+    });
+    let srv = start(cfg);
+    let response = get(srv.port(), &format!("/runs/{RUN}/results.json"));
+    assert_eq!(response.status, 200);
+    let results = response.text();
+    assert!(results.contains("chr19:11088302-11089417"), "{results}");
+    assert!(results.contains("19:11088303-11089420"), "{results}");
+    assert!(
+        !results.contains("19:11088300-11089418"),
+        "older saved summary exposed a secondary-only overlap"
+    );
+    assert!(results.contains(r#"["AnnotSV class 4 and 5", "2"]"#));
+}
+
+#[test]
 fn opted_out_run_withholds_a_saved_report_and_search_index_until_replaced() {
     let w = Work::new("sf-opt-out");
     make_root(&w);
@@ -983,6 +1113,7 @@ fn opted_out_run_withholds_a_saved_report_and_search_index_until_replaced() {
         &html,
         concat!(
             "<meta name=\"owngenome-secondary-findings\" content=\"false\">\n",
+            "<meta name=\"owngenome-annotsv-spans-filtered\" content=\"true\">\n",
             "<p>Cancer predisposition (BRCA1)</p>",
             "<a href=\"clinvar/hits.tsv\">ClinVar table</a>",
             "<a href=\"recheck/state.json\">Raw recheck</a>",
@@ -1012,13 +1143,67 @@ fn opted_out_run_withholds_a_saved_report_and_search_index_until_replaced() {
 
     fs::write(
         d.join(&search_name),
-        r#"{"secondary_findings":false,"terms":{"BRCA1":[]}}"#,
+        r#"{"secondary_findings":false,"annotsv_spans_filtered":true,"terms":{"BRCA1":[]}}"#,
     )
     .unwrap();
     assert_eq!(get(srv.port(), &path(&search_name)).status, 200);
     fs::write(d.join(".owngenome-secondary-findings"), "true\n").unwrap();
     assert_eq!(get(srv.port(), &path("recheck/state.json")).status, 200);
     assert_eq!(get(srv.port(), &path("clinvar/hits.tsv")).status, 200);
+}
+
+#[test]
+fn live_results_collect_cpic_from_an_in_sample_link() {
+    let w = Work::new("collect-linked-cpic");
+    let run = w.root().join(RUN);
+    write(&run.join("logs/run_status.tsv"), "step\t27\tok\n");
+    write(
+        &run.join(format!("staged/{RUN}_phenotypes.tsv")),
+        "Gene\tDiplotype\tPhenotype\tStatus\nRYR1\tfixture\tMalignant Hyperthermia Susceptibility\tnon-normal\n",
+    );
+    std::os::unix::fs::symlink("staged", run.join("cpic")).unwrap();
+
+    let mut cfg = config(&w);
+    cfg.results = Some(og_live::results::FNS);
+    let srv = start(cfg);
+    let response = get(srv.port(), &format!("/runs/{RUN}/results.json"));
+    assert_eq!(response.status, 200);
+    let body = response.text();
+    assert!(body.contains("One medicine result"), "{body}");
+    assert!(
+        body.contains("RYR1: Malignant Hyperthermia Susceptibility"),
+        "{body}"
+    );
+}
+
+#[test]
+fn live_results_ignore_cpic_from_another_sample() {
+    let w = Work::new("collect-foreign-cpic");
+    let run = w.root().join(RUN);
+    let other = format!("{RUN}-other");
+    let marker = "Synthetic different-run phenotype";
+    write(&run.join("logs/run_status.tsv"), "step\t27\tok\n");
+    let outside = w
+        .root()
+        .join(&other)
+        .join(format!("cpic/{other}_phenotypes.tsv"));
+    write(
+        &outside,
+        &format!("Gene\tDiplotype\tPhenotype\tStatus\nRYR1\tfixture\t{marker}\tnon-normal\n"),
+    );
+    let cpic = run.join("cpic");
+    std::fs::create_dir(&cpic).unwrap();
+    std::os::unix::fs::symlink(&outside, cpic.join(format!("{RUN}_phenotypes.tsv"))).unwrap();
+
+    let mut cfg = config(&w);
+    cfg.results = Some(og_live::results::FNS);
+    let srv = start(cfg);
+    let response = get(srv.port(), &format!("/runs/{RUN}/results.json"));
+    assert_eq!(response.status, 200);
+    assert!(
+        !response.text().contains(marker),
+        "the selected sample results contained the sibling run's synthetic CPIC value"
+    );
 }
 
 #[test]

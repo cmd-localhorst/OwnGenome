@@ -41,6 +41,8 @@
 # Env: SOMALIER_SITES  sites VCF (default reference/somalier/sites.hg38.vcf.gz),
 #                      inside GENOME_DIR
 #      THREADS         CPUs of GLnexus, Beagle and hap-ibd (default 8)
+#      GLNEXUS_PRESET  required for a joint call. Use DeepVariantWES for verified exome
+#                      or targeted capture gVCFs, or DeepVariantWGS for verified WGS gVCFs.
 #      GLNEXUS_MEM     memory of GLnexus's container in GiB (default 32)
 #                      Its --mem-gbytes budget is a quarter of this, rounded down (at least 1).
 #      ANCESTRY_FINE_DIR  the phased reference panel and genetic maps the shared
@@ -60,12 +62,21 @@ GENOME_DIR=${GENOME_DIR:?Set GENOME_DIR to your data directory}
 unset SAMPLE
 # shellcheck source=lib/common.sh
 . "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/companion-input.sh
+. "$(dirname "$0")/lib/companion-input.sh"
+trap cleanup_input_validation EXIT
 # The family name names its folder, so it follows the sample-name rule.
 validate_sample "$FAMILY"
 IBD_ONLY=${FAMILY_IBD_ONLY:-false}
 if [ "$IBD_ONLY" = true ]; then
   require_image BCFTOOLS_IMAGE BEAGLE_IMAGE HAP_IBD_IMAGE OG_IMAGE
 else
+  case "${GLNEXUS_PRESET:-}" in
+    DeepVariantWES|DeepVariantWGS) ;;
+    *)
+      echo "ERROR: Set GLNEXUS_PRESET to DeepVariantWES or DeepVariantWGS according to the assay for the family's gVCFs." >&2
+      exit 2 ;;
+  esac
   require_image GLNEXUS_IMAGE BCFTOOLS_IMAGE SOMALIER_IMAGE WHATSHAP_IMAGE OG_IMAGE
 fi
 GLNEXUS_MEM=${GLNEXUS_MEM:-32}
@@ -192,10 +203,10 @@ for s in ${NAMED[@]+"${NAMED[@]}"}; do
   validate_sample "$s"
   [ "$IBD_ONLY" = true ] && continue
   g="${GENOME_DIR}/${s}/vcf/${s}.g.vcf.gz"
-  if [ -f "$g" ] && [ -f "${g}.tbi" ]; then
+  if [ -f "$g" ] && [ -f "${g}.tbi" ] && [ -s "${g}.pair.tsv" ]; then
     MEMBERS+=("$s")
   else
-    echo "  ${s}: no gVCF with its index at ${g#"${GENOME_DIR}"/}; left out (run step 03 for it)"
+    echo "  ${s}: no gVCF with its index and pair provenance at ${g#"${GENOME_DIR}"/}; left out (run step 03 for it)"
   fi
 done
 for s in ${NAMED[@]+"${NAMED[@]}"}; do
@@ -235,16 +246,20 @@ fi
 echo "Members: ${MEMBERS[*]}"
 
 mkdir -p "$OUT"
+GVCFS_C=()
+for s in "${MEMBERS[@]}"; do
+  callset="${GENOME_DIR}/${s}/vcf/${s}"
+  prepare_variant_inputs "${callset}.vcf.gz" "${callset}.g.vcf.gz" required "$OUT"
+  GVCFS_C+=("$(cpath "$CHECKED_GVCF")")
+done
 [ "$PEDIGREE" -ef "${OUT}/pedigree.tsv" ] || cp -f "$PEDIGREE" "${OUT}/pedigree.tsv"
 OG=(run_in --rw "$OUT" --cpus 2 --memory 4g -v "${PGP_ROOT}/bin:/pgp-bin:ro" -v "${PGP_ROOT}/assets/par_grch38.bed:/pgp/par_grch38.bed:ro"
     "$OG_IMAGE" /pgp-bin/og family)
 
 # --- 1. The pedigree, and each gVCF's sample name --------------------------------------
 GVCF_ARGS=()
-GVCFS_C=()
-for s in "${MEMBERS[@]}"; do
-  GVCF_ARGS+=(--gvcf "${s}=/genome/${s}/vcf/${s}.g.vcf.gz")
-  GVCFS_C+=("/genome/${s}/vcf/${s}.g.vcf.gz")
+for i in "${!MEMBERS[@]}"; do
+  GVCF_ARGS+=(--gvcf "${MEMBERS[i]}=${GVCFS_C[i]}")
 done
 # family_plan.tsv: the same decision run-all.sh's plan makes, from the members' ClinVar hits and the panel
 CLINVAR_HAVE=()
@@ -254,13 +269,13 @@ for s in ${NAMED[@]+"${NAMED[@]}"}; do [ ! -f "${GENOME_DIR}/${s}/clinvar/${s}_c
 
 # --- 2. Joint call (GLnexus) --------------------------------------------------------------
 echo ""
-echo "--- joint call (GLnexus, DeepVariantWGS)"
+echo "--- joint call (GLnexus, ${GLNEXUS_PRESET})"
 rm -rf "${OUT}/glnexus_db"
 # --mem-gbytes sizes only GLnexus's RocksDB (block cache and bulk-load write
 # buffers). Leave the rest for the allele and site tables. The quarter rule
 # keeps the database budget at 8 GiB as the default container grows to 32 GiB.
 run_in --rw "$OUT" --cpus "$THREADS" --memory "${GLNEXUS_MEM}g" "$GLNEXUS_IMAGE" \
-  glnexus_cli --config DeepVariantWGS --dir "${OUT_C}/glnexus_db" --threads "$THREADS" \
+  glnexus_cli --config "$GLNEXUS_PRESET" --dir "${OUT_C}/glnexus_db" --threads "$THREADS" \
     --mem-gbytes "$((GLNEXUS_MEM / 4 > 1 ? GLNEXUS_MEM / 4 : 1))" "${GVCFS_C[@]}" > "${OUT}/family.bcf.tmp"
 rm -rf "${OUT}/glnexus_db"
 mv -f "${OUT}/family.bcf.tmp" "${OUT}/family.bcf"
@@ -275,10 +290,10 @@ echo "--- relationships (somalier)"
 rm -rf "${OUT}/somalier"
 mkdir -p "${OUT}/somalier/extract"
 EXTRACTED=()
-for s in "${MEMBERS[@]}"; do
+for i in "${!MEMBERS[@]}"; do
   run_in --rw "$OUT" --cpus 2 --memory 4g "$SOMALIER_IMAGE" \
-    somalier extract -d "${OUT_C}/somalier/extract" --sites "$SITES_C" -f "$REF_FASTA_C" "/genome/${s}/vcf/${s}.g.vcf.gz"
-  EXTRACTED+=("${OUT_C}/somalier/extract/${s}.somalier")
+    somalier extract -d "${OUT_C}/somalier/extract" --sites "$SITES_C" -f "$REF_FASTA_C" "${GVCFS_C[i]}"
+  EXTRACTED+=("${OUT_C}/somalier/extract/${MEMBERS[i]}.somalier")
 done
 run_in --rw "$OUT" --cpus 1 --memory 2g "$SOMALIER_IMAGE" \
   somalier relate --ped "${OUT_C}/family.ped" -o "${OUT_C}/somalier/family" "${EXTRACTED[@]}"

@@ -122,6 +122,49 @@ fn fresh_snapshot_renders_the_person_before_reporting_ready() {
 }
 
 #[test]
+fn step_detail_hides_its_report_link_when_the_snapshot_has_no_report() {
+    let w = Work::new("report-link-unavailable");
+    let Some(mut b) = browser(
+        &w,
+        r#"
+        const native = window.fetch.bind(window);
+        window.fetch = async (url, opts) => {
+          const response = await native(url, opts);
+          if (!String(url).endsWith('snapshot.json') || !response.ok) return response;
+          const doc = await response.json();
+          doc.results.report_available = false;
+          doc.state.report_pending = null;
+          doc.state.steps.find(step => step.step === '06').sections = ['fixture'];
+          return new Response(JSON.stringify(doc), {status: response.status, headers: response.headers});
+        };
+        "#,
+    ) else {
+        return;
+    };
+    let server = fixture(&w, true);
+    b.go(&path(&server)).unwrap();
+    assert!(wait(&mut b, READY));
+    // The results can be ready before the timeline renders its step buttons.
+    const STEP_BUTTON: &str = r#"document.querySelector('#map g.box[data-step="06"]')"#;
+    assert!(
+        wait(&mut b, &format!("Boolean({STEP_BUTTON})")),
+        "the step 06 timeline button did not appear: {:?}",
+        b.page_errors()
+    );
+    b.eval(&format!(
+        "{STEP_BUTTON}.dispatchEvent(new MouseEvent('click'))"
+    ))
+    .unwrap();
+    assert!(is_true(
+        &mut b,
+        r#"(() => {
+          const detail = document.getElementById('detail');
+          return detail.textContent.includes('Step 06:') && !detail.querySelector('a[href^="report.html#"]');
+        })()"#
+    ));
+}
+
+#[test]
 fn fresh_snapshot_never_reports_ready_after_a_failed_results_load() {
     let w = Work::new("fresh-failed");
     let Some(mut b) = browser(
@@ -654,6 +697,54 @@ fn a_current_summary_cannot_expose_an_older_search_sidecar() {
                 "!JSON.stringify(window.PGP.state.plugins.search).includes('OLDERSEARCH')"
             ),
         "the older search index accompanied the current finding"
+    );
+}
+
+#[test]
+fn opting_out_withholds_unfiltered_published_chart_data_on_every_route() {
+    let w = Work::new("filtered-publication-charts");
+    let server = fixture(&w, true);
+    current_run(&w, "current-run");
+    let d = w.root().join(RUN);
+    let stage = w.dir.join("stage-charts");
+    write(
+        &stage.join("summary.json"),
+        &format!(r#"{{"run_id":"current-run","sample":"{RUN}","sections":{{}}}}"#),
+    );
+    write(
+        &stage.join(format!("{RUN}_charts.json")),
+        r#"{"charts":[],"unfiltered_tag":"OLD_SECONDARY_CHART"}"#,
+    );
+    assert!(og_summary::publication::report(&d, "current-run", &stage).unwrap());
+    let chart_url = format!("/runs/{RUN}/{RUN}_charts.json");
+    let initial = get(server.port(), &chart_url);
+    assert_eq!(initial.status, 200);
+    assert!(initial.text().contains("OLD_SECONDARY_CHART"));
+    let snapshot_url = format!("/runs/{RUN}/snapshot.json");
+    let before = get(server.port(), &snapshot_url);
+    assert_eq!(before.status, 200);
+    assert!(before.text().contains("OLD_SECONDARY_CHART"));
+
+    write(&d.join(".owngenome-secondary-findings"), "false");
+    let direct = get(server.port(), &chart_url);
+    let state = get(server.port(), &format!("/runs/{RUN}/state.json"));
+    let snapshot = get(server.port(), &snapshot_url);
+    assert_eq!(state.status, 200);
+    assert_eq!(snapshot.status, 200);
+    let state_leaks = state.text().contains("OLD_SECONDARY_CHART");
+    let snapshot_leaks = snapshot.text().contains("OLD_SECONDARY_CHART");
+    assert!(
+        direct.status == 404 && !state_leaks && !snapshot_leaks,
+        "old chart after opt-out: file status {}, state contains old data {state_leaks}, snapshot contains old data {snapshot_leaks}",
+        direct.status
+    );
+    assert_ne!(before.header("etag"), snapshot.header("etag"));
+    assert!(
+        og_summary::publication::Publication::read(&d)
+            .unwrap()
+            .unwrap()
+            .value("charts")
+            .is_some()
     );
 }
 

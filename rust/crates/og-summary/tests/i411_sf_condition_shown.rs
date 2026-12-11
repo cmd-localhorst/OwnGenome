@@ -84,14 +84,15 @@ fn rows<'a>(v: &'a Value, k: &str) -> Vec<&'a Row> {
         .collect()
 }
 
-/// The reported ClinVar row of the variant at `pos`.
+/// The ClinVar row of the variant at `pos`, including rows set aside.
 fn sf_row(v: &Value, pos: i128) -> &Row {
     let at = format!(":{pos} ");
     let found: Vec<&Row> = rows(v, "clinvar_hits")
         .into_iter()
+        .chain(rows(v, "not_reported"))
         .filter(|m| matches!(m.get("variant"), Some(Value::Str(s)) if s.contains(&at)))
         .collect();
-    assert_eq!(found.len(), 1, "one reported row at {pos}: {v:?}");
+    assert_eq!(found.len(), 1, "one row at {pos}: {v:?}");
     found[0]
 }
 
@@ -107,7 +108,7 @@ fn mark(m: &Row) -> Option<&Value> {
 }
 
 #[test]
-fn a_ret_hirschsprung_variant_is_reported_with_the_mark() {
+fn a_ret_hirschsprung_variant_is_set_aside_with_the_mark() {
     let v = tier(ASSETS, vec![hit("chr10", 43_100_000, "RET", HIRSCHSPRUNG)]);
     let m = sf_row(&v, 43_100_000);
     assert_eq!(s(m, "gene"), "RET");
@@ -128,19 +129,176 @@ fn a_ret_hirschsprung_variant_is_reported_with_the_mark() {
         "{m:?}"
     );
     assert_eq!(mark(m), Some(&Value::Bool(true)), "{m:?}");
-    // Shown and marked, never dropped: nothing of RET is set apart.
-    assert!(
-        rows(&v, "not_reported")
-            .iter()
-            .all(|r| s(r, "gene") != "RET"),
-        "{v:?}"
+    assert!(rows(&v, "clinvar_hits").is_empty(), "{v:?}");
+    assert!(s(m, "reason").contains("Hirschsprung"), "{m:?}");
+}
+
+#[test]
+fn congenital_myopathy_alone_does_not_count_as_malignant_hyperthermia() {
+    let v = tier(
+        ASSETS,
+        vec![hit(
+            "chr19",
+            38_519_366,
+            "RYR1",
+            ";CLNDN=Congenital_myopathy",
+        )],
     );
+    assert!(rows(&v, "clinvar_hits").is_empty(), "{v:?}");
+    let m = sf_row(&v, 38_519_366);
+    assert_eq!(mark(m), Some(&Value::Bool(true)), "{m:?}");
+    assert!(s(m, "reason").contains("Congenital myopathy"), "{m:?}");
+}
+
+/// An RYR1 public allele with a synthetic genotype. The VCV classification
+/// combines submissions, and neither the variant ID nor the stars resolves
+/// which condition supports the aggregate class.
+fn ryr1_hit(pos: i128, id: &str, reference: &str, alt: &str, conditions: &str) -> Vec<String> {
+    let mut record = hit("chr19", pos, "RYR1", "");
+    record[2] = id.into();
+    record[3] = reference.into();
+    record[4] = alt.into();
+    record[7] = format!(
+        "GENEINFO=RYR1:6261;CLNSIG=Likely_pathogenic;CLNREVSTAT=reviewed_by_expert_panel{conditions}"
+    );
+    record[8] = "GT:GQ:DP:AD".into();
+    record[9] = "0/1:60:35:17,18".into();
+    record
+}
+
+#[test]
+fn aggregate_ryr1_myopathy_class_is_not_a_malignant_hyperthermia_finding() {
+    // VCV0002710027. RCV004738750 (RYR1-related myopathy) is LP and
+    // RCV004011356 (malignant hyperthermia susceptibility) is VUS.
+    let pos = 38_519_366;
+    let record = ryr1_hit(
+        pos,
+        "2710027",
+        "G",
+        "T",
+        ";CLNDN=Malignant_hyperthermia,_susceptibility_to,_1|RYR1-related_myopathy|RYR1-related_disorder\
+         ;CLNDISDB=OMIM:145600|.|.",
+    );
+    let v = tier(ASSETS, vec![record.clone()]);
+    assert!(rows(&v, "clinvar_hits").is_empty(), "{v:?}");
+    let m = sf_row(&v, pos);
+    assert_eq!(mark(m), Some(&Value::Bool(false)));
+    let reason = s(m, "rule_condition");
+    assert!(reason.contains("RYR1-related myopathy"), "{reason}");
+    assert!(reason.contains("for malignant hyperthermia"), "{reason}");
+    assert_eq!(s(m, "reason"), reason);
+    assert!(!m.contains_key("clinical_assessment"), "{m:?}");
+
+    let hits = HitsVcf {
+        path: "hits.vcf".into(),
+        rel: "clinvar/S_clinvar_hits.vcf".into(),
+        read: Ok((Floor::default(), vec![record])),
+    };
+    let none = |_: &str| -> Option<(String, String)> { None };
+    let clinvar = ClinVar::read(&hits, "", &none, "S").unwrap().to_json();
+    let original = rows(&clinvar, "hits");
+    assert_eq!(original.len(), 1, "{clinvar:?}");
+    assert_eq!(s(original[0], "significance"), s(m, "significance"));
+    assert!(s(original[0], "clinvar_condition").contains("RYR1-related myopathy"));
+    assert!(!original[0].contains_key("rule_condition"));
+}
+
+#[test]
+fn verified_ryr1_malignant_hyperthermia_with_aliases_is_still_reported() {
+    // VCV000133129, confirmed LP for malignant hyperthermia by the
+    // ClinGen MHS VCEP, with a synthetic genotype and extra synonym.
+    let pos = 38_433_867;
+    let v = tier(
+        ASSETS,
+        vec![ryr1_hit(
+            pos,
+            "133129",
+            "T",
+            "G",
+            ";CLNDN=Malignant_hyperthermia,_susceptibility_to,_1|MHS1|RYR1-related_disorder\
+             ;CLNDISDB=OMIM:145600,MONDO:MONDO:0007783|MONDO:MONDO:0007783|.",
+        )],
+    );
+    assert_eq!(rows(&v, "clinvar_hits").len(), 1, "{v:?}");
+    assert!(!sf_row(&v, pos).contains_key("rule_condition"));
+}
+
+#[test]
+fn ryr1_without_a_specific_condition_needs_review() {
+    let pos = 38_433_868;
+    for status in [
+        "reviewed_by_expert_panel",
+        "criteria_provided,_multiple_submitters,_no_conflicts",
+        "criteria_provided,_single_submitter",
+    ] {
+        let record = |conditions| {
+            let mut hit = ryr1_hit(pos, ".", "C", "T", conditions);
+            hit[7] = hit[7].replace("reviewed_by_expert_panel", status);
+            hit
+        };
+        for conditions in ["", ";CLNDN=RYR1-related_disorder|not_provided"] {
+            let v = tier(ASSETS, vec![record(conditions)]);
+            assert!(rows(&v, "clinvar_hits").is_empty(), "{status}: {v:?}");
+            assert!(
+                s(sf_row(&v, pos), "rule_condition").contains("lacks a specific condition"),
+                "{status}: {v:?}"
+            );
+        }
+        let v = tier(
+            ASSETS,
+            vec![record(
+                ";CLNDN=RYR1-related_disorder;CLNDISDB=MONDO:MONDO:0007783",
+            )],
+        );
+        assert_eq!(rows(&v, "clinvar_hits"), [sf_row(&v, pos)], "{status}");
+    }
+}
+
+#[test]
+fn ret_with_a_listed_men2_condition_remains_eligible() {
+    let pos = 43_114_500;
+    let v = tier(
+        ASSETS,
+        vec![hit(
+            "chr10",
+            pos,
+            "RET",
+            ";CLNDN=Multiple_endocrine_neoplasia,_type_2|Hirschsprung_disease_1\
+             ;CLNDISDB=OMIM:171400|OMIM:142623",
+        )],
+    );
+    assert_eq!(rows(&v, "clinvar_hits").len(), 1, "{v:?}");
+    assert!(!sf_row(&v, pos).contains_key("rule_condition"));
+}
+
+#[test]
+fn brca_expert_class_with_recessive_fanconi_label_remains_reportable() {
+    // Synthetic GTs and loci with condition labels from VCV17661 and VCV9325.
+    let mut brca1 = hit(
+        "chr17",
+        43_100_100,
+        "BRCA1",
+        ";CLNDN=Hereditary_breast_ovarian_cancer_syndrome|Fanconi_anemia_complementation_group_S",
+    );
+    let mut brca2 = hit(
+        "chr13",
+        32_340_300,
+        "BRCA2",
+        ";CLNDN=Hereditary_breast_ovarian_cancer_syndrome|Fanconi_anemia_complementation_group_D1|Medulloblastoma",
+    );
+    for record in [&mut brca1, &mut brca2] {
+        record[7].push_str(";CLNREVSTAT=reviewed_by_expert_panel");
+    }
+    let v = tier(ASSETS, vec![brca1, brca2]);
+    assert_eq!(rows(&v, "clinvar_hits").len(), 2, "{v:?}");
 }
 
 #[test]
 fn a_ret_men2_variant_has_no_mark() {
     let v = tier(ASSETS, vec![hit("chr10", 43_114_500, "RET", MEN2)]);
     let m = sf_row(&v, 43_114_500);
+    assert_eq!(rows(&v, "clinvar_hits"), [m]);
+    assert!(rows(&v, "not_reported").is_empty());
     // "not provided" is left out of the name.
     assert_eq!(
         s(m, "clinvar_condition"),
@@ -158,8 +316,12 @@ fn the_two_ret_variants_side_by_side() {
             hit("chr10", 43_114_500, "RET", MEN2),
         ],
     );
-    assert_eq!(mark(sf_row(&v, 43_100_000)), Some(&Value::Bool(true)));
-    assert_eq!(mark(sf_row(&v, 43_114_500)), Some(&Value::Bool(false)));
+    let hirschsprung = sf_row(&v, 43_100_000);
+    let men2 = sf_row(&v, 43_114_500);
+    assert_eq!(rows(&v, "clinvar_hits"), [men2]);
+    assert_eq!(rows(&v, "not_reported"), [hirschsprung]);
+    assert_eq!(mark(hirschsprung), Some(&Value::Bool(true)));
+    assert_eq!(mark(men2), Some(&Value::Bool(false)));
 }
 
 #[test]
@@ -478,6 +640,28 @@ fn ids_without_a_name_are_kept_and_never_mark() {
 }
 
 #[test]
+fn a_nameless_men2_id_prevents_a_false_ret_disease_veto() {
+    let v = tier(
+        ASSETS,
+        vec![
+            hit("chr10", 43_100_000, "RET", HIRSCHSPRUNG),
+            hit(
+                "chr10",
+                43_114_500,
+                "RET",
+                ";CLNDN=Hirschsprung_disease_1|.;CLNDISDB=OMIM:142623|OMIM:171400",
+            ),
+        ],
+    );
+    let reported = rows(&v, "clinvar_hits");
+    let held = rows(&v, "not_reported");
+    assert_eq!(reported, [sf_row(&v, 43_114_500)]);
+    assert_eq!(mark(reported[0]), Some(&Value::Bool(false)));
+    assert_eq!(held, [sf_row(&v, 43_100_000)]);
+    assert_eq!(mark(held[0]), Some(&Value::Bool(true)));
+}
+
+#[test]
 fn cardiomyopathy_matches_the_listed_subtype_and_table_footnotes() {
     let mut wrong = Vec::new();
     for (gene, info, different) in [
@@ -691,4 +875,61 @@ fn table_one_cardiomyopathy_rows_match_the_primary_name_and_id_independently() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn ryr1_competing_condition_holds_across_review_levels() {
+    for (status, has_control) in [
+        ("criteria_provided,_single_submitter", true),
+        ("criteria_provided,_multiple_submitters,_no_conflicts", true),
+        ("reviewed_by_expert_panel", false),
+    ] {
+        let pos = 38_400_000;
+        let record = |conditions| {
+            let mut hit = ryr1_hit(pos, ".", "C", "T", conditions);
+            hit[7] = hit[7].replace("reviewed_by_expert_panel", status);
+            hit
+        };
+        let mixed = tier(
+            ASSETS,
+            vec![record(concat!(
+                ";CLNDN=Malignant_hyperthermia,_susceptibility_to,_1|Congenital_myopathy",
+                ";CLNDISDB=OMIM:145600|OMIM:117000"
+            ))],
+        );
+        assert!(
+            rows(&mixed, "clinvar_hits").is_empty(),
+            "{status}: {mixed:?}"
+        );
+        let held = sf_row(&mixed, pos);
+        assert!(
+            s(held, "rule_condition").contains("Congenital myopathy"),
+            "{held:?}"
+        );
+        if has_control {
+            let only_mhs = tier(
+                ASSETS,
+                vec![record(
+                    ";CLNDN=Malignant_hyperthermia,_susceptibility_to,_1;CLNDISDB=OMIM:145600",
+                )],
+            );
+            assert_eq!(
+                rows(&only_mhs, "clinvar_hits").len(),
+                1,
+                "{status}: {only_mhs:?}"
+            );
+            let same_id = tier(
+                ASSETS,
+                vec![record(concat!(
+                    ";CLNDN=Malignant_hyperthermia,_susceptibility_to,_1|Alternative_condition_label",
+                    ";CLNDISDB=OMIM:145600|OMIM:145600"
+                ))],
+            );
+            assert_eq!(
+                rows(&same_id, "clinvar_hits").len(),
+                1,
+                "{status}: {same_id:?}"
+            );
+        }
+    }
 }

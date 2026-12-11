@@ -2,11 +2,32 @@
 
 Every failure encountered during pipeline development (Mar 2026), documented so they don't happen again.
 
+## Caller settings for joint calls and bounded regions
+
+- GLnexus applied the whole-genome preset to exome and targeted-capture family gVCFs. Both entry points hard-coded `DeepVariantWGS`. Nextflow now selects the preset for whole-genome runs and exome runs with a capture BED when it calls every family member. For preexisting family gVCFs or runs with `--intervals`, set `--glnexus_preset` to match the input assay.
+- Octopus skipped the first base of each bounded interval for female samples and samples without a sex setting. The launcher passed 1-based inclusive bounds to Octopus, which expects zero-based half-open regions. The launcher now converts `INTERVALS` through the same parser for every sex.
+
 ## MCP findings and the live journal
 
 Grouping source rows for the live journal before MCP applies its privacy rules
 can change which evidence and IDs a client receives. MCP reads each source row
 with its original ID, applies its privacy rules, then deduplicates the visible rows.
+
+## Sample paths in Live summaries
+
+Live resolves sample paths before it collects results so a link cannot bring
+another run's output into the summary. Apply the same check to companion files
+that a reader opens by name. Live can show a family report when an unsequenced
+member has no sample folder. If an existing member's preference cannot be read
+within its sample folder, Live hides the family report. The offline collector
+follows staged links because Nextflow uses them to assemble the HTML report
+inputs.
+## ClinVar call evidence
+
+A multi-sample hits VCF can list an alternate allele carried by only one sample.
+PGx reads the named sample's genotype and quality fields together. When facts
+export holds back a hit, its reason belongs on the gene's assessment. Saved
+carrier rows with a confirmation reason still appear in the live review list.
 
 ## Setup A/B seed copies
 
@@ -627,6 +648,11 @@ Most bioinformatics containers name a non-root user of their own, which may not 
 - **Failed:** the MEI process exited 1 within seconds with "Command 'ps' required by nextflow to collect task metrics cannot be found"; the bash step on the same BAM ran.
 - **Why:** with a trace, report or timeline on, Nextflow's task wrapper lists the task's processes with `ps -e -o pid= -o ppid=` to measure its memory, and checks for `ps` first. MEGAnE's image does not have it, and it is the only image there is.
 - **Fix:** `modules/local/mei/resources/usr/bin/ps` prints those two columns from `/proc`. It is a module binary (`nextflow.enable.moduleBinaries = true`), so it is on the PATH of the three tasks of `modules/local/mei` only.
+
+### MEGAnE's BLAST search of unmapped reads can run out of memory
+- A BLAST query batch exhausted the container's memory during a whole-genome run.
+- Peak memory depends on how BLAST groups query sequences into batches. Smaller batches can use less memory.
+- `scripts/50-mei.sh` passes `BATCH_SIZE=10000` to `run_in`, and the `MEI` process exports it. The setting reduced peak memory for the failing batch. Changing batch size can affect which hits BLAST keeps when hits tie. `tests/fake-docker/mei-blast-batch-size.sh` checks both entry points.
 
 ### The staphb samtools image cannot read a BAM over https
 - **Failed:** streaming the GIAB BAM's chr20 with `SAMTOOLS_IMAGE` failed with libcurl error 60.

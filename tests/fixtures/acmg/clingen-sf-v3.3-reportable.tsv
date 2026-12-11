@@ -1,0 +1,110 @@
+# ClinGen ACMG SF v3.3 Curation Data, file created 2026-12-03.
+# Source: https://search.clinicalgenome.org/kb/reports/acmg-activity-summary-report
+# Source CSV SHA-256: b398ff2b24eb5b2c77321224b2cc0ef5626de8fab004f6f39137c6293b19aa6e.
+# All rows with Reportable as SF = Yes, keeping gene, HGNC, MONDO name and ID, and MOI.
+# The export has 104 Yes rows for 81 genes. ACMG Table 1 also supplies SMAD3, TSC1 and TSC2.
+gene	hgnc_id	condition	mondo	inheritance
+ABCD1	HGNC:61	adrenoleukodystrophy	MONDO:0018544	XL
+ACTA2	HGNC:130	multisystemic smooth muscle dysfunction syndrome	MONDO:0013452	AD
+ACTC1	HGNC:143	hypertrophic cardiomyopathy	MONDO:0005045	AD
+ACTC1	HGNC:143	dilated cardiomyopathy 1R	MONDO:0013261	AD
+ACVRL1	HGNC:175	telangiectasia, hereditary hemorrhagic, type 2	MONDO:0010880	AD
+APC	HGNC:583	classic or attenuated familial adenomatous polyposis	MONDO:0021057	AD
+APOB	HGNC:603	hypercholesterolemia, autosomal dominant, type B	MONDO:0007751	AD
+ATP7B	HGNC:870	Wilson disease	MONDO:0010200	AR
+BAG3	HGNC:939	myofibrillar myopathy	MONDO:0018943	AD
+BAG3	HGNC:939	dilated cardiomyopathy 1HH	MONDO:0013479	AD
+BMPR1A	HGNC:1076	juvenile polyposis syndrome	MONDO:0017380	AD
+BRCA1	HGNC:1100	BRCA1-related cancer predisposition	MONDO:0700268	AD
+BRCA2	HGNC:1101	BRCA2-related cancer predisposition	MONDO:0700269	AD
+BTD	HGNC:1122	biotinidase deficiency	MONDO:0009665	AR
+CACNA1S	HGNC:1397	malignant hyperthermia, susceptibility to, 5	MONDO:0011163	AD
+CALM1	HGNC:1442	catecholaminergic polymorphic ventricular tachycardia	MONDO:0017990	AD
+CALM1	HGNC:1442	long QT syndrome	MONDO:0002442	AD
+CALM2	HGNC:1445	catecholaminergic polymorphic ventricular tachycardia	MONDO:0017990	AD
+CALM2	HGNC:1445	long QT syndrome	MONDO:0002442	AD
+CALM3	HGNC:1449	catecholaminergic polymorphic ventricular tachycardia	MONDO:0017990	AD
+CALM3	HGNC:1449	long QT syndrome	MONDO:0002442	AD
+CASQ2	HGNC:1513	catecholaminergic polymorphic ventricular tachycardia	MONDO:0017990	AR
+COL3A1	HGNC:2201	Ehlers-Danlos syndrome, vascular type	MONDO:0017314	AD
+CYP27A1	HGNC:2605	cerebrotendinous xanthomatosis	MONDO:0008948	AR
+DES	HGNC:2770	arrhythmogenic right ventricular cardiomyopathy	MONDO:0016587	AD
+DES	HGNC:2770	dilated cardiomyopathy 1I	MONDO:0011482	AD
+DSC2	HGNC:3036	familial isolated arrhythmogenic right ventricular dysplasia	MONDO:0016342	AD
+DSG2	HGNC:3049	arrhythmogenic right ventricular cardiomyopathy	MONDO:0016587	AD
+DSP	HGNC:3052	arrhythmogenic cardiomyopathy with wooly hair and keratoderma	MONDO:0011581	AD
+ENG	HGNC:3349	telangiectasia, hereditary hemorrhagic, type 1	MONDO:0008535	AD
+FBN1	HGNC:3603	familial thoracic aortic aneurysm and aortic dissection	MONDO:0019625	AD
+FBN1	HGNC:3603	Marfan syndrome	MONDO:0007947	AD
+FLNC	HGNC:3756	myofibrillar myopathy	MONDO:0018943	AD
+FLNC	HGNC:3756	dilated cardiomyopathy	MONDO:0005021	AD
+GAA	HGNC:4065	glycogen storage disease II	MONDO:0009290	AR
+GLA	HGNC:4296	Fabry disease	MONDO:0010526	XL
+HFE	HGNC:4886	hemochromatosis type 1	MONDO:0021001	AR
+HNF1A	HGNC:11621	monogenic diabetes	MONDO:0015967	AD
+KCNH2	HGNC:6251	long QT syndrome	MONDO:0002442	AD
+KCNH2	HGNC:6251	short QT syndrome	MONDO:0000453	AD
+KCNQ1	HGNC:6294	Jervell and Lange-Nielsen syndrome	MONDO:0002441	AR
+KCNQ1	HGNC:6294	short QT syndrome	MONDO:0000453	AD
+KCNQ1	HGNC:6294	long QT syndrome	MONDO:0002442	AD
+LDLR	HGNC:6547	hypercholesterolemia, familial, 1	MONDO:0007750	SD
+LMNA	HGNC:6636	dilated cardiomyopathy 1A	MONDO:0007269	AD
+MAX	HGNC:6913	hereditary pheochromocytoma-paraganglioma	MONDO:0017366	AD
+MEN1	HGNC:7010	multiple endocrine neoplasia type 1	MONDO:0007540	AD
+MLH1	HGNC:7127	Lynch syndrome	MONDO:0005835	AD
+MLH1	HGNC:7127	mismatch repair cancer syndrome 1	MONDO:0010159	AR
+MSH2	HGNC:7325	Lynch syndrome	MONDO:0005835	AD
+MSH2	HGNC:7325	mismatch repair cancer syndrome 1	MONDO:0010159	AR
+MSH6	HGNC:7329	mismatch repair cancer syndrome 1	MONDO:0010159	AR
+MSH6	HGNC:7329	Lynch syndrome	MONDO:0005835	AD
+MUTYH	HGNC:7527	familial adenomatous polyposis 2	MONDO:0012041	AR
+MYBPC3	HGNC:7551	hypertrophic cardiomyopathy	MONDO:0005045	AD
+MYH7	HGNC:7577	hypertrophic cardiomyopathy	MONDO:0005045	AD
+MYH7	HGNC:7577	dilated cardiomyopathy 1S	MONDO:0013262	AD
+MYH11	HGNC:7569	familial thoracic aortic aneurysm and aortic dissection	MONDO:0019625	AD
+MYL2	HGNC:7583	hypertrophic cardiomyopathy	MONDO:0005045	AD
+MYL3	HGNC:7584	hypertrophic cardiomyopathy	MONDO:0005045	AD
+NF2	HGNC:7773	NF2-related schwannomatosis	MONDO:0007039	AD
+OTC	HGNC:8512	ornithine carbamoyltransferase deficiency	MONDO:0010703	XL
+PALB2	HGNC:26144	PALB2-related cancer predisposition	MONDO:0700272	AD
+PCSK9	HGNC:20001	hypercholesterolemia, autosomal dominant, 3	MONDO:0011369	AD
+PKP2	HGNC:9024	arrhythmogenic right ventricular cardiomyopathy	MONDO:0016587	AD
+PLN	HGNC:9080	arrhythmogenic right ventricular cardiomyopathy	MONDO:0016587	AD
+PLN	HGNC:9080	intrinsic cardiomyopathy	MONDO:0000591	AD
+PMS2	HGNC:9122	Lynch syndrome	MONDO:0005835	AD
+PMS2	HGNC:9122	mismatch repair cancer syndrome 1	MONDO:0010159	AR
+PRKAG2	HGNC:9386	PRKAG2-related cardiomyopathy	MONDO:0800484	AD
+PTEN	HGNC:9588	PTEN hamartoma tumor syndrome	MONDO:0017623	AD
+RB1	HGNC:9884	retinoblastoma	MONDO:0008380	AD
+RBM20	HGNC:27424	dilated cardiomyopathy	MONDO:0005021	AD
+RET	HGNC:9967	multiple endocrine neoplasia type 2B	MONDO:0008082	AD
+RET	HGNC:9967	multiple endocrine neoplasia type 2A	MONDO:0008234	AD
+RPE65	HGNC:10294	RPE65-related recessive retinopathy	MONDO:0100368	AR
+RYR1	HGNC:10483	malignant hyperthermia, susceptibility to, 1	MONDO:0007783	AD
+RYR2	HGNC:10484	catecholaminergic polymorphic ventricular tachycardia	MONDO:0017990	AD
+SCN5A	HGNC:10593	dilated cardiomyopathy 1E	MONDO:0011003	AD
+SCN5A	HGNC:10593	SCN5A-related cardiac rhythm disorder	MONDO:1010181	AD
+SDHAF2	HGNC:26034	hereditary pheochromocytoma-paraganglioma	MONDO:0017366	AD
+SDHB	HGNC:10681	hereditary pheochromocytoma-paraganglioma	MONDO:0017366	AD
+SDHC	HGNC:10682	hereditary pheochromocytoma-paraganglioma	MONDO:0017366	AD
+SDHD	HGNC:10683	hereditary pheochromocytoma-paraganglioma	MONDO:0017366	AD
+SMAD4	HGNC:6770	juvenile polyposis/hereditary hemorrhagic telangiectasia syndrome	MONDO:0008278	AD
+STK11	HGNC:11389	Peutz-Jeghers syndrome	MONDO:0008280	AD
+TGFBR1	HGNC:11772	Loeys-Dietz syndrome	MONDO:0018954	AD
+TGFBR2	HGNC:11773	Loeys-Dietz syndrome 2	MONDO:0012427	AD
+TMEM43	HGNC:28472	arrhythmogenic right ventricular dysplasia 5	MONDO:0011459	AD
+TMEM127	HGNC:26038	hereditary pheochromocytoma-paraganglioma	MONDO:0017366	AD
+TNNC1	HGNC:11943	hypertrophic cardiomyopathy	MONDO:0005045	AD
+TNNC1	HGNC:11943	dilated cardiomyopathy 1Z	MONDO:0012745	AD
+TNNI3	HGNC:11947	hypertrophic cardiomyopathy	MONDO:0005045	AD
+TNNI3	HGNC:11947	dilated cardiomyopathy 1FF	MONDO:0013211	AD
+TNNT2	HGNC:11949	dilated cardiomyopathy 1D	MONDO:0011095	AD
+TP53	HGNC:11998	Li-Fraumeni syndrome	MONDO:0018875	AD
+TPM1	HGNC:12010	hypertrophic cardiomyopathy	MONDO:0005045	AD
+TPM1	HGNC:12010	dilated cardiomyopathy 1Y	MONDO:0012744	AD
+TRDN	HGNC:12261	catecholaminergic polymorphic ventricular tachycardia	MONDO:0017990	AR
+TRDN	HGNC:12261	long QT syndrome	MONDO:0002442	AR
+TTN	HGNC:12403	dilated cardiomyopathy 1G	MONDO:0011400	AD
+TTR	HGNC:12405	hereditary ATTR amyloidosis	MONDO:0017132	AD
+VHL	HGNC:12687	von Hippel-Lindau disease	MONDO:0008667	AD
+WT1	HGNC:12796	Wilms tumor 1	MONDO:0008679	AD

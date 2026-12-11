@@ -437,6 +437,33 @@ fn target(d: &Dir, name: &str, gts: &[&str]) -> String {
     d.put_gz(name, &body)
 }
 
+#[test]
+fn alternate_pairs_do_not_inflate_reference_site_counts() {
+    let d = Dir::new("prs-multiple-alleles-at-one-site");
+    let vcf = d.put_gz(
+        "target.vcf.gz",
+        "\
+##fileformat=VCFv4.2\n\
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n\
+1\t1\t.\tC\tA\t.\tPASS\t.\tGT\t0/0\n\
+1\t1\t.\tC\tT\t.\tPASS\t.\tGT\t0/0\n\
+1\t2\t.\tC\tA\t.\tPASS\t.\tGT\t0/1\n\
+1\t3\t.\tC\tA\t.\tPASS\t.\tGT\t0/1\n\
+1\t4\t.\tC\tA\t.\tPASS\t.\tGT\t0/1\n\
+1\t5\t.\tC\tA\t.\tPASS\t.\tGT\t0/1\n\
+1\t6\t.\tC\tA\t.\tPASS\t.\tGT\t0/1\n",
+    );
+    let calls = Genotypes::read(&vcf).unwrap();
+    assert_eq!(
+        calls,
+        Genotypes {
+            called: 6,
+            hom_ref: 1,
+        }
+    );
+    assert!(!calls.lists_reference());
+}
+
 /// og prs table on the panel results of [`results`] and the scores of
 /// [`two_scores`], for this input kind and genotypes.
 fn with_target(d: &Dir, kind: &str, gts: Option<&[&str]>) -> (u8, String, Vec<Vec<String>>) {

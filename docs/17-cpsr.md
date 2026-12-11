@@ -127,6 +127,8 @@ The command writes its reports under `cpsr/report` so the sorter can create a te
 - In the TSV, `CLASSIFICATION` is the final class and `ASSERTION_AUTHORITY` says whose it is: ClinVar's, unless ClinVar has no record or a conflicted one, then CPSR's own (`CPSR_CLASSIFICATION`, which every variant has). PCGR 2.2.5 named the final column `FINAL_CLASSIFICATION`; the reports (`og summary collect`) read either. The file names are the same in both versions.
 - `${SAMPLE}_cpsr_cdna_check.tsv` — step 6's cDNA read check on CPSR's P/LP rows (final class or CPSR's own), in the columns of step 6's `clinvar/${SAMPLE}_clinvar_cdna_check.tsv`. The rows are read from `VAR_ID` (or `GENOMIC_CHANGE`) and keep CPSR's contig names (`13`, not `chr13`); the BAM is read under either name. It needs the sample's BAM, `aligned/${SAMPLE}_sorted.bam` with its `.bai` (`ALIGN_DIR` picks another folder), and the GENCODE exons `setup.sh` installs; without either, every row is "not checked" with the reason. In Nextflow step 6's `CLINVAR_CDNA_CHECK` process runs it after `CPSR` (source `cpsr`) under the name `CPSR_CDNA_CHECK`, so the run's process table and the live view count it under step 17, with the samplesheet's BAM and `--gencode_exons`, and publishes the table to `cpsr/`; the HTML report puts it beside each P/LP row there too. Its image comes from a `withName: 'CPSR_CDNA_CHECK'` selector (a setting for step 6's `CLINVAR_CDNA_CHECK` does not reach it).
 
+A CIGAR `N` operation does not support a deletion allele in the cDNA read check. For a cDNA check made with an older version, rerun step 17 and regenerate the OwnGenome report to refresh the deletion read counts. The check is separate from the CPSR classification table.
+
 ### What the reports show
 
 The final class is ClinVar's whenever ClinVar has a trusted record, so the breakdown by `CLASSIFICATION` can count as Pathogenic a row CPSR's own rules class Benign (BA1, common in gnomAD), and it never shows CPSR's own Likely Benign on an allele ClinVar holds as Likely Pathogenic. Both reports keep the breakdown by final class and add:
@@ -136,6 +138,8 @@ The final class is ClinVar's whenever ClinVar has a trusted record, so the break
 - every row where ClinVar's class (`CLINVAR_CLASSIFICATION`) and CPSR's own (`CPSR_CLASSIFICATION`) disagree on P/LP, in either direction, with CPSR's ACMG codes (`ACMG_CODE`). A table without `CPSR_CLASSIFICATION` shows no disagreement and says so;
 - the P/LP rows whose depth (`DP_CONTROL`) is below step 6's depth floor (DP 10 unless step 6 ran with another), as low-confidence calls. CPSR writes no genotype quality, so only depth is compared;
 - the cDNA read check of the P/LP rows, when step 17 wrote it, and the flagged rows.
+
+The live report shows classification disagreements and low-confidence calls for review. It preserves the reported genotype and mode of inheritance. One heterozygous P/LP variant in a recessive cancer predisposition gene can indicate carrier status. The variant class describes the allele, and personal cancer risk depends on the condition, genotype, and clinical evidence.
 
 ## Runtime
 17 to 36 minutes per genome, measured in three 30-40x WGS runs ([runtime](hardware-requirements.md#runtime-per-step)); it depends on the variant count.

@@ -395,7 +395,7 @@ fn mei_section_and_its_not_assessed_line() {
     assert_eq!(
         sites,
         [
-            ("FKTN".into(), "seen".into()),
+            ("FKTN".into(), "nearby call (unconfirmed)".into()),
             ("TAF1".into(), "not seen".into())
         ]
     );

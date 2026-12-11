@@ -139,7 +139,7 @@ fn both_reports_give_the_couple_the_same_findings_and_risk() {
                 report,
                 &[
                     "Partner: A",
-                    "Shared: NAGA (NAGA disease): 1 in 4 per pregnancy",
+                    "Shared: NAGA (NAGA disease): assessment needs update",
                     "This sample: b-snv. A: a-snv",
                     "genetic counsellor",
                 ],
@@ -378,6 +378,33 @@ fn both_reports_render_cpsr_disagreements_and_database_versions() {
 }
 
 #[test]
+fn cpsr_separates_confirmation_from_numeric_depth_failures() {
+    use og_render::sections::{clinvar::D, cpsr};
+
+    let data = loads(
+        r#"{"call_floor_dp":10,"low_confidence":2,"plp":[
+            {"gene":"DEMOA","variant":"chr1:100 C>T","final":"Pathogenic","dp":35,
+             "low_confidence":true,"call_evidence":"Genotyping array call. Confirm with clinical testing"},
+            {"gene":"DEMOB","variant":"chr1:200 G>A","final":"Pathogenic","dp":6,
+             "low_confidence":true}
+        ]}"#,
+    )
+    .unwrap();
+    let databases = loads("{}").unwrap();
+    let lines = cpsr::lines(&D::new(&data, "cpsr"), &D::new(&databases, "databases")).unwrap();
+    let text = lines.join("\n");
+    has(
+        &text,
+        &[
+            "P/LP rows needing clinical confirmation: 1",
+            "P/LP rows below the depth floor (DP below 10): 1",
+            "DEMOA chr1:100 C>T: final Pathogenic; Genotyping array call. Confirm with clinical testing",
+            "DEMOB chr1:200 G>A: final Pathogenic; low-confidence call (DP 6): check the reads",
+        ],
+    );
+}
+
+#[test]
 fn export_and_mosaic_sections_validate_with_the_same_summary_schema() {
     let sample = Sample::new("report-export-mosaic", "S");
     put_export(&sample);
@@ -508,7 +535,7 @@ fn the_clinical_cards_explain_which_calls_did_not_count_as_rare() {
         has(
             txt,
             &[
-                "0 ClinVar P/LP, 2 rare HIGH impact (listed apart: 2 weak call(s), 1 of unknown frequency)",
+                "0 ClinVar P/LP, 2 rare HIGH-impact predictions for review (listed apart: 2 weak call(s), 1 of unknown frequency)",
                 "Frequency unknown (not counted as rare): 1",
                 "Weak genotype calls (check the reads): 1",
                 "Frequency unknown (prioritized, not counted as rare): 1",
@@ -606,7 +633,7 @@ fn a_pypgx_only_call_is_reported_with_its_quality_and_depth_evidence() {
         has(text_depth, &[shares]);
         let html_depth = html.lines().find(|line| line.contains(depth)).unwrap();
         has(html_depth, &[&og_render::escape::e(shares)]);
-        let probable = "*1/*2, Normal Metabolizer; not passed to PharmCAT";
+        let probable = "*2x2/*41, Normal Metabolizer; not passed to PharmCAT";
         has(
             txt,
             &[
@@ -719,7 +746,7 @@ fn stranger_reports_distinguish_fresh_outdated_and_stale_results() {
     d.date(STRANGER, STARTED - 120);
     with_reports(&d, |txt, html| {
         let html = card(html, "Repeat Expansions");
-        has(txt, &["rerun step 9b"]);
+        has(txt, &["Stranger grades are omitted.", "Rerun step 9b."]);
         has(html, &["rerun step 9b"]);
         assert!(!txt.contains("did not run"));
         assert!(!html.contains("not run"));
@@ -822,13 +849,31 @@ fn clinvar_reports_show_call_quality_and_allele_frequency() {
     let d = Sample::new("report-clinvar-quality", "S");
     put_clinvar_quality(&d);
     with_reports(&d, |txt, html| {
+        let held = "Calls needing confirmation, omitted from the confident count";
+        let numeric = "Low-confidence calls (GQ below 30 or DP below 10), not counted";
+        let badge = |label, count| {
+            format!(
+                "{label}</span><span class=\"value\"><span class=\"badge badge-yellow\">{count}</span>"
+            )
+        };
+        assert_eq!(
+            [
+                txt.contains("Calls needing confirmation, listed separately: 2"),
+                html.contains(&badge(held, 2)),
+            ],
+            [false, false],
+            "the confirmation count must exclude the numeric-only failure"
+        );
+        has(html, &[&badge(held, 1), &badge(numeric, 1)]);
         has(
             txt,
             &[
                 "frequency: gnomAD AF 0.03; common: unlikely to be a high-penetrance finding",
                 "frequency: gnomAD AF unknown",
                 "call: low-confidence call (GQ 12, DP 6): check the reads",
+                "Calls needing confirmation, listed separately: 1",
                 "Low-confidence calls (GQ below 30 or DP below 10), listed but not counted above: 1",
+                "No genotype quality or read depth. Confirm with clinical testing",
             ],
         );
         has(
@@ -895,6 +940,46 @@ fn mito_reports_show_polyc_and_annotation_status() {
     d.date(MITO_ANNOTATION, STARTED - 120);
     with_reports(&d, |txt, _| {
         has(txt, &["older than the chrM calls: rerun step 20"])
+    });
+}
+
+#[test]
+fn mito_review_reports_unresolved_plp_separately_from_attributed_counts() {
+    let d = Sample::new("report-mito-unresolved-allele-filter", "S");
+    d.gzip(
+        MITO_CALLS,
+        &format!(
+            "{VCF}chrM\t3243\t.\tA\tC,G\t.\tPASS\tAS_FilterStatus=base_qual|.\tGT:AF\t1/2:0.10,0.30\n"
+        ),
+    );
+    d.old(MITO_CALLS);
+    d.put(
+        "mito/S_haplocheck.txt",
+        "Sample\tContamination Status\tContamination Level\nS\tNO\t0.00\n",
+    );
+    put_mito_databases(&d);
+    annotate_mito(&d, true);
+    with_reports(&d, |txt, html| {
+        has(
+            txt,
+            &[
+                "ClinVar pathogenic or likely pathogenic: 0",
+                "ClinVar P/LP observations with unresolved allele filters: 1",
+                "Confirmed disease variants (assets/mito_confirmed.tsv): 0",
+            ],
+        );
+        let annotated = txt
+            .lines()
+            .find(|line| line.contains("chrM:3243 A>G"))
+            .unwrap();
+        has(annotated, &["unresolved allele filter"]);
+        has(
+            html,
+            &[
+                "ClinVar P/LP observations with unresolved allele filters",
+                "<td>unresolved allele filter</td>",
+            ],
+        );
     });
 }
 
@@ -1169,7 +1254,14 @@ fn combined_alleles_are_reported_beside_their_clinvar_stars() {
                 line.trim_start().starts_with("<tr><td>chr22") && line.contains("<td>30000210</td>")
             })
             .unwrap();
-        assert!(snv.trim_end().ends_with("<td></td><td><a class=\"locus\" href=\"http://127.0.0.1:8765/#chr22:30000210\" target=\"_blank\" rel=\"noopener noreferrer\">chr22:30000210</a></td></tr>"));
+        assert_eq!(snv.split("</td><td>").nth(9), Some(""), "{snv}");
+        has(
+            snv,
+            &[
+                "No genotype quality or read depth. Confirm with clinical testing",
+                "<a class=\"locus\" href=\"http://127.0.0.1:8765/#chr22:30000210\"",
+            ],
+        );
     });
 }
 
@@ -1568,7 +1660,11 @@ fn acmg_secondary_findings_are_visible_in_both_reports() {
     with_reports(&d, |txt, html| {
         has(
             txt,
-            &["1 ClinVar P/LP, 1 rare HIGH impact", "    BRCA2", "    TTN"],
+            &[
+                "1 ClinVar P/LP, 1 rare HIGH-impact predictions for review",
+                "    BRCA2",
+                "    TTN",
+            ],
         );
         let html = card(html, "Secondary-Findings Genes (ACMG SF v3.3)");
         has(html, &["<td>TTN</td>"]);

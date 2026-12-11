@@ -68,7 +68,11 @@ const CLOSED: &str = r#"{
     "roh":{"state":"ok","data":{"autosomal_over_5mb":[{"region":"chr2:100-9000000","mb":9}]}},"exomiser":{"state":"ok","data":{"genes":[{"gene":"GENE1","rank":1},{"gene":"GENE2","rank":2}]}},
     "chip":{"state":"ok","data":{"genes":[{"gene":"GENE1","mean_depth":75,"detection_limit_vaf":0.06}],
       "calls":[{"gene":"GENE2","vaf":0.08,"protein_change":"p.A1T","depth":75,"alt_reads":6,"note":"clone"},{"gene":"GENE1","vaf":0.12,"protein_change":"p.G2A","depth":75,"alt_reads":9,"note":"clone"}]}},
-    "carrier":{"state":"ok","data":{"two_hits":{"genes":["SMN1"]}}},
+    "carrier":{"state":"ok","data":{"hom_or_hemizygous":[{
+      "gene":"SMN1","variant":"chr5:70951946 A>G","genotype":"hom","inheritance":"AR",
+      "significance":"Pathogenic","stars":3,
+      "clinical_assessment":{"version":4,"outcome":"hom","witness":["chr5:70951946 A>G"]}
+    }]}},
     "paralogs":{"state":"ok","data":{"genes":[{"gene":"SMN1","copy_number":1,"status":"called"},
       {"gene":"SMN2","copy_number":2,"status":"called"}]}},
     "parascopy":{"state":"ok","data":{"smn1":{"text":"1","cn":1},"smn1_marker":{"status":"not assessed"}}}
@@ -107,7 +111,19 @@ fn veil_distinguishes_exact_loci_spans_and_unrelated_rows() {
         field(veil, &["marks", "clinvar-stars"]),
         &loads(r#"{"stars-2":"variant-2-110-a-g","stars-1":"variant-2-110-a-g"}"#).unwrap()
     );
-    assert!(matches!(field(veil, &["spans"]), Value::Array(a) if a.len() >= 3));
+    let Value::Array(spans) = field(veil, &["spans"]) else {
+        panic!("missing spans");
+    };
+    for span in [
+        r#"["variant-2-110-a-g","GENE1","chr2",110,110]"#,
+        r#"["event-2-100-200-del","GENE1","chr2",100,200]"#,
+        r#"["variant-5-70951946-a-g","SMN1","chr5",70951946,70951946]"#,
+    ] {
+        assert!(
+            spans.contains(&loads(span).unwrap()),
+            "{span} absent from {spans:?}"
+        );
+    }
 }
 
 #[test]
@@ -120,11 +136,14 @@ fn veil_tags_widget_items_facts_and_closed_lead() {
     );
     assert_eq!(
         field(veil, &["widget", "paralogs"]),
-        &text_list(&[Some("two-hits-smn1"), None])
+        &text_list(&[Some("variant-5-70951946-a-g"), None])
     );
     assert_eq!(
         field(veil, &["facts", "paralogs"]),
-        &text_list(&[Some("two-hits-smn1"), Some("two-hits-smn1")])
+        &text_list(&[
+            Some("variant-5-70951946-a-g"),
+            Some("variant-5-70951946-a-g")
+        ])
     );
     let overview = results(CLOSED, &["--overview"]);
     assert!(matches!(field(&overview, &["lead_closed"]), Value::Str(t)
@@ -141,18 +160,38 @@ fn veil_tags_widget_items_facts_and_closed_lead() {
 #[test]
 fn no_act_has_no_tags_and_gene_only_closes_the_viewer_link() {
     let base = r#"{"sections":{"clinvar":{"state":"ok","data":{"hits":[
-        {"gene":"GENE1","chrom":"chr1","pos":7}
+        {"gene":"MUC1","chrom":"chr1","pos":155188000}
     ]}}}}"#;
     assert_eq!(field(&results(base, &[]), &["veil"]), &loads("{}").unwrap());
+    let legacy = base.replace(
+        r#""sections":{"#,
+        r#""sections":{
+        "carrier":{"state":"ok","data":{"two_hits":{"genes":["MUC1"]}}},"#,
+    );
+    let doc = results(&legacy, &[]);
+    assert_eq!(field(&doc, &["veil"]), &loads("{}").unwrap());
+    let Value::Array(found) = field(&doc, &["findings"]) else {
+        panic!("missing findings");
+    };
+    assert!(found.iter().any(|f| {
+        field(f, &["id"]) == &Value::Str("two-hits-muc1".into())
+            && field(f, &["level"]) == &Value::Str("review".into())
+    }));
+
     let with_gene_only = base.replace(
         r#""sections":{"#,
         r#""sections":{
-        "carrier":{"state":"ok","data":{"two_hits":{"genes":["GENE1"]}}},"#,
+        "vntyper":{"state":"ok","data":{"status":"positive","confidence":"High_Precision"}},"#,
     );
     let doc = results(&with_gene_only, &[]);
+    let veil = field(&doc, &["veil"]);
     assert_eq!(
-        field(&doc, &["veil", "viewer", "clinvar"]),
-        &text_list(&[Some("two-hits-gene1")])
+        field(veil, &["spans"]),
+        &loads(r#"[["muc1-positive","MUC1",null,null,null]]"#).unwrap()
+    );
+    assert_eq!(
+        field(veil, &["viewer", "clinvar"]),
+        &text_list(&[Some("muc1-positive")])
     );
 }
 
@@ -240,7 +279,7 @@ fn unreadable_actionable_rows_keep_a_finding_at_the_card() {
     };
     for (card, level) in [
         ("structural-variants", "act"),
-        ("cpsr", "act"),
+        ("cpsr", "review"),
         ("carrier-list", "act"),
         ("clinvar", "review"),
     ] {
@@ -289,4 +328,57 @@ fn smn1_marker_card_keeps_the_report_facts_and_caveat() {
     };
     let caveat = og_render::sections::smn1::SMN1_MARKER_CAVEAT;
     assert!(lines.contains(&Value::Str(format!("SMN1 marker caveat: {caveat}"))));
+}
+
+#[test]
+fn the_veil_keeps_cpsr_review_content_closed_with_act() {
+    let summary = r#"{"sample":"TEST","sections":{"cpsr":{"state":"ok","data":{"plp":[
+        {"gene":"TESTCPSR","variant":"chr2:110 A>G","final":"Pathogenic",
+         "clinvar":"Uncertain significance","inheritance":"AD","genotype":"het"}
+    ]}}}}"#;
+    let doc = results(summary, &[]);
+    let Value::Array(found) = field(&doc, &["findings"]) else {
+        panic!("missing findings");
+    };
+    let row = found
+        .iter()
+        .find(|row| field(row, &["gene"]) == &Value::Str("TESTCPSR".into()))
+        .unwrap();
+    assert_eq!(field(row, &["level"]), &Value::Str("review".into()));
+    assert_eq!(field(row, &["close_with_act"]), &Value::Bool(true));
+    let Value::Str(id) = field(row, &["id"]) else {
+        panic!("missing id");
+    };
+    assert_eq!(
+        field(&doc, &["veil", "findings", id]),
+        &Value::Str(id.clone())
+    );
+    let overview = results(summary, &["--overview"]);
+    assert_eq!(field(&overview, &["act_gate_count"]), &Value::Int(1));
+    assert!(!matches!(field(&overview, &["lead_closed"]), Value::Str(t) if t.contains("TESTCPSR")));
+}
+
+#[test]
+fn a_held_cpsr_match_alone_counts_toward_the_act_gate() {
+    let summary = r#"{"sections":{"cpsr":{"state":"ok","data":{"plp":[
+        {"gene":"TESTCPSR","variant":"chr2:110 A>G","final":"Pathogenic",
+         "inheritance":"AD","genotype":"het","call_evidence":"Confirm the synthetic call"}
+    ]}}}}"#;
+    let doc = results(summary, &[]);
+    let Value::Array(found) = field(&doc, &["findings"]) else {
+        panic!("missing findings");
+    };
+    assert_eq!(found.len(), 1);
+    let row = &found[0];
+    assert_eq!(field(row, &["level"]), &Value::Str("review".into()));
+    assert_eq!(field(row, &["close_with_act"]), &Value::Bool(true));
+    let Value::Str(id) = field(row, &["id"]) else {
+        panic!("missing id");
+    };
+    assert_eq!(
+        field(&doc, &["veil", "findings", id]),
+        &Value::Str(id.clone())
+    );
+    let overview = results(summary, &["--overview"]);
+    assert_eq!(field(&overview, &["act_gate_count"]), &Value::Int(1));
 }

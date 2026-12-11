@@ -48,6 +48,7 @@ case "$args" in
     h=$(host_path "$o")
     printf '##fileformat=VCFv4.1\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n' > "${h}.vcf"
     exit ;;
+  *" bcftools query -l /genome/s1/delly/s1_sv.bcf "*) printf '%s\n' s1 ;;
   *" bcftools stats "*) printf 'SN\t0\tnumber of records:\t0\n' ;;
   *" bcftools "*"/tiddit-work/"*) exec /work/hook-outputs "$@" ;;
 esac

@@ -323,7 +323,7 @@ impl Ctx {
             base.push(gene_span("sensitive", APOE_SCORE));
         }
         let direct = |row: &FindingView| {
-            (act_closed && row.level == "act") || veil_of(&base, &row_text(row)).is_some()
+            (act_closed && row.closes_with_act()) || veil_of(&base, &row_text(row)).is_some()
         };
         // Rule 4: whatever names a hidden row's genes or locus.
         let mut spans = base.clone();
@@ -387,7 +387,7 @@ pub fn visible(row: &FindingView, ctx: &Ctx) -> bool {
     if never_shown(row) {
         return false;
     }
-    !(ctx.act_closed && row.level == "act") && veil_of(&ctx.spans, &row_text(row)).is_none()
+    !(ctx.act_closed && row.closes_with_act()) && veil_of(&ctx.spans, &row_text(row)).is_none()
 }
 
 #[cfg(test)]
